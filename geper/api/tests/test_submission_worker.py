@@ -76,7 +76,7 @@ class FakeClinical:
         self.recorded = []
         self.exceptions = []
 
-    def _create_system_session(self, org_id):
+    def _create_system_session(self, org_id, job_key=None):  # job_key: DATA-11 final closure (worker jobs)
         return SimpleNamespace(org_id=org_id, user_id=uuid.uuid4())
 
     def get_order(self, session, order_id):
@@ -555,7 +555,9 @@ class TestWorkerClinicalLinkUnit:
         with patch("api.submission_worker.spawn_tracked", return_value=_ok_spawn()) as mock_spawn:
             mock_spawn.side_effect = _writes_results_when_run(output_root, sub, mock_spawn.return_value)
             worker.process_queued_submission(sub)
-            store.update_status(sub.id, "queued")  # e.g. re-queued by the retry scheduler
+            store.update_status(
+                sub.id, "queued", force=True
+            )  # e.g. re-queued by the retry scheduler  # JOB-13: forcing a completed row back is the scenario under test; the guard needs the explicit override
             worker.process_queued_submission(store.get_submission(sub.id))
         assert mock_spawn.call_count == 1
         assert len(clinical.recorded) == 1

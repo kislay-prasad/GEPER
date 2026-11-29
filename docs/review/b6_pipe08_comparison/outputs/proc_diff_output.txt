@@ -1,0 +1,35 @@
+queries 22
+criteria evaluated across arms (per-criterion cells): 616
+ACMG criterion STATUS/STRENGTH differs: 0
+ACMG criterion rationale text only differs: [('1-11856378-G-C', 'BP6')]
+ACMG classification differs: 0 of 22
+rsID attributed OFF->ON: 0 -> 21
+ClinVar candidate UID set differs: [('1-11856378-G-A', 2, 5), ('1-11856378-G-C', 2, 5)]
+ClinVar primary record differs: 0
+confidence deltas (distinct: count): {0.0: 1, 5.3125: 13, 6.25: 8}
+priority deltas (distinct: count): {0.0: 1, 0.4219: 13, 0.5515: 8}
+confidence label changes: 0 | priority category changes: 0
+labels OFF: {'Low': 22} | categories OFF: {'Low': 9, 'Critical': 5, 'Moderate': 8}
+per-query:
+  17-41209082-G-GG             rsid None        ->None         conf 0.0000->0.0000 (Low->Low)  prio 6.176->6.176 (Low->Low)
+  17-7578406-C-A               rsid None        ->rs28934578   conf 10.6250->15.9375 (Low->Low)  prio 18.314->18.736 (Critical->Critical)
+  17-7578406-C-G               rsid None        ->rs28934578   conf 0.0000->6.2500 (Low->Low)  prio 6.176->6.728 (Low->Low)
+  17-7578406-C-T               rsid None        ->rs28934578   conf 10.6250->15.9375 (Low->Low)  prio 22.285->22.707 (Critical->Critical)
+  7-117199645-TCTT-T           rsid None        ->rs113993960  conf 10.6250->15.9375 (Low->Low)  prio 22.285->22.707 (Critical->Critical)
+  7-117199645-TCTT-TCTTCTT     rsid None        ->rs113993960  conf 0.0000->6.2500 (Low->Low)  prio 6.176->6.728 (Low->Low)
+  11-5248232-T-A               rsid None        ->rs334        conf 9.0312->14.3438 (Low->Low)  prio 22.158->22.580 (Moderate->Moderate)
+  11-5248232-T-C               rsid None        ->rs334        conf 0.0000->6.2500 (Low->Low)  prio 6.176->6.728 (Low->Low)
+  11-5248232-T-G               rsid None        ->rs334        conf 6.3750->11.6875 (Low->Low)  prio 6.859->7.281 (Moderate->Moderate)
+  19-45411941-T-C              rsid None        ->rs429358     conf 7.5000->13.7500 (Low->Low)  prio 10.368->10.919 (Low->Low)
+  1-11856378-G-A               rsid None        ->rs1801133    conf 12.5000->18.7500 (Low->Low)  prio 10.809->11.360 (Low->Low)
+  1-11856378-G-C               rsid None        ->rs1801133    conf 0.0000->6.2500 (Low->Low)  prio 6.176->6.728 (Low->Low)
+  13-32914437-GT-G             rsid None        ->rs80359550   conf 10.6250->15.9375 (Low->Low)  prio 22.285->22.707 (Critical->Critical)
+  12-25398284-C-A              rsid None        ->rs121913529  conf 9.0312->14.3438 (Low->Low)  prio 22.158->22.580 (Moderate->Moderate)
+  12-25398284-C-G              rsid None        ->rs121913529  conf 9.0312->14.3438 (Low->Low)  prio 9.452->9.874 (Moderate->Moderate)
+  12-25398284-C-T              rsid None        ->rs121913529  conf 9.0312->14.3438 (Low->Low)  prio 9.452->9.874 (Moderate->Moderate)
+  7-140453136-A-C              rsid None        ->rs113488022  conf 10.6250->15.9375 (Low->Low)  prio 22.285->22.707 (Critical->Critical)
+  7-140453136-A-G              rsid None        ->rs113488022  conf 0.0000->6.2500 (Low->Low)  prio 6.176->6.728 (Low->Low)
+  7-140453136-A-T              rsid None        ->rs113488022  conf 7.5000->13.7500 (Low->Low)  prio 10.368->10.919 (Low->Low)
+  17-7577121-G-A               rsid None        ->rs121913343  conf 9.0312->14.3438 (Low->Low)  prio 9.452->9.874 (Moderate->Moderate)
+  17-7577121-G-C               rsid None        ->rs121913343  conf 9.0312->14.3438 (Low->Low)  prio 9.452->9.874 (Moderate->Moderate)
+  17-7577121-G-T               rsid None        ->rs121913343  conf 9.0312->14.3438 (Low->Low)  prio 22.158->22.580 (Moderate->Moderate)

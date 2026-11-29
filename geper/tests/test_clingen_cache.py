@@ -4,6 +4,7 @@ import os
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from pipeline.clingen.cache import ClinGenCache
 
@@ -20,11 +21,12 @@ class TestClinGenCacheInMemory(unittest.TestCase):
         self.assertEqual(cache.stats()["misses"], 1)
 
     def test_ttl_expiry(self):
-        cache = ClinGenCache(max_size=10, ttl_seconds=0.05)
+        # TST-N14: no sleeping (see tests/test_gnomad_cache.py::test_ttl_expiry): a long TTL read on a clock moved past it.
+        cache = ClinGenCache(max_size=10, ttl_seconds=60)
         cache.put("gene:BRCA1", {"found": True})
         self.assertIsNotNone(cache.get("gene:BRCA1"))
-        time.sleep(0.1)
-        self.assertIsNone(cache.get("gene:BRCA1"))
+        with mock.patch("time.monotonic", return_value=time.monotonic() + 61):
+            self.assertIsNone(cache.get("gene:BRCA1"))
 
     def test_lru_eviction_when_over_max_size(self):
         cache = ClinGenCache(max_size=2, ttl_seconds=None)

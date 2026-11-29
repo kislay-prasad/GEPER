@@ -21,6 +21,17 @@ on:
   push:
   pull_request:
 
+# OPS-10: least privilege. Every job here only reads the repository; none writes to it, comments, or publishes, so the
+# default token (which can be read-write on older repositories) is narrowed to read-only for the whole workflow.
+permissions:
+  contents: read
+
+# OPS-10: a newer push to the same ref makes an older, still-running pull-request run redundant. Only pull-request runs are
+# cancelled: a run for a push is evidence about that exact commit and must not be discarded by the next push.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # WHAT THIS JOB CLOSES, AND WHAT IT DOES NOT -- read both before trusting
   # a green tick here.
@@ -41,10 +52,11 @@ jobs:
   mypy:
     name: mypy (ACMG interpretation path)
     runs-on: ubuntu-latest
+    timeout-minutes: 20  # OPS-10: ceiling against a hung job (GitHub's default is 360); tighten after a measured run
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
@@ -61,6 +73,58 @@ jobs:
       # `pass_filenames: false`.
       - name: Run mypy over the configured scope
         run: python -m mypy --config-file=mypy.ini
+
+      # TST-N11: a second, NON-strict pass over the rest of the backend that type-checks cleanly today (clinical/ incl. every
+      # *_endpoints.py and migrate.py, geper/api, geper/review/signoff.py, 181 modules; mypy.ini above covers 14). The strict
+      # gate above is unchanged. A module that reports findings is left out of mypy-wide.ini on purpose (it is the backlog; the
+      # list in that file's header names them, clinical/data_access.py being the largest). Same environment as the step above:
+      # mypy and pydantic only, so an import that is not installed is Any, exactly as locally.
+      - name: Run mypy over the wide scope (non-strict, mypy-wide.ini)
+        run: python -m mypy --config-file=mypy-wide.ini
+
+      # A green tick above is not evidence the configuration is intact (see the note at the top of this job): prove the wide
+      # config still REPORTS a deliberate type error.
+      - name: The wide config still reports a known type error
+        run: |
+          printf 'def f(x: int) -> str:\n    return x\n' > "$RUNNER_TEMP/wide_canary.py"
+          if python -m mypy --config-file=mypy-wide.ini "$RUNNER_TEMP/wide_canary.py"; then
+            echo "::error::mypy-wide.ini reported nothing for a deliberate type error: the wide scope has been disarmed"
+            exit 1
+          fi
+
+  # TST-N11: ruff over the WHOLE repository. Until now ruff ran only as a local pre-commit hook (bypassable with --no-verify,
+  # absent on a machine that never ran `pre-commit install`), so nothing enforced it. Rules: ruff.toml (and kim_pipeline/
+  # pyproject.toml, which must select the same rules; shared/tests/test_static_analysis_config.py checks that). The rule set is
+  # the default correctness set plus a second tier of bug-class and security rules that reported zero findings when adopted.
+  # No `ruff format` here: formatting is not enforced repo-wide (ruff.toml explains why).
+  ruff:
+    name: ruff (lint, whole repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      # Pinned to the version the pre-commit hook uses (.pre-commit-config.yaml, ruff-pre-commit rev v0.16.1), so a local
+      # commit and CI cannot disagree about what a finding is.
+      - name: Install ruff
+        run: pip install "ruff==0.16.1"
+
+      - name: Run ruff over the whole repository
+        run: ruff check --no-cache --output-format=github .
+
+      # Running is not detecting (see the note at the top of the mypy job): prove the configuration still REPORTS a
+      # second-tier finding (B006, a mutable default argument), so a ruff.toml that selects nothing cannot stay green.
+      - name: ruff still reports a known violation
+        run: |
+          printf 'def accumulate(item, bucket=[]):\n    bucket.append(item)\n    return bucket\n' > "$RUNNER_TEMP/ruff_canary.py"
+          if ruff check --no-cache --config ruff.toml "$RUNNER_TEMP/ruff_canary.py"; then
+            echo "::error::ruff reported nothing for a mutable default argument: ruff.toml no longer selects the second-tier rules"
+            exit 1
+          fi
 
   # ── THIS JOB AND kim_pipeline-tests RUN IN THE PRODUCT'S OWN BASE IMAGE, AND
   #    THAT IS THE POINT OF THEM (2026-09-11, the human's ruling: "PIN, AND PIN
@@ -83,9 +147,13 @@ jobs:
   #      interpreter, which would be a second Python beside the product's. The
   #      interpreter is now the base image's own 3.12.x -- the one that ships.
   #      Its pip cache went with it (`cache: "pip"`).
-  #    - The base tag is not digest-pinned, in the Dockerfile or here. Both
-  #      float TOGETHER, which keeps CI equal to a build made the same day; it
-  #      does not make either reproducible.
+  #    - OPS-N04/N07: the base image is pinned by DIGEST, here and in the Dockerfile
+  #      (the same digest clinical/Dockerfile.slim uses), and so are the
+  #      postgres service images (the digest docker-compose.clinical.yml
+  #      uses) and every action (by commit SHA). A digest fixes the base
+  #      filesystem, not what `apt-get`/`pip` fetch on the day; geper/tests/
+  #      test_ops_n07_ci_and_image_pins.py keeps these equal to the files they
+  #      must equal. Move a digest in all of them together.
   #    - python:3.12-slim has NO C COMPILER. Measured 2026-09-11 in that image:
   #      every requirement of geper/, kim_pipeline/ and clinical/ resolves to a
   #      wheel except antlr4-python3-runtime 4.9.3, which is pure Python and
@@ -99,7 +167,8 @@ jobs:
   geper-tests:
     name: geper/ pytest
     runs-on: ubuntu-latest
-    container: python:3.12-slim-bookworm
+    timeout-minutes: 90  # OPS-10: ceiling (large CPU-torch install + 4,100 tests); tighten after a measured run
+    container: python:3.12-slim-bookworm@sha256:782412e85d0f0984994c290652577d4018aff08145c85b262bb63dc0c7522254
     # The clinical-link tests in api/tests (the worker writing a pipeline run
     # into clinical records) need a real PostgreSQL. This job runs INSIDE a
     # container, so the service is reached by its service name, `postgres`,
@@ -107,7 +176,7 @@ jobs:
     # container itself, where nothing listens.
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:f1c3376c26f2609ab9f29f71f824103fe2fcd8ee0346485cb6122a4f93df6f94
         env:
           POSTGRES_PASSWORD: postgres_ci_password
         options: >-
@@ -121,10 +190,33 @@ jobs:
     env:
       GEPER_DEV_INSECURE: "1"
       CLINICAL_TEST_DSN: postgresql://postgres:postgres_ci_password@postgres:5432/postgres
+      # B2: the network guard below refuses every non-loopback lookup, and this job reaches its database by the service NAME. Without this
+      # line every database-backed test errored (762 errors in a local run that used the real service name). It names ONE host, exactly;
+      # geper/_test_hygiene.py allows nothing else (tests/test_b2_network_guard_allowed_host.py).
+      GEPER_NETWORK_ALLOWED_HOSTS: postgres
       # Throwaway service, so disposable (clinical/tests/db_guard.py).
       CLINICAL_TEST_DB_DISPOSABLE: "1"
       # Fail, not skip, if the database is missing (api/tests/conftest.py).
       CLINICAL_REQUIRE_DB: "1"
+      # TST-N06: THE THREE TEST-HYGIENE GUARDS BUILT FOR TST-07 / TST-09 / TST-12 (geper/_test_hygiene.py,
+      # geper/_fake_heavy_deps.py, geper/conftest.py) WERE OPT-IN AND NO JOB OPTED IN. Each is a no-op unless its variable is
+      # exactly "1", so they were off here and nothing said so. They are ON now:
+      #  - GEPER_REQUIRE_REAL_HEAVY_DEPS: the session refuses to start (exit 3) if the fake torch/transformers stubs are active.
+      #    The "Assert the CUDA stack was not pulled in" step only imports torch; a transformers that fails to import in
+      #    pytest would otherwise install the stub silently and ~100 tests would run against fake tensors.
+      #  - GEPER_REQUIRE_DEPS: a SKIPPED test fails unless its reason is on the allow-list (the built-in patterns cover the
+      #    optional, config-gated Enformer / Borzoi integrations and the SpliceBERT checkpoint that is deliberately not
+      #    downloaded; the two below are platform facts that cannot differ on this runner). A skip because a REQUIRED package is
+      #    missing is exactly what this makes loud. Add a pattern only for a skip that is genuinely optional, and say why.
+      #  - GEPER_BLOCK_NETWORK: a non-loopback connection or name lookup made through Python's socket module fails the test at
+      #    teardown even if a provider swallowed the error. Tests marked live_network / real_pip are exempt (and are not run
+      #    here at all). psycopg talks to the `postgres` service through libpq, which does not go through Python's socket module.
+      # NOT VERIFIED BY A RUN: the first CI run is the verification. The same switches were run locally (see TST-N06 in the
+      # closure notes); a skip reason that only occurs on the runner would show up as a failure on that first run, which is the point.
+      GEPER_REQUIRE_REAL_HEAVY_DEPS: "1"
+      GEPER_REQUIRE_DEPS: "1"
+      GEPER_ALLOWED_SKIP_PATTERNS: "Windows path feature,POSIX permission"
+      GEPER_BLOCK_NETWORK: "1"
     steps:
       # git first, so actions/checkout makes a real clone rather than falling
       # back to a tarball without .git. `/` because the job's working-directory
@@ -133,7 +225,7 @@ jobs:
         working-directory: /
         run: apt-get update && apt-get install -y --no-install-recommends git
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       # IDENTICAL IN kim_pipeline-tests. One declaration of the versions (the
       # Dockerfile); two copies of this step that read it.
@@ -224,7 +316,9 @@ jobs:
           --index-url https://download.pytorch.org/whl/cpu
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        # OPS-N04: the web/report/utility libraries the requirements files leave open-ended are held at the versions in
+        # requirements.constraints.txt (the same file the Dockerfile installs with), so CI tests what the image installs.
+        run: pip install -c requirements.constraints.txt -r requirements.txt
 
       # THE ONE CLINICAL DEPENDENCY THIS JOB REACHES THAT requirements.txt
       # DOES NOT DECLARE (w119).
@@ -261,6 +355,13 @@ jobs:
       # create a second, diverging answer to a question that has one.
       - name: Install bcrypt (the real clinical login path in api/tests)
         run: pip install bcrypt
+
+      # TST-N06: two TEST-ONLY packages whose absence made tests skip (a skip that GEPER_REQUIRE_DEPS above now turns into a
+      # failure). mypy: geper/tests/test_mypy_canary.py proves the type checker still reports a deliberate error and
+      # skipped without it, so in this job the canary never ran. markdown-it-py: test_disclaimer_consistency.py renders the
+      # report's Markdown to HTML to prove the disclaimer is inside the blockquote. Neither is a product dependency.
+      - name: Install test-only packages (mypy for the canary test, markdown-it-py)
+        run: pip install "mypy==2.3.0" "markdown-it-py==3.0.0"
 
       # Fails loudly if the CUDA stack came back -- the pins above drifting
       # from requirements.txt is the expected way for that to happen, and it
@@ -336,14 +437,51 @@ jobs:
         # 2026-09-10 against run 34449813288, which reported totals only.
         # Do not drop -rs to quieten the log: the noise is the coverage
         # report.
-        run: python -m pytest tests/ api/tests/ -v -rs
+        # TST-N07: bridge/ ships in the image and its 24 tests were run by no job. They run here, from this directory, with the
+        # same interpreter and the same installed dependencies (verified locally: 24 passed from geper/ with ../bridge/tests).
+        # `-c pytest.ini` is REQUIRED, not decoration: with ../bridge/tests among the arguments the common ancestor of the paths is
+        # the repository root, so pytest's rootdir/ini search stops there and never reads geper/pytest.ini, whose
+        # `addopts = -m "not real_pip and not live_network"` is what keeps the ~32 opt-in tests (real `pip install`, live third-party
+        # APIs) out of this run. Measured: without it 5,948 tests are collected (nothing deselected); with it 5,916 (32 deselected).
+        # geper/tests/test_ci_command_keeps_optin_tests_out.py pins this.
+        #
+        # C3 PROTECTED TESTS: 18 EXPLICIT --deselect OPTIONS, ONE PER TEST ID (founder decision 2026-11-29; docs/review/C3_PROTECTED_TESTS_CI_EXCLUSIONS.md,
+        # B1_RPT10_DECISION_PACKAGE.md section 9, C3_REPLACEMENT_HARNESS.md section 8). The protected harness signs a sites-only VCF; the RPT-10
+        # gate (geper/review/signoff.py, unchanged) refuses it BY DESIGN (SignoffError: sample_identity_missing; the 18th id also fails without
+        # torch). The 18 tests are PRESERVED byte-identical in the repository and run locally; they are excluded from THIS job only, by
+        # id, and every one has a same-named replacement in api/tests/test_c3_grch37_full_engine_platform_identity.py that this job runs.
+        # TRACKING: status OPEN; resolution conditions and owner (founder) are in the document above. Ids are relative to this job's rootdir
+        # (geper/). NO -k, NO --ignore, NO -m expression and no other --deselect may be added to this command; the list is pinned against
+        # geper/tests/c3_ci_deselected_ids.txt and the tracking document by geper/tests/test_c3_ci_exclusion_guard.py.
+        # This exclusion is NOT a claim that the protected behaviour is validated by CI, and it is not clinical validation.
+        run: >-
+          python -m pytest -c pytest.ini tests/ api/tests/ ../bridge/tests -v -rs
+          --deselect tests/test_c3_grch37_full_engine.py::TestAnUnrecordedRequestStopsTheRealEngine::test_removing_one_recorded_clinvar_search_aborts_the_run_and_names_the_request
+          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_document_level_facts
+          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_hgvs_c_is_reported_on_the_ensembl_transcript_not_on_nm_007294
+          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_lims_json_and_csv
+          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_pdfs_never_present_the_own_record_as_an_anchor
+          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_ps1_pm5_status_anchors_and_explicit_own_record_exclusion
+          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_sign_off_content_hash_and_determinism
+          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_the_exclusion_reason_is_recorded_in_the_json_document
+          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_the_own_record_is_not_independent_evidence_in_the_structured_result
+          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_the_production_geper_report_md_never_presents_the_own_record_as_an_anchor
+          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_the_reviewed_markdown_never_presents_the_own_record_as_an_anchor
+          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_the_run_completed_on_recorded_data_only
+          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngineCoordinateIdentityPath::test_ps1_pm5_outcomes_equal_the_predictions_and_the_default_run
+          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngineCoordinateIdentityPath::test_the_own_record_is_excluded_on_its_grch37_coordinates
+          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngineCoordinateIdentityPath::test_the_run_completed_on_recorded_data_only
+          --deselect tests/test_c3_grch37_full_engine.py::TestGrch38Control::test_reports_do_not_present_the_own_record_as_an_anchor_in_grch38_either
+          --deselect tests/test_c3_grch37_full_engine.py::TestGrch38Control::test_same_ps1_pm5_outcomes_as_grch37_and_as_the_predictions
+          --deselect tests/test_c3_grch37_full_engine.py::TestGrch38Control::test_the_control_completed_and_used_only_the_declared_sources
 
   # Runs in the product's base for the same reason as geper-tests -- see the
   # note above that job.
   kim_pipeline-tests:
     name: kim_pipeline/ pytest
     runs-on: ubuntu-latest
-    container: python:3.12-slim-bookworm
+    timeout-minutes: 45  # OPS-10: ceiling; tighten after a measured run
+    container: python:3.12-slim-bookworm@sha256:782412e85d0f0984994c290652577d4018aff08145c85b262bb63dc0c7522254
     defaults:
       run:
         working-directory: kim_pipeline
@@ -352,7 +490,7 @@ jobs:
         working-directory: /
         run: apt-get update && apt-get install -y --no-install-recommends git
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       # IDENTICAL IN geper-tests.
       - name: Install the SHIPPED htslib stack (versions read from the Dockerfile)
@@ -385,18 +523,69 @@ jobs:
         run: pip install -e .
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        # OPS-N04: same constraints file as the image and the geper job (kim's requirements overlap geper's).
+        run: pip install -c ../geper/requirements.constraints.txt -r requirements.txt
+
+      # TST-N05: THE FASTQ -> VCF TESTS HAVE SKIPPED ON EVERY CI RUN until this step existed. Their gates are shutil.which
+      # probes for bwa, minimap2 and freebayes, and no job installed any of them (`-rs` printed the reasons; nobody was
+      # reading them). Now they are installed, and the pytest step below sets KIM_REQUIRE_TOOLS so that a tool that is missing
+      # FAILS tests/test_toolchain_skip_conditions.py instead of turning those tests back into green skips.
+      #   * bwa: the SHIPPED version, read from the Dockerfile's pinned apt line (one declaration, as for htslib above).
+      #   * freebayes: Debian bookworm's package (1.3.6-2). THE IMAGE DOES NOT SHIP THIS BUILD: it compiles v1.3.10 from source
+      #     in a builder stage. This exercises the stage's invocation, VCF parsing and filtering against a real caller; it is
+      #     not evidence about the shipped binary. Compiling v1.3.10 here (a C++ toolchain, meson, ninja, several minutes) is
+      #     the faithful alternative, and has not been done.
+      #   * minimap2: Debian bookworm's package (2.24). THE IMAGE DOES NOT SHIP IT (removed 2026-09-11 on the human's ruling, see
+      #     the Dockerfile): installed here only so the code of alignment/minimap2_runner.py, which still ships, is exercised.
+      #   * NOT installed, on purpose: ncbi-blast+ (removed from the image on the same ruling; licence exposure is with counsel).
+      #     The two tests in test_blast_stage.py that need blastn remain skipped and are an accepted, counted skip.
+      # NOT VERIFIED BY A RUN: a GitHub Actions run of this step has not happened. The same packages were unpacked from the
+      # Debian bookworm archive and the gated tests were run against them locally (see TST-N05 in the closure notes).
+      - name: Install the aligner and caller the FASTQ-to-VCF tests need (bwa pinned from the Dockerfile)
+        working-directory: .
+        run: |
+          BWA=$(tr -d '\r' < Dockerfile | grep -oE '(^| )bwa=[^ ]+' | tr -d ' ' | sort -u)
+          if [ "$(printf '%s\n' "$BWA" | grep -c .)" -ne 1 ]; then
+            echo "::error::Expected exactly ONE pinned bwa version in the Dockerfile; found: $BWA"
+            exit 1
+          fi
+          apt-get update
+          apt-get install -y --no-install-recommends "$BWA" freebayes minimap2
+          got=$(dpkg-query -W -f='${Version}' bwa)
+          if [ "$got" != "${BWA#*=}" ]; then
+            echo "::error::bwa: installed $got, the Dockerfile pins ${BWA#*=}"
+            exit 1
+          fi
+          echo "bwa $got == Dockerfile pin"
+          echo "freebayes $(dpkg-query -W -f='${Version}' freebayes) (Debian package; the image compiles v1.3.10: NOT the same build)"
+          echo "minimap2 $(dpkg-query -W -f='${Version}' minimap2) (not in the shipped image)"
+          # The dependencies of freebayes must not have moved the shipped htslib stack.
+          for p in $(tr -d '\r' < Dockerfile | grep -oE '(^| )(samtools|bcftools|tabix|libhts3)=[^ ]+' | tr -d ' ' | sort -u); do
+            name=${p%%=*}; want=${p#*=}
+            have=$(dpkg-query -W -f='${Version}' "$name")
+            if [ "$have" != "$want" ]; then
+              echo "::error::$name moved to $have while installing freebayes; the Dockerfile pins $want"
+              exit 1
+            fi
+          done
+          freebayes --version
+          minimap2 --version
+          bwa 2>&1 | sed -n 2,3p || true
 
       - name: Run pytest
+        env:
+          # tests/test_toolchain_skip_conditions.py: a tool named here that is not on PATH fails the run (see the step above).
+          KIM_REQUIRE_TOOLS: bwa,minimap2,freebayes,samtools,bcftools,tabix
         run: python -m pytest tests/ -v -rs
 
 
   clinical-tests:
     name: clinical/ pytest (PostgreSQL)
     runs-on: ubuntu-latest
+    timeout-minutes: 60  # OPS-10: ceiling (suite takes about 15 min locally); tighten after a measured run
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:f1c3376c26f2609ab9f29f71f824103fe2fcd8ee0346485cb6122a4f93df6f94
         env:
           POSTGRES_PASSWORD: postgres_ci_password
         options: >-
@@ -417,9 +606,9 @@ jobs:
       run:
         working-directory: clinical
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
           cache: "pip"
@@ -454,10 +643,11 @@ jobs:
   shared-tests:
     name: shared/ pytest (process control)
     runs-on: ubuntu-latest
+    timeout-minutes: 15  # OPS-10: ceiling; tighten after a measured run
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
           cache: "pip"
@@ -470,12 +660,139 @@ jobs:
 
       - name: Run pytest
         run: |
-          python -m pytest shared/tests/ -v -rs
+          # TST-11: GitHub runs a bare `run:` step as `bash -e`, which aborts on the first non-zero exit, so a plain
+          # `pytest ...; EXIT_CODE=$?` never reached the check below. `|| EXIT_CODE=$?` keeps `-e` from aborting and
+          # captures the real status; the exit-code-5 branch is now reachable.
+          EXIT_CODE=0
+          python -m pytest shared/tests/ -v -rs || EXIT_CODE=$?
           # Exit code 5 means no tests collected — treat as failure
           # (empty test suite is not success, it's an infrastructure problem)
-          EXIT_CODE=$?
           if [ $EXIT_CODE -eq 5 ]; then
             echo "::error::No tests collected in shared/tests/ — CI job is misconfigured or tests are missing"
             exit 1
           fi
           exit $EXIT_CODE
+
+
+  # ── OPS-N07: what CI never did before ─────────────────────────────────────────────────────────────────────────────────────
+  # Until now no job built an image, validated a Compose file, scanned dependencies or secrets, or ran bin/guard-tests.sh or
+  # the Chromosome Explorer's tests. These three jobs add that. NONE OF THEM HAS RUN ON GITHUB YET (they were written where no
+  # Docker daemon and no GitHub Actions runner exists): treat the first run as the verification, and read any red as either a
+  # real finding or a first-run configuration fault to fix, not as noise to silence.
+  deployment-files:
+    name: deployment files (Compose validation, slim image build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      # `docker compose config` needs no daemon and no secret file: it parses, interpolates and validates each file. The values
+      # below are placeholders for the `${VAR:?}` guards, never credentials.
+      - name: Compose files validate (all three, all profiles)
+        env:
+          GEPER_VCF_HOST_DIR: /tmp
+          GEPER_API_KEYS: ci-key:00000000-0000-0000-0000-000000000000
+          GEPER_CORS_ORIGINS: https://ci.example.invalid
+          CLINICAL_SECRETS_DIR: /tmp/ci-no-secrets
+        run: |
+          docker compose version
+          docker compose -f docker-compose.yml config -q
+          docker compose -f docker-compose.processing.yml config -q
+          docker compose -f docker-compose.clinical.yml --profile with-db --profile ops --profile test config -q
+          # OPS-N01: no processing service may carry a clinical-database DSN by value (it is a mounted file secret).
+          if docker compose -f docker-compose.processing.yml config | grep -E '^\s+CLINICAL_(WORKER_)?DSN:'; then
+            echo "::error::a processing service carries a clinical DSN as an environment value"
+            exit 1
+          fi
+          # OPS-N05: every service of every file sets memory, swap, CPU and process limits.
+          for f in docker-compose.yml docker-compose.processing.yml docker-compose.clinical.yml; do
+            docker compose -f "$f" --profile with-db --profile ops --profile test config --format json > "$RUNNER_TEMP/rendered.json"
+            python3 - "$f" "$RUNNER_TEMP/rendered.json" <<'PY'
+          import json, sys
+          name, path = sys.argv[1:3]
+          missing = [
+              f"{svc}: {key}"
+              for svc, spec in json.load(open(path))["services"].items()
+              for key in ("mem_limit", "memswap_limit", "cpus", "pids_limit")
+              if not spec.get(key)
+          ]
+          if missing:
+              print(f"::error::{name} has services without resource limits: {missing}")
+              sys.exit(1)
+          PY
+          done
+
+      - name: Guard script tests
+        run: bash bin/guard-tests.sh
+
+      # The slim clinical image: the one docs/CLINICAL_DEPLOYMENT.md says to deploy. Built from the filtered context
+      # (clinical/Dockerfile.slim.dockerignore). The build itself runs `pip check` on the installed lock.
+      - name: Build the slim clinical image (runtime target)
+        run: docker build -f clinical/Dockerfile.slim --target runtime -t geper-clinical:ci .
+
+      - name: The image runs as an unprivileged user and imports what it ships
+        run: |
+          test "$(docker run --rm --entrypoint id geper-clinical:ci -u)" = "10001"
+          docker run --rm --entrypoint python geper-clinical:ci -c "import fastapi, uvicorn, psycopg, reportlab, PIL, requests, bcrypt, pyotp"
+
+      # OPS-N14: the legacy, weaker image must refuse to build without the explicit acknowledgement. An EMPTY build context is used
+      # so the build can only fail at the guard (the first instruction after FROM), never for a missing file.
+      - name: The superseded clinical/Dockerfile refuses to build
+        run: |
+          mkdir -p "$RUNNER_TEMP/empty-context"
+          if docker build -f clinical/Dockerfile --build-arg BASE_IMAGE=python:3.12-slim-bookworm@sha256:782412e85d0f0984994c290652577d4018aff08145c85b262bb63dc0c7522254 "$RUNNER_TEMP/empty-context" > "$RUNNER_TEMP/legacy.log" 2>&1; then
+            echo "::error::clinical/Dockerfile built without I_UNDERSTAND_THIS_IS_SUPERSEDED=1"
+            exit 1
+          fi
+          grep -q "SUPERSEDED" "$RUNNER_TEMP/legacy.log" || { cat "$RUNNER_TEMP/legacy.log"; echo "::error::it failed, but not at the guard"; exit 1; }
+
+      # The Chromosome Explorer's own tests (plain `node --test`, no dependencies; Node is preinstalled on the runner).
+      - name: Chromosome Explorer tests
+        run: node --test frontend/chromosome-explorer/tests/explorer.test.mjs
+
+  # Known-vulnerability scan of every pinned set. `--no-deps --disable-pip` audits exactly the pins in the file (nothing is
+  # resolved or installed). The geper image's floating packages (geper/requirements.constraints.txt covers only part of them) are
+  # NOT scanned: a complete lock of that image does not exist yet (register OPS-N04).
+  dependency-audit:
+    name: dependency audit (pip-audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install pip-audit
+        run: pip install "pip-audit==2.10.1"
+
+      - name: Audit the pinned sets
+        run: |
+          status=0
+          for f in clinical/requirements.lock clinical/requirements-dev.lock geper/requirements.constraints.txt; do
+            echo "== $f"
+            pip-audit --no-deps --disable-pip -r "$f" || status=1
+          done
+          exit $status
+
+  # Credential scan over the whole history of this checkout. The same tool and version as the local pre-commit hook
+  # (.pre-commit-config.yaml). A first run may report old findings or synthetic test credentials: triage each (rotate a real
+  # one; allow-list a fixture in a reviewed .gitleaksignore), do not turn the job off.
+  # B2: the image is pinned by DIGEST as well as by tag (the tag is movable; the digest was read from the registry on 2026-11-29 and
+  # is the image manifest of v8.30.1). The reviewed allow-list is .gitleaksignore at the repository root (gitleaks reads it from
+  # --source); its entries and the scan of the full history and of the working tree are in docs/review/CI_READINESS_PACKAGE.md.
+  secret-scan:
+    name: secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: gitleaks
+        run: >-
+          docker run --rm -v "$PWD:/repo" -w /repo
+          ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          detect --source /repo --redact --no-banner --verbose

@@ -290,7 +290,7 @@ def approved_report(dao, conn, session, approver, interp):
         approver,
         interp,
         report_id=report_id,
-        actor_id=approver.user_id,
+        actor_id=session.user_id,  # two-person approval: the PREPARER records the concurrence, the approver does not
         reason="Independent concurrence with the engine's classification.",
     )
     dao.submit_for_review(session, report_id)

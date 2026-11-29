@@ -20,6 +20,7 @@ import os
 import sys
 
 import pytest
+from tests.signing_helpers import sign as _signed_for_test
 
 from report import export_lims as lims
 from report.export_lims import LIMSExportBlockedError
@@ -71,7 +72,9 @@ def _edit_manifest(run, mutate):
     path = os.path.join(run, s.MANIFEST_FILENAME)
     manifest = json.load(open(path, encoding="utf-8"))
     mutate(manifest)
-    json.dump(manifest, open(path, "w", encoding="utf-8"))
+    # RPT-22: re-signed with the test's own key, so the edit reaches the gate under test (the hash/shape checks) and is not
+    # refused first as an unsigned or wrongly signed manifest (that refusal is tested in test_rpt22_manifest_signing.py).
+    json.dump(_signed_for_test(manifest, run), open(path, "w", encoding="utf-8"))
 
 
 def _edit_results(run):
@@ -204,6 +207,7 @@ def test_a_document_that_does_not_belong_to_the_given_directory_is_refused(signe
     results = os.path.join(other, s.RESULTS_FILENAME)
     different = json.load(open(results, encoding="utf-8"))
     different["variants"] = different["variants"][:1]  # genuinely different clinical content, so a different hash
+    different["variant_count"] = 1  # RPT-10: approve() refuses a count that disagrees with the list
     json.dump(different, open(results, "w", encoding="utf-8"))
     s.approve(other, "Dr. Other", "MCI-99999", "Elsewhere")
     foreign = document_of(other)  # reviewed, hash-valid, but not the document this directory's manifest describes

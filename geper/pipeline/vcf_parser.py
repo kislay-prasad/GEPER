@@ -11,6 +11,8 @@ CHROM  POS  ID  REF  ALT  QUAL  FILTER  INFO  [FORMAT  SAMPLE...]
 """
 
 import gzip
+import re
+import zlib
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional
@@ -21,6 +23,7 @@ from utils.logger import get_logger
 
 logger = get_logger(__name__)
 
+_ALLELE_RE = re.compile(r"[ACGTN]+")
 _REQUIRED_COLUMNS = ["CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO"]
 
 # ---------------------------------------------------------------------------
@@ -304,6 +307,31 @@ class VCFParser:
         # noise on a VCF with thousands of spanning-deletion '*' calls
         # from multi-sample joint genotyping).
         self.skip_counts: Dict[str, int] = defaultdict(int)
+        # PIPE-04: the counts above were only ever logged, so a record the parser could not analyse (symbolic/structural,
+        # '*', breakend, malformed) vanished from the results and from the report. The orchestrator copies these into the
+        # run document so "no call" can be told apart from "call not analysable". Bounded: the COUNTS are exact, the list of
+        # examples keeps the first MAX_SKIPPED_EXAMPLES.
+        self.skipped_records: List[Dict[str, Any]] = []
+
+    MAX_SKIPPED_EXAMPLES = 200
+
+    def _note_skip(self, reason: str, chrom: str, pos: Any, ref: str, alt: str, line_no: int) -> None:
+        self.skip_counts[reason] += 1
+        if len(self.skipped_records) < self.MAX_SKIPPED_EXAMPLES:
+            self.skipped_records.append(
+                {"reason": reason, "line": line_no, "chrom": chrom, "pos": pos, "ref": ref[:40], "alt": alt[:40]}
+            )
+
+    def unanalysed_summary(self) -> Optional[Dict[str, Any]]:
+        """The skipped-record summary for the run document, or None when nothing was skipped."""
+        if not self.skip_counts:
+            return None
+        return {
+            "total": sum(self.skip_counts.values()),
+            "by_reason": dict(sorted(self.skip_counts.items())),
+            "examples": list(self.skipped_records),
+            "examples_truncated": sum(self.skip_counts.values()) > len(self.skipped_records),
+        }
 
     def _open(self):
         if self.filepath.endswith(".gz"):
@@ -367,6 +395,14 @@ class VCFParser:
                 f"'{self.filepath}' could not be decoded as text. Is it a valid "
                 f"(optionally gzipped) VCF file? Original error: {exc}"
             ) from exc
+        except (EOFError, zlib.error, gzip.BadGzipFile) as exc:
+            # JOB-04: a truncated or corrupt .vcf.gz used to escape as a raw EOFError / zlib.error ("Compressed file ended
+            # before the end-of-stream marker"), which the callers class as an engine fault. It is a bad INPUT file: say so,
+            # name it, and stop -- the variants read before the break must not be taken as the whole file.
+            raise VCFParsingError(
+                f"'{self.filepath}' is a truncated or corrupt gzip stream and cannot be read to its end "
+                f"(the transfer may be incomplete). Original error: {exc}"
+            ) from exc
 
     def _parse_column_header(self, line: str, line_no: int) -> None:
         columns = line.lstrip("#").split("\t")
@@ -393,6 +429,13 @@ class VCFParser:
         except ValueError as exc:
             raise VCFParsingError(f"Line {line_no}: POS '{pos_str}' is not a valid integer.") from exc
 
+        if pos < 1:
+            # PIPE-15: POS 0 / negative cannot be a base position (POS=0 is reserved for telomeric breakends). Counted and
+            # surfaced like every other unanalysable record rather than analysed with a nonsense coordinate.
+            logger.warning(f"Skipping line {line_no}: POS {pos} is not a valid 1-based position.")
+            self._note_skip("invalid_position", chrom, pos, ref, alt_field, line_no)
+            return
+
         info = self._parse_info(info_field)
 
         # Columns 9+ (FORMAT, then one column per sample) -- previously
@@ -415,7 +458,7 @@ class VCFParser:
         for alt_index, alt in enumerate(alt_alleles, start=1):
             if alt == "." or ref == "":
                 logger.warning(f"Skipping line {line_no}: missing REF/ALT allele.")
-                self.skip_counts["missing_ref_alt"] += 1
+                self._note_skip("missing_ref_alt", chrom, pos, ref, alt, line_no)
                 continue
 
             alt_upper = alt.upper()
@@ -436,7 +479,7 @@ class VCFParser:
                     f"spanning-deletion placeholder (VCF spec), not a real "
                     f"allele -- no sequence-level analysis is possible for it."
                 )
-                self.skip_counts["spanning_deletion_star"] += 1
+                self._note_skip("spanning_deletion_star", chrom, pos, ref, alt, line_no)
                 continue
             if alt_upper.startswith("<") and alt_upper.endswith(">"):
                 # Symbolic/structural ALT alleles (e.g. '<DEL>', '<INS>',
@@ -450,7 +493,16 @@ class VCFParser:
                     f"sequence -- no sequence-level analysis is possible "
                     f"for it."
                 )
-                self.skip_counts["symbolic_structural_allele"] += 1
+                self._note_skip("symbolic_structural_allele", chrom, pos, ref, alt, line_no)
+                continue
+            # PIPE-15: a literal allele is A/C/G/T/N only. Breakends ('G]17:43045500]'), IUPAC ambiguity codes and arbitrary text
+            # used to become ordinary Variants and flowed into BLAST queries, models and the LIMS export.
+            if not _ALLELE_RE.fullmatch(alt_upper) or not _ALLELE_RE.fullmatch(ref.upper()):
+                logger.warning(
+                    f"Skipping line {line_no} ({chrom}:{pos}): REF/ALT is not a literal A/C/G/T/N sequence "
+                    f"(breakend, ambiguity code or malformed allele)."
+                )
+                self._note_skip("invalid_allele_sequence", chrom, pos, ref, alt, line_no)
                 continue
 
             yield Variant(

@@ -245,6 +245,8 @@ class HuggingFaceRevisionPinTests(unittest.TestCase):
         # path under test; it installs nothing.
         with (
             mock.patch.dict("sys.modules", {"enformer_pytorch": fake}),
+            # PIPE-12: the weight-file digest check has its own tests (test_pipe12_checkpoint_integrity*.py); what is under test here is only the revision kwarg.
+            mock.patch("pipeline.models.checkpoint_integrity.verify_hf_files"),
             mock.patch.object(
                 enformer_plugin,
                 "check_pip_package_availability",
@@ -268,6 +270,8 @@ class HuggingFaceRevisionPinTests(unittest.TestCase):
         fake.Borzoi.from_pretrained.return_value = mock.MagicMock()
         with (
             mock.patch.dict("sys.modules", {"borzoi_pytorch": fake}),
+            # PIPE-12: the weight-file digest check has its own tests (test_pipe12_checkpoint_integrity*.py); what is under test here is only the revision kwarg.
+            mock.patch("pipeline.models.checkpoint_integrity.verify_hf_files"),
             mock.patch.object(
                 borzoi_plugin,
                 "check_pip_package_availability",

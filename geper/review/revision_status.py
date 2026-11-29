@@ -65,6 +65,10 @@ class ReportRevisionStatus:
     # The NORMALISED revision block (`normalize_report_revision` output): never
     # None -- a successful lookup that found nothing is an all-false block.
     revision: Dict[str, Any]
+    # D-07: the integrity record of the report's stored final signed artefacts (hashes only), or None when the server holds none or it
+    # could not be read. A record exists only after the objects were stored and read back, so a delivery path may rely on its
+    # presence; it is deliberately NOT part of `to_dict()` (the existing outputs that serialise a status are unchanged).
+    final_report: Optional[Dict[str, Any]] = None
 
     @property
     def is_retracted(self) -> bool:
@@ -176,6 +180,19 @@ def fetch_report_revision_status(
             "choose between them."
         )
 
+    final_report: Optional[Dict[str, Any]] = None
+    reader = getattr(data_access, "get_final_report_record", None)
+    if callable(reader):
+        try:
+            record = reader(session, report_id)
+        except Exception:  # noqa: BLE001 -- an unreadable record is treated as ABSENT, which a delivery gate refuses (fail closed)
+            record = None
+        if isinstance(record, dict):
+            final_report = {
+                key: record.get(key)
+                for key in ("document_sha256", "content_hash", "results_json_sha256", "full_pdf_sha256", "short_pdf_sha256")
+            }
+
     return ReportRevisionStatus(
         org_id=str(org_id),
         interpretation_id=str(interpretation_id),
@@ -183,4 +200,5 @@ def fetch_report_revision_status(
         report_state=str(report.get("state")),
         checked_at=datetime.now(timezone.utc).isoformat(),
         revision=normalised,
+        final_report=final_report,
     )

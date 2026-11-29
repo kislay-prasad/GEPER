@@ -9,6 +9,8 @@ code (one-hot encoding, the license namespace guard, error
 sanitization, delta/classification computation) running for real.
 """
 
+import _fake_heavy_deps
+import pytest
 import unittest
 from unittest import mock
 
@@ -39,6 +41,16 @@ _BORZOI_SKIP_REASON = (
 )
 
 
+# TST-N12 (founder decision): the tests marked with this decorator need REAL torch tensor computation. When the fake torch
+# stub is active (the heavy dependencies are not installed, as in a bare local environment) they cannot exercise anything
+# real, so they are SKIPPED with a visible reason instead of failing. With real torch installed (CI) the condition is False and
+# every one of them runs. Only tests that fail under the stub carry it; the rest of each file runs in both environments.
+requires_real_torch = pytest.mark.skipif(
+    "torch" in _fake_heavy_deps.active_stubs(),
+    reason="needs real torch; the fake torch stub is active in this environment (TST-N12)",
+)
+
+
 class _FakeBorzoiModel:
     """Mimics borzoi_pytorch's Borzoi.forward interface: takes a
     (N, 4, L) one-hot tensor, returns a (N, C, L) tensor."""
@@ -65,11 +77,13 @@ class _FakeBorzoiModel:
 
 
 class TestOneHotEncode(unittest.TestCase):
+    @requires_real_torch
     def test_shape_and_dtype(self):
         encoded = BorzoiPlugin._one_hot_encode("ACGT", target_length=10)
         self.assertEqual(tuple(encoded.shape), (4, 10))
         self.assertEqual(encoded.dtype, torch.float32)
 
+    @requires_real_torch
     def test_known_bases_encode_correctly(self):
         encoded = BorzoiPlugin._one_hot_encode("ACGT", target_length=4)
         # A -> row 0, C -> row 1, G -> row 2, T -> row 3, one per position.
@@ -83,11 +97,13 @@ class TestOneHotEncode(unittest.TestCase):
         )
         self.assertTrue(torch.equal(encoded, expected))
 
+    @requires_real_torch
     def test_n_and_unknown_bases_are_all_zero_column(self):
         encoded = BorzoiPlugin._one_hot_encode("ANX", target_length=3)
         self.assertTrue(torch.equal(encoded[:, 1], torch.zeros(4)))  # 'N'
         self.assertTrue(torch.equal(encoded[:, 2], torch.zeros(4)))  # 'X' (unknown)
 
+    @requires_real_torch
     def test_short_sequence_padded_with_n_on_both_sides(self):
         encoded = BorzoiPlugin._one_hot_encode("AC", target_length=6)
         self.assertTrue(torch.equal(encoded[:, 0], torch.zeros(4)))
@@ -95,11 +111,13 @@ class TestOneHotEncode(unittest.TestCase):
         self.assertEqual(encoded[0, 2].item(), 1.0)  # A
         self.assertEqual(encoded[1, 3].item(), 1.0)  # C
 
+    @requires_real_torch
     def test_long_sequence_truncated_symmetrically(self):
         # length 8 sequence, target 4 -> keep middle 4 (positions 2:6)
         encoded = BorzoiPlugin._one_hot_encode("AACCGGTT", target_length=4)
         self.assertEqual(tuple(encoded.shape), (4, 4))
 
+    @requires_real_torch
     def test_default_target_length_matches_official_constant(self):
         encoded = BorzoiPlugin._one_hot_encode("A")
         self.assertEqual(encoded.shape[1], BORZOI_SEQUENCE_LENGTH)
@@ -114,12 +132,14 @@ class TestBorzoiInference(unittest.TestCase):
         instance.model = fake_model
         return instance
 
+    @requires_real_torch
     def test_identical_ref_and_alt_yields_no_significant_effect(self):
         instance = self._make_instance(_FakeBorzoiModel(value=1.0))
         result = instance._infer_impl("A" * 10, "A" * 10)
         self.assertEqual(result["score"], 0.0)
         self.assertEqual(result["classification"], "no_significant_effect")
 
+    @requires_real_torch
     def test_large_delta_yields_large_effect(self):
         instance = self._make_instance(_FakeBorzoiModel(value=0.0))
         # Monkeypatch __call__ per-invocation to differ between ref/alt.
@@ -136,12 +156,14 @@ class TestBorzoiInference(unittest.TestCase):
         self.assertEqual(result["score"], 2.0)
         self.assertEqual(result["classification"], "large_effect")
 
+    @requires_real_torch
     def test_details_report_calibration_status_honestly(self):
         instance = self._make_instance(_FakeBorzoiModel(value=1.0))
         result = instance._infer_impl("A" * 10, "A" * 10)
         self.assertIn("uncalibrated", result["details"]["calibration_status"])
         self.assertEqual(result["details"]["num_tracks"], 6)
 
+    @requires_real_torch
     def test_predict_via_base_class_tags_meta_correctly(self):
         instance = self._make_instance(_FakeBorzoiModel(value=1.0))
         instance._loaded = True

@@ -929,6 +929,14 @@ class TestThePatientSurfaceIsSixRoutesAndAcceptsNoPatientIdentifier:
             # not exist. (`GET /clinic/patients/{patient_id}/consents` shares the path already exempted above.)
             # Behavioural halves: `test_staff_read_endpoints.py::TestOrganisationIsolation` and `::TestTheRoleMatrix`.
             "/clinic/patients/{patient_id}",
+            # AUTH-14. THE SEVENTH AND EIGHTH, on the SAME property and nothing else: `POST /admin/patient-logins/{id}/password`
+            # and `.../unlock` are STAFF routes behind `clinical.endpoints._get_session` (the loop below PROVES it). They name a
+            # CREDENTIAL, as `.../disabled` above does, resolve it inside `Session.org_id`, and answer another organisation's
+            # credential byte-identically to an invented one. Behavioural halves:
+            # `test_stab_auth14_credential_lifecycle.py::TestHttpLegacy::test_the_administrative_refusals_are_one_vocabulary_...`
+            # and `TestBoundTenancy::test_cross_tenant_...`.
+            "/admin/patient-logins/{patient_login_id}/password",
+            "/admin/patient-logins/{patient_login_id}/unlock",
         }
         assert exempt <= served, (
             f"the exemption names {sorted(exempt - served)}, which this app does not serve -- "
@@ -984,6 +992,9 @@ class TestThePatientSurfaceIsSixRoutesAndAcceptsNoPatientIdentifier:
             # `/patients/{patient_id}/variant-trends`, which the row above
             # would catch if anybody mounted it.
             "/portal/me/trends",
+            # AUTH-14. The patient changes THEIR OWN password: no identifier in any channel (the credential is the session's),
+            # the current password is required and checked like login's, and the route ends the calling session.
+            "/portal/password",
         }, served
 
     def test_no_administrative_operation_is_reachable_from_a_NON_administrative_module(self):

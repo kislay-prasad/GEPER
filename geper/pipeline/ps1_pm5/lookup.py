@@ -40,6 +40,7 @@ from utils.ncbi_eutils import (
     lenient_json_loads,
     parse_retry_after,
     parse_vcv_submitters,
+    validated_esummary_result,
     warn_if_placeholder_contact,
 )
 
@@ -265,7 +266,9 @@ class ClinVarCodonLookup:
         if CONFIG.api.NCBI_API_KEY:
             params["api_key"] = CONFIG.api.NCBI_API_KEY
         payload = self._request_json(f"{CONFIG.api.NCBI_EUTILS_BASE}/esummary.fcgi", params)
-        result = payload.get("result", {})
+        # Error body / per-record error / short answer -> ExternalAPIError, collected by `query_codon` as a
+        # failed position (not cached, never an empty-but-complete result) (EVD-04).
+        result = validated_esummary_result(payload, uids, source="ClinVarCodonLookup")
         matches = []
         for uid in result.get("uids", []):
             match = clinvar_codon_match_from_esummary(uid, result.get(uid, {}))

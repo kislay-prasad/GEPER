@@ -13,6 +13,7 @@ from transformers import AutoTokenizer, EsmModel
 
 from config import CONFIG
 from models.base_model import BaseGenomicModel
+from pipeline.models import checkpoint_integrity as integrity
 from pipeline.provenance import capture_hf_cache_artifact
 
 # Pinned HuggingFace revision (commit SHA) for CONFIG.models.ESM2
@@ -24,6 +25,22 @@ from pipeline.provenance import capture_hf_cache_artifact
 # GEPER-side signal that anything changed.
 _ESM2_REVISION = "08e4846e537177426273712802403f7ba8261b6c"
 
+# PIPE-12 (closure W4): the pinned revision is also the ONLY revision GEPER will fetch, and every file `from_pretrained` reads for this
+# model is pinned in pipeline/models/checkpoint_manifest.json (ids `hf:facebook/esm2_t33_650M_UR50D:<file>`, tests keep both equal).
+# The HuggingFace repository `facebook/esm2_t33_650M_UR50D` now redirects (307) to `biohub/esm2_t33_650M_UR50D`; the same commit and
+# the same digests were observed under both names (see `repo_rename_note` in the manifest). The commit is the identity, not the name.
+APPROVED_ESM2_REVISIONS = frozenset({_ESM2_REVISION})
+# Everything the tokenizer (vocab.txt + tokenizer_config.json + special_tokens_map.json) and `EsmModel.from_pretrained` (config.json +
+# model.safetensors) read. `README.md` is in the repository but never read.
+ESM2_PINNED_FILES = (
+    "config.json",
+    "model.safetensors",
+    "special_tokens_map.json",
+    "tokenizer_config.json",
+    "vocab.txt",
+)
+_ESM2_IGNORABLE_SNAPSHOT_FILES = ("README.md", ".gitattributes")
+
 
 class ESM2Model(BaseGenomicModel):
     """Embeds protein sequences using ESM-2 for variant-effect context."""
@@ -33,6 +50,18 @@ class ESM2Model(BaseGenomicModel):
 
     def _load_impl(self):
         model_id = CONFIG.models.ESM2
+        # PIPE-12: the revision must be the approved immutable commit, and EVERY file the tokenizer and the model read (config, tokenizer
+        # files, the 2.6 GB safetensors weights) is fetched at that revision if absent and verified against the manifest on every load,
+        # BEFORE `from_pretrained` runs. An unpinned repo id, a tampered cached byte or a planted extra file in the snapshot refuses the load.
+        integrity.require_approved_reference(_ESM2_REVISION, APPROVED_ESM2_REVISIONS, what="ESM-2 HuggingFace revision")
+        integrity.verify_hf_files(
+            model_id,
+            _ESM2_REVISION,
+            CONFIG.CACHE_DIR,
+            ESM2_PINNED_FILES,
+            strict_snapshot=True,
+            ignorable_snapshot_files=_ESM2_IGNORABLE_SNAPSHOT_FILES,
+        )
         self.tokenizer = AutoTokenizer.from_pretrained(model_id, cache_dir=CONFIG.CACHE_DIR, revision=_ESM2_REVISION)
         self.model = EsmModel.from_pretrained(model_id, cache_dir=CONFIG.CACHE_DIR, revision=_ESM2_REVISION)
         # Record WHICH cache entry served that load, not just which one was

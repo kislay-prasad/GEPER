@@ -8,6 +8,16 @@
 # plus the standard library (measured by import census; no clinical test imports
 # geper either). This file builds the service from a plain Python base.
 #
+# ONE EXCEPTION, RPT-01 (founder decision, "Option A"): the service renders the
+# FINAL signed report (results JSON + both PDFs) after sign-off, in a separate
+# process (clinical/final_report.py -> geper/report/final_render_cli.py). That
+# renderer needs reportlab, Pillow and requests (pinned in requirements.lock) and
+# a SMALL subset of the geper tree: exactly the modules the renderer imports (55
+# Python files plus the logo, about 2 MB, copied BY NAME below; the pipeline, models and every other
+# geper file stay out) plus the header logo. A test (test_stab_slim_image_renderer)
+# fails if the renderer starts importing a file this list lacks, and proves the
+# renderer produces identical output from the trimmed tree.
+#
 # TARGETS
 #   runtime  (default)  the service. Non-root, no test tools, no tests.
 #   test                runtime + pytest/httpx. Expects the repository checkout
@@ -76,10 +86,27 @@ COPY clinical/migrations /app/clinical/migrations
 COPY clinical/schema.sql /app/clinical/schema.sql
 COPY clinical/genome_analysis /app/clinical/genome_analysis
 COPY clinical/log_config.json /app/clinical/log_config.json
+# AUTH-14: the local common/compromised-password blocklist the password policy reads (no password is ever sent anywhere). Without it
+# the service sets no password at all (fail closed).
+COPY clinical/blocked_credentials.txt /app/clinical/blocked_credentials.txt
 COPY clinical/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+# The final-report renderer (RPT-01): the exact files geper/report/final_render_cli.py imports, nothing else. The service finds
+# it at /app/geper (clinical/final_report.py: the "geper" directory beside "clinical"); GEPER_REPORT_ROOT overrides.
+COPY geper/annotation/__init__.py geper/annotation/thousand_genomes_sas.py /app/geper/annotation/
+COPY geper/component_identity.py geper/config.py /app/geper/
+COPY geper/pipeline/__init__.py geper/pipeline/acmg_rules.py geper/pipeline/hgvs_utils.py geper/pipeline/interpretation_outcome.py geper/pipeline/provenance.py geper/pipeline/stage_schemas.py geper/pipeline/vcf_parser.py /app/geper/pipeline/
+COPY geper/pipeline/ensembl/__init__.py geper/pipeline/ensembl/provider.py /app/geper/pipeline/ensembl/
+COPY geper/pipeline/gnomad/__init__.py geper/pipeline/gnomad/cache.py geper/pipeline/gnomad/lookup.py geper/pipeline/gnomad/models.py geper/pipeline/gnomad/provider.py geper/pipeline/gnomad/utils.py /app/geper/pipeline/gnomad/
+COPY geper/pipeline/models/__init__.py geper/pipeline/models/status.py /app/geper/pipeline/models/
+COPY geper/pipeline/ps1_pm5/__init__.py geper/pipeline/ps1_pm5/cache.py geper/pipeline/ps1_pm5/decision.py geper/pipeline/ps1_pm5/lookup.py geper/pipeline/ps1_pm5/models.py geper/pipeline/ps1_pm5/utils.py /app/geper/pipeline/ps1_pm5/
+COPY geper/pipeline/pvs1/__init__.py geper/pipeline/pvs1/cache.py geper/pipeline/pvs1/decision_tree.py geper/pipeline/pvs1/lookup.py geper/pipeline/pvs1/models.py geper/pipeline/pvs1/utils.py /app/geper/pipeline/pvs1/
+COPY geper/report/__init__.py geper/report/clinical_report_builder.py geper/report/final_render_cli.py geper/report/models.py geper/report/patient_binding.py geper/report/pdf_escape.py geper/report/report_generator.py geper/report/summary.py geper/report/summary_short.py /app/geper/report/
+COPY geper/review/__init__.py geper/review/clinical_http.py geper/review/manifest_signing.py geper/review/report_binding.py geper/review/revision_status.py geper/review/revocation.py geper/review/signoff.py /app/geper/review/
+COPY geper/utils/__init__.py geper/utils/auto_install.py geper/utils/clinvar_records.py geper/utils/exceptions.py geper/utils/logger.py geper/utils/ncbi_eutils.py geper/utils/service_health.py geper/utils/simple_cache.py geper/utils/timezone_utils.py /app/geper/utils/
+COPY geper/assets/logo.png /app/geper/assets/logo.png
 RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh \
  && chmod -R go-w,a+rX /app \
- && python -m compileall -q /app/clinical
+ && python -m compileall -q /app/clinical /app/geper
 
 USER 10001:10001
 EXPOSE 8000

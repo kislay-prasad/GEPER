@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 import uuid
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -68,6 +69,17 @@ class Submission:
         self.updated_at = updated_at or datetime.utcnow().isoformat()
 
 
+class SubmissionKeyConflictError(Exception):
+    """JOB-05: the `submission_key` is already on file for this organisation but the new request describes DIFFERENT work (another
+    VCF, build, order, sample, consent, phenotype or QC). Replaying a key is only idempotent for the SAME request; answering a
+    different one with the first submission's id would tell the caller its new work was accepted and attribute the result to
+    the wrong sample."""
+
+
+class InvalidStatusTransition(Exception):
+    """JOB-13: a status change the store refuses (a `complete` submission is terminal; see `SubmissionStore.update_status`)."""
+
+
 class SubmissionStore:
     """SQLite-backed store for GEPER interpretation submissions.
 
@@ -78,6 +90,14 @@ class SubmissionStore:
       with reason; this is only safe at startup before workers can exist
     - No in-memory cache divergence: load from store at startup, don't cache
     """
+
+    # JOB-10: ONE place that opens the store. Some call sites waited the default 5 s for a lock and some 30 s, so a writer that held
+    # the file for more than 5 s (the API insert, a long claim) made the worker's FINISH write fail with "database is locked"
+    # after the clinical record had already been written. Every connection now waits up to 30 s.
+    SQLITE_BUSY_TIMEOUT_SECONDS = 30
+
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self.db_path, timeout=self.SQLITE_BUSY_TIMEOUT_SECONDS)
 
     def __init__(self, db_path: Path | str, *, reconcile_on_open: bool = True):
         """Initialize the submission store.
@@ -96,7 +116,7 @@ class SubmissionStore:
 
     def _init_schema(self) -> None:
         """Create the submissions table if it doesn't exist."""
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS submissions (
@@ -138,9 +158,22 @@ class SubmissionStore:
                 ("failure_code", "TEXT"),
                 ("claimed_by", "TEXT"),
                 ("attempts", "INTEGER NOT NULL DEFAULT 0"),
+                # WRK-07: when the clinical exception for the submission's CURRENT failure was confirmed to exist (NULL
+                # = not confirmed). Set by whoever creates the exception; reset to NULL by every status change, because
+                # a new failure is a new event. Lets the retry worker give a failure its exception late, after a
+                # clinical-database outage swallowed the first attempt.
+                ("exception_recorded_at", "TEXT"),
             ):
                 if name not in columns:
                     conn.execute(f"ALTER TABLE submissions ADD COLUMN {name} {ddl}")
+                    if name == "exception_recorded_at":
+                        # Rows that failed BEFORE this column existed are treated as already handled. Their exceptions
+                        # were created (or not) by the old code and may since have been resolved by an operator;
+                        # re-creating them now would open a fresh exception for a failure somebody already dealt with.
+                        conn.execute(
+                            "UPDATE submissions SET exception_recorded_at = updated_at "
+                            "WHERE status = 'failed' AND exception_recorded_at IS NULL"
+                        )
             conn.commit()
 
     def _reconcile_interrupted(self) -> None:
@@ -151,7 +184,7 @@ class SubmissionStore:
         knows what it reached or whether output is valid. Mark as interrupted
         with reason naming the restart, not as failed.
         """
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(self._connect()) as conn, conn:
             now = datetime.utcnow().isoformat()
             conn.execute(
                 """
@@ -240,11 +273,17 @@ class SubmissionStore:
         submission_id = str(uuid.uuid4())
         now = datetime.utcnow().isoformat()
 
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        # JOB-09: the check and the INSERT are ONE write transaction. Python's sqlite3 opens a transaction only at the INSERT,
+        # so the SELECT ran outside it and two identical requests both saw "no such key" (measured: 55 IntegrityErrors and 7
+        # "database is locked" in 320 simultaneous identical requests). BEGIN IMMEDIATE takes the write lock first; the 30 s
+        # busy timeout matches `claim`.
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             # Check if submission_key already exists
             cursor = conn.execute(
                 """
-                SELECT id, order_id, status, interpretation_id, error_message, sample_id
+                SELECT id, order_id, status, interpretation_id, error_message, sample_id,
+                       vcf_path, assembly, sample_ref, consent_ref, hpo_terms, qc_metrics
                 FROM submissions
                 WHERE org_id = ? AND submission_key = ?
                 """,
@@ -252,16 +291,49 @@ class SubmissionStore:
             )
             existing = cursor.fetchone()
             if existing:
-                existing_id, existing_order_id, status, interp_id, error_msg, existing_sample_id = existing
+                (
+                    existing_id,
+                    existing_order_id,
+                    status,
+                    interp_id,
+                    error_msg,
+                    existing_sample_id,
+                    stored_vcf,
+                    stored_assembly,
+                    stored_sample_ref,
+                    stored_consent_ref,
+                    stored_hpo,
+                    stored_qc,
+                ) = existing
+                # JOB-05: a replay must be the SAME request. Compare what is stored with what was sent.
+                differences = [
+                    name
+                    for name, stored, sent in (
+                        ("vcf_path", stored_vcf, vcf_path),
+                        ("assembly", stored_assembly, assembly),
+                        ("sample_ref", stored_sample_ref, sample_ref),
+                        ("consent_ref", stored_consent_ref, consent_ref),
+                        ("order_id", existing_order_id, order_id),
+                        ("sample_id", existing_sample_id, sample_id),
+                        ("hpo_terms", json.loads(stored_hpo or "{}"), hpo_terms or {}),
+                        ("qc_metrics", json.loads(stored_qc or "{}"), qc_metrics or {}),
+                    )
+                    if stored != sent
+                ]
+                if differences:
+                    raise SubmissionKeyConflictError(
+                        "submission_key is already used by this organisation for different work "
+                        f"(differs in: {', '.join(differences)})."
+                    )
                 return (
                     Submission(
                         id=existing_id,
                         org_id=org_id,
                         submission_key=submission_key,
-                        vcf_path=vcf_path,
-                        assembly=assembly,
-                        sample_ref=sample_ref,
-                        consent_ref=consent_ref,
+                        vcf_path=stored_vcf,
+                        assembly=stored_assembly,
+                        sample_ref=stored_sample_ref,
+                        consent_ref=stored_consent_ref,
                         status=status,
                         order_id=existing_order_id,
                         sample_id=existing_sample_id,
@@ -324,7 +396,7 @@ class SubmissionStore:
 
     def get_submission(self, submission_id: str) -> Optional[Submission]:
         """Get a submission by ID."""
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(self._connect()) as conn, conn:
             cursor = conn.execute(
                 """
                 SELECT id, org_id, order_id, submission_key, vcf_path, assembly, sample_ref,
@@ -362,13 +434,38 @@ class SubmissionStore:
         )
 
     def get_queued_submissions(self, limit: int = 10) -> list[Submission]:
-        """Get submissions with status='queued' for worker to process."""
-        return self.get_submissions_with_status("queued", limit)
+        """
+        Get submissions with status='queued' for the worker to process.
+
+        JOB-02 (fairness): taken ROUND-ROBIN ACROSS ORGANISATIONS -- every organisation's oldest queued job first, then
+        every organisation's second oldest, and so on -- instead of strictly oldest-first overall. With one
+        single-threaded worker and a strict global ordering, one organisation's backlog (or one job that always times out
+        and is re-queued) sat at the head of the line and every other organisation waited behind it. Within an
+        organisation the order is still oldest first.
+        """
+        with closing(self._connect()) as conn, conn:
+            rows = conn.execute(
+                """
+                SELECT id, org_id, order_id, submission_key, vcf_path, assembly, sample_ref,
+                       consent_ref, status, interpretation_id, run_document_ref,
+                       error_message, hpo_terms, qc_metrics, created_at, updated_at,
+                       sample_id
+                FROM (
+                    SELECT *, ROW_NUMBER() OVER (PARTITION BY org_id ORDER BY created_at ASC, id ASC) AS org_rank
+                    FROM submissions
+                    WHERE status = 'queued'
+                )
+                ORDER BY org_rank ASC, created_at ASC, id ASC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [self._row_to_submission(row) for row in rows]
 
     def get_submissions_with_status(self, status: str, limit: int = 10) -> list[Submission]:
         """Oldest first. The worker also reads 'interrupted' rows at startup,
         to reconcile any whose clinical record was written before it died."""
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(self._connect()) as conn, conn:
             cursor = conn.execute(
                 """
                 SELECT id, org_id, order_id, submission_key, vcf_path, assembly, sample_ref,
@@ -384,30 +481,29 @@ class SubmissionStore:
             )
             rows = cursor.fetchall()
 
-        submissions = []
-        for row in rows:
-            submissions.append(
-                Submission(
-                    id=row[0],
-                    org_id=row[1],
-                    order_id=row[2],
-                    submission_key=row[3],
-                    vcf_path=row[4],
-                    assembly=row[5],
-                    sample_ref=row[6],
-                    consent_ref=row[7],
-                    status=row[8],
-                    interpretation_id=row[9],
-                    run_document_ref=row[10],
-                    error_message=row[11],
-                    hpo_terms=json.loads(row[12]) if row[12] else {},
-                    qc_metrics=json.loads(row[13]) if row[13] else {},
-                    created_at=row[14],
-                    updated_at=row[15],
-                    sample_id=row[16],
-                )
-            )
-        return submissions
+        return [self._row_to_submission(row) for row in rows]
+
+    @staticmethod
+    def _row_to_submission(row) -> Submission:
+        return Submission(
+            id=row[0],
+            org_id=row[1],
+            order_id=row[2],
+            submission_key=row[3],
+            vcf_path=row[4],
+            assembly=row[5],
+            sample_ref=row[6],
+            consent_ref=row[7],
+            status=row[8],
+            interpretation_id=row[9],
+            run_document_ref=row[10],
+            error_message=row[11],
+            hpo_terms=json.loads(row[12]) if row[12] else {},
+            qc_metrics=json.loads(row[13]) if row[13] else {},
+            created_at=row[14],
+            updated_at=row[15],
+            sample_id=row[16],
+        )
 
     def update_status(
         self,
@@ -417,24 +513,56 @@ class SubmissionStore:
         run_document_ref: Optional[str] = None,
         error_message: Optional[str] = None,
         failure_code: Optional[str] = None,
+        *,
+        force: bool = False,
     ) -> None:
         """Update submission status and related fields. `failure_code` is the reason code of a failure (None for any
-        other transition)."""
+        other transition).
+
+        JOB-13 (transition guard): `complete` is TERMINAL. A completed submission is bound to a recorded clinical interpretation,
+        so it may be re-recorded as `complete` (idempotent) but is not moved back to queued / running / failed / interrupted:
+        that raises `InvalidStatusTransition` and changes nothing. `cancelled` (founder decision: an order cancelled or a
+        consent withdrawn stops the job) is TERMINAL in the same way: it may be re-recorded as `cancelled`, never moved to
+        queued / running / failed / interrupted / complete. `force=True` is the explicit repair/test override (for
+        example simulating a worker that died after the clinical record was committed). Other transitions are deliberately
+        not restricted here: a full predecessor table was tried and 19 existing tests seed arbitrary statuses through this
+        method, so it is recorded as a decision rather than imposed.
+
+        JOB-13: the two REFERENCE columns (`interpretation_id`, `run_document_ref`) are only ever set here, never cleared: a
+        call that does not repeat them (a later `queued`/`failed`/`interrupted`) used to wipe a completed submission's link to
+        its clinical interpretation. `error_message`/`failure_code` still reset on every transition, as before."""
         now = datetime.utcnow().isoformat()
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
-            conn.execute(
+        with closing(self._connect()) as conn, conn:
+            cursor = conn.execute(
                 """
                 UPDATE submissions
                 SET status = ?,
-                    interpretation_id = ?,
-                    run_document_ref = ?,
+                    interpretation_id = COALESCE(?, interpretation_id),
+                    run_document_ref = COALESCE(?, run_document_ref),
                     error_message = ?,
                     failure_code = ?,
+                    exception_recorded_at = NULL,
                     updated_at = ?
-                WHERE id = ?
+                WHERE id = ? AND (? = 1 OR (status != 'complete' AND status != 'cancelled') OR ? = status)
                 """,
-                (status, interpretation_id, run_document_ref, error_message, failure_code, now, submission_id),
+                (
+                    status,
+                    interpretation_id,
+                    run_document_ref,
+                    error_message,
+                    failure_code,
+                    now,
+                    submission_id,
+                    1 if force else 0,
+                    status,
+                ),
             )
+            if cursor.rowcount == 0:
+                current = conn.execute("SELECT status FROM submissions WHERE id = ?", (submission_id,)).fetchone()
+                if current is not None:  # a missing id keeps its old behaviour (a silent no-op)
+                    raise InvalidStatusTransition(
+                        f"submission {submission_id} is '{current[0]}' and cannot move to '{status}'."
+                    )
             conn.commit()
 
     def claim(self, submission_id: str, worker_id: str) -> Optional[int]:
@@ -445,7 +573,7 @@ class SubmissionStore:
         The guarantee is the database's: it holds across threads and across processes sharing the store file.
         """
         now = datetime.utcnow().isoformat()
-        with closing(sqlite3.connect(self.db_path, timeout=30)) as conn, conn:
+        with closing(self._connect()) as conn, conn:
             cursor = conn.execute(
                 """
                 UPDATE submissions
@@ -461,20 +589,124 @@ class SubmissionStore:
             conn.commit()
         return attempts
 
+    # JOB-02: a hard bound on how many times ONE submission may be handed to the engine, independent of the exception
+    # scheduler's own counter (which is reset whenever a new exception row is opened). 1 first run + 6 scheduled retries
+    # = 7; the default leaves room for a few deliberate operator retries. `GEPER_MAX_ENGINE_ATTEMPTS`, a positive integer;
+    # an invalid value refuses to start rather than silently running unbounded.
+    DEFAULT_MAX_ENGINE_ATTEMPTS = 10
+
+    @classmethod
+    def max_engine_attempts(cls) -> int:
+        raw = (os.environ.get("GEPER_MAX_ENGINE_ATTEMPTS") or "").strip()
+        if not raw:
+            return cls.DEFAULT_MAX_ENGINE_ATTEMPTS
+        try:
+            value = int(raw)
+        except ValueError:
+            raise ValueError(f"GEPER_MAX_ENGINE_ATTEMPTS={raw!r} is not a whole number.") from None
+        if value < 1:
+            raise ValueError("GEPER_MAX_ENGINE_ATTEMPTS must be at least 1.")
+        return value
+
     def requeue(self, submission_id: str) -> bool:
         """
         Put a FAILED submission back in the queue for another attempt. Only a failed row moves, and nothing else about
         it changes: its error message and failure code stay, so the record of why it failed survives the retry (they
         are replaced when the next attempt succeeds or fails). Returns whether a row was re-queued.
+
+        JOB-02: a row that has already been claimed `max_engine_attempts()` times is NOT re-queued (False). It stays
+        `failed` with its reason, waiting for a person, instead of cycling through the engine for ever.
         """
         now = datetime.utcnow().isoformat()
-        with closing(sqlite3.connect(self.db_path, timeout=30)) as conn, conn:
+        with closing(self._connect()) as conn, conn:
             cursor = conn.execute(
-                "UPDATE submissions SET status = 'queued', updated_at = ? WHERE id = ? AND status = 'failed'",
-                (now, submission_id),
+                "UPDATE submissions SET status = 'queued', updated_at = ? "
+                "WHERE id = ? AND status = 'failed' AND attempts < ?",
+                (now, submission_id, self.max_engine_attempts()),
             )
             conn.commit()
             return cursor.rowcount == 1
+
+    # WRK-07: `exception_recorded_at` has three states. NULL = the exception for the CURRENT failure is not confirmed;
+    # "claimed:<ISO time>" = somebody is creating it right now; an ISO time = confirmed. The claim exists because two
+    # creators (the submission worker at failure time, the retry worker's recovery pass) can reach the same failure at the
+    # same moment, and `create_or_reopen_exception` is check-then-insert (nothing in the clinical schema makes a second
+    # open exception for the same order and reason impossible), so two concurrent calls CAN create two. One atomic UPDATE
+    # here decides who creates.
+    _CLAIM_PREFIX = "claimed:"
+    CLAIM_STALE_SECONDS = 600  # a claim older than this is presumed abandoned (the claimer died) and may be taken over
+
+    def claim_exception_creation(self, submission_id: str) -> bool:
+        """
+        Atomically take the right to create the clinical exception for this FAILED submission's current failure. True for
+        exactly one caller; False when the row is not failed, is already confirmed, or is claimed by someone whose claim is
+        not stale.
+        """
+        now = datetime.utcnow()
+        stale_before = (now - timedelta(seconds=self.CLAIM_STALE_SECONDS)).isoformat()
+        with closing(self._connect()) as conn, conn:
+            cursor = conn.execute(
+                "UPDATE submissions SET exception_recorded_at = ? WHERE id = ? AND status = 'failed' AND ("
+                "exception_recorded_at IS NULL OR (exception_recorded_at LIKE 'claimed:%' AND substr(exception_recorded_at, 9) < ?))",
+                (self._CLAIM_PREFIX + now.isoformat(), submission_id, stale_before),
+            )
+            return cursor.rowcount == 1
+
+    def release_exception_claim(self, submission_id: str) -> None:
+        """Give the claim back after a failed attempt, so the recovery pass can try again."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "UPDATE submissions SET exception_recorded_at = NULL WHERE id = ? AND exception_recorded_at LIKE 'claimed:%'",
+                (submission_id,),
+            )
+
+    def mark_exception_recorded(self, submission_id: str) -> bool:
+        """
+        Record that the clinical exception for this FAILED submission's current failure exists (from unconfirmed or from
+        a claim). Only a row that is still `failed` is marked (a row that moved on since is a different event).
+        Idempotent; returns whether a row changed.
+        """
+        with closing(self._connect()) as conn, conn:
+            cursor = conn.execute(
+                "UPDATE submissions SET exception_recorded_at = ? WHERE id = ? AND status = 'failed' "
+                "AND (exception_recorded_at IS NULL OR exception_recorded_at LIKE 'claimed:%')",
+                (datetime.utcnow().isoformat(), submission_id),
+            )
+            return cursor.rowcount == 1
+
+    def failed_without_exception(self, org_id: str, since: str, codes, limit: int = 20) -> list:
+        """
+        This organisation's FAILED submissions that carry an order and one of `codes` as their failure code, whose
+        exception is neither confirmed nor under a live claim, and that failed at or after `since` (a naive-UTC ISO
+        timestamp, the form `updated_at` is stored in). Oldest first, at most `limit`. Rows are
+        `(id, order_id, failure_code, error_message)`.
+        """
+        codes = list(codes)
+        if not codes or limit <= 0:
+            return []
+        marks = ", ".join("?" for _ in codes)
+        stale_before = (datetime.utcnow() - timedelta(seconds=self.CLAIM_STALE_SECONDS)).isoformat()
+        with closing(self._connect()) as conn, conn:
+            return conn.execute(
+                "SELECT id, order_id, failure_code, error_message FROM submissions "
+                "WHERE org_id = ? AND status = 'failed' AND order_id IS NOT NULL AND ("
+                "exception_recorded_at IS NULL OR (exception_recorded_at LIKE 'claimed:%' AND substr(exception_recorded_at, 9) < ?)) "
+                f"AND failure_code IN ({marks}) AND updated_at >= ? ORDER BY updated_at ASC LIMIT ?",
+                [org_id, stale_before, *codes, since, limit],
+            ).fetchall()
+
+    def has_in_flight_submission(self, org_id: str, order_id: str) -> bool:
+        """
+        True when this organisation has a submission for this order that is queued or running, i.e. one a retry has
+        already put back (or that is still working), so a further retry pass has nothing to do and must not be counted as
+        an attempt (WRK-08).
+        """
+        with closing(self._connect()) as conn, conn:
+            row = conn.execute(
+                "SELECT 1 FROM submissions WHERE org_id = ? AND order_id = ? AND status IN ('queued', 'running') LIMIT 1",
+                (org_id, order_id),
+            ).fetchone()
+        return row is not None
 
     def failed_submission_ids(
         self, org_id: str, order_id: str, failure_code: str, failed_before: Optional[str] = None
@@ -490,6 +722,6 @@ class SubmissionStore:
         if failed_before is not None:
             sql += " AND updated_at < ?"
             params.append(failed_before)
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(self._connect()) as conn, conn:
             rows = conn.execute(sql + " ORDER BY created_at ASC", params).fetchall()
         return [row[0] for row in rows]

@@ -162,7 +162,8 @@ class TranscriptLookup:
         # None` because the immunity is a fact about today's producer,
         # not the code -- a future second producer of this key could
         # reopen the class silently otherwise.
-        if self.cache is not None and result.get("error") is None:
+        # Neither a failed lookup nor a degraded (CDS-less) transcript is cached: the next query retries.
+        if self.cache is not None and result.get("error") is None and not result.get("cds_sequence_missing"):
             self.cache.put(key, result)
         return result
 
@@ -285,8 +286,12 @@ class TranscriptLookup:
 
         if payload is None:
             HEALTH.note_failure("Ensembl")
-            message = f"Ensembl transcript lookup failed for {gene_symbol} after {CONFIG.pvs1.MAX_RETRIES} attempts: {last_error}"
-            logger.warning(message)
+            # EVD-26(e): the exception text (which for a `requests` error embeds the full request URL) goes to the log
+            # only; the returned `error` is a fixed sentence, like the sibling clients', so no URL reaches a report.
+            logger.warning(
+                f"Ensembl transcript lookup failed for {gene_symbol} after {CONFIG.pvs1.MAX_RETRIES} attempts: {last_error}"
+            )
+            message = f"Ensembl transcript lookup failed for {gene_symbol} after {CONFIG.pvs1.MAX_RETRIES} attempts."
             return {"skipped": False, "found": False, "gene_symbol": gene_symbol, "transcript": None, "error": message}
 
         chosen = self._choose_transcript(payload.get("Transcript") or [])
@@ -323,7 +328,7 @@ class TranscriptLookup:
 
         transcript_dict = context.to_dict()
         transcript_dict["transcript_span"] = [chosen.get("start"), chosen.get("end")]
-        return {
+        result: Dict[str, Any] = {
             "skipped": False,
             "found": True,
             "gene_symbol": gene_symbol,
@@ -332,6 +337,15 @@ class TranscriptLookup:
             "transcript": transcript_dict,
             "gene_biotype": payload.get("biotype"),
         }
+        if not cds_sequence:
+            # The structure is usable but its CDS could not be fetched, so substitution consequences degrade to
+            # the frame-unaware protein window. Say so on the result and keep it out of the cache (EVD-13).
+            result["cds_sequence_missing"] = True
+            result["warning"] = (
+                f"the CDS sequence of {chosen.get('id')} could not be fetched; substitution consequences use the "
+                "less reliable protein-window fallback for this run."
+            )
+        return result
 
     def _fetch_cds_sequence(self, transcript_id: Optional[str], build: str) -> Optional[str]:
         """

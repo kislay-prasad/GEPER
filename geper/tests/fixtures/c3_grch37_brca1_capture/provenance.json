@@ -1,0 +1,454 @@
+{
+ "fixture": "c3_grch37_brca1_capture/capture_minimized.jsonl.gz",
+ "purpose": "Recorded REAL responses (Ensembl GRCh37 REST, Ensembl GRCh38 REST sequence, NCBI ClinVar E-utilities) for the GRCh37 full-engine validation of ClinVar audit C3 (PS1/PM5 assembly identity), BRCA1 codon 24. MINIMISED: the ClinVar efetch XML is reduced to the elements the code reads (no submitter free text).",
+ "retrieval": {
+  "first_request_utc": "2026-11-25T06:46:53.186895+00:00",
+  "last_request_utc": "2026-11-25T06:48:42.547479+00:00",
+  "n_requests_original": 22,
+  "all_http_200": true,
+  "method": "HTTP GET with Python requests; NCBI requests carried tool=GEPER_validation and no email; no credentials or personal data were sent",
+  "hosts": [
+   "eutils.ncbi.nlm.nih.gov",
+   "grch37.rest.ensembl.org",
+   "rest.ensembl.org"
+  ],
+  "source_endpoints": [
+   "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
+   "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/einfo.fcgi",
+   "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+   "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
+   "https://grch37.rest.ensembl.org/info/assembly/homo_sapiens",
+   "https://grch37.rest.ensembl.org/info/ping",
+   "https://grch37.rest.ensembl.org/lookup/symbol/homo_sapiens/BRCA1",
+   "https://grch37.rest.ensembl.org/sequence/id/ENST00000357654",
+   "https://grch37.rest.ensembl.org/sequence/id/ENST00000471181",
+   "https://grch37.rest.ensembl.org/sequence/region/human/17:41275774-41276281",
+   "https://grch37.rest.ensembl.org/xrefs/id/ENST00000357654",
+   "https://grch37.rest.ensembl.org/xrefs/id/ENST00000471181",
+   "https://rest.ensembl.org/info/ping",
+   "https://rest.ensembl.org/sequence/region/human/17:41275774-41276281",
+   "https://rest.ensembl.org/sequence/region/human/17:43123757-43124264"
+  ]
+ },
+ "original_capture": {
+  "file": "capture_log.jsonl (all 22 responses, unmodified)",
+  "sha256": "b3b21e37e28894d74242e54589d62bbac138e72ca5a57800ad6665dc6c38108b",
+  "bytes": 6094706,
+  "preserved": "read-only copy outside the repository (with SHA256SUMS); its path is ephemeral and deliberately not recorded here. The original ClinVar efetch body is identified by the SHA-256 below."
+ },
+ "original_efetch": {
+  "sha256": "112967d6d46734d00cb0ca2dea7c273e73604ffd9c4a819742820766a88c56a6",
+  "bytes": 5565184,
+  "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
+  "params": {
+   "db": "clinvar",
+   "rettype": "vcv",
+   "is_variationid": "true",
+   "id": "<26 ClinVar variation ids>",
+   "tool": "GEPER_validation"
+  }
+ },
+ "minimized_fixture": {
+  "file": "capture_minimized.jsonl.gz",
+  "sha256": "36228def7612fa19458f6262c66832708b0c4aa79a0b9a7280da44453a82e506",
+  "bytes": 29282,
+  "decompressed_sha256": "31d866fd2a39041b5bf54e3760705b8128744a814ed663749c11bb76936eeefc",
+  "decompressed_bytes": 312967,
+  "records": 18
+ },
+ "minimized_efetch": {
+  "sha256": "d384c192c33afeefd7db076d2c98d257ccbb807475c8e60a777af66ec1e7459e",
+  "bytes": 91832,
+  "variation_archives": 26,
+  "clinical_assertions": 190,
+  "parse_vcv_submitters_result_sha256": "7abbf1f88e3b2b5f5240fe3374348cbc93df6d1236c0a1d61466889bec2f2bff",
+  "equivalence": "parse_vcv_submitters(original) == parse_vcv_submitters(minimised) was checked by the extraction script (it stops otherwise) and is re-checked by the test against the stored result hash. This is equivalence for the only consumer of the XML; it is not a claim about the omitted content."
+ },
+ "extraction": {
+  "script": "minimize_capture.py (this directory)",
+  "command": "python3 minimize_capture.py --geper-root <repo>/geper --original <capture_log.jsonl> --out <dir>",
+  "output_encoding": "gzip level 9, mtime 0, empty filename; the content is pinned by decompressed_sha256, the compressed bytes depend on the zlib implementation",
+  "script_outputs": "capture_minimized.jsonl.gz and minimization_summary.json; this provenance.json is NOT written by the script",
+  "provenance_json": "assembled once from the script's minimization_summary.json plus the retrieval metadata, external data stamps and privacy-check results recorded at capture time; edited by hand twice afterwards (wording of the e-mail note; original Citation element count corrected to 2059)"
+ },
+ "retained": {
+  "records": "18 of 22 recorded responses, bodies byte for byte (Ensembl GRCh37 lookup/symbol with all 31 transcripts, CDS of ENST00000471181 and ENST00000357654, RefSeq xrefs x4, sequence/region x5, ClinVar esearch x4 and esummary x1 in full)",
+  "record_wrapper_fields": [
+   "captured_at",
+   "method",
+   "url",
+   "params",
+   "status",
+   "content_type",
+   "body_sha256",
+   "body_bytes",
+   "body",
+   "minimization (efetch record only)"
+  ],
+  "efetch_xml": "XML declaration; ClinVarResult-Set; all 26 VariationArchive elements with all attributes verbatim; ClassifiedRecord/ClinicalAssertionList/ClinicalAssertion (all 190, attributes verbatim) each with its ClinVarAccession child (attributes verbatim: Accession, Version, Type, OrgID, SubmitterName, OrganizationCategory, dates)"
+ },
+ "excluded": {
+  "records": [
+   {
+    "url": "https://grch37.rest.ensembl.org/info/ping",
+    "params": {
+     "content-type": "application/json"
+    },
+    "status": 200,
+    "body_bytes": 10,
+    "body_sha256": "64877f16df2e7bc1e4229fe1559ccf65b3c87f1f70512d0fb1cc8cc3232e9778",
+    "reason": "not read by the engine or any test; the facts they gave are kept in external_data_stamps"
+   },
+   {
+    "url": "https://rest.ensembl.org/info/ping",
+    "params": {
+     "content-type": "application/json"
+    },
+    "status": 200,
+    "body_bytes": 10,
+    "body_sha256": "64877f16df2e7bc1e4229fe1559ccf65b3c87f1f70512d0fb1cc8cc3232e9778",
+    "reason": "not read by the engine or any test; the facts they gave are kept in external_data_stamps"
+   },
+   {
+    "url": "https://grch37.rest.ensembl.org/info/assembly/homo_sapiens",
+    "params": {
+     "content-type": "application/json"
+    },
+    "status": 200,
+    "body_bytes": 5964,
+    "body_sha256": "60eaacba6b1a65d7ff8bc76df9c978885f31cb93287bee64a875c9557ca958a2",
+    "reason": "not read by the engine or any test; the facts they gave are kept in external_data_stamps"
+   },
+   {
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/einfo.fcgi",
+    "params": {
+     "db": "clinvar",
+     "retmode": "json",
+     "tool": "GEPER_validation"
+    },
+    "status": 200,
+    "body_bytes": 10627,
+    "body_sha256": "3b7efa6db8cd70f14660bdfda38cdb5d581a809753eba0d0a0f7e0e651f6486c",
+    "reason": "not read by the engine or any test; the facts they gave are kept in external_data_stamps"
+   }
+  ],
+  "record_wrapper_fields": {
+   "elapsed_s": "request timing, irrelevant",
+   "final_url": "redundant with url + params"
+  },
+  "efetch_xml_elements": [
+   "Comment (submitter free text)",
+   "Citation (literature references)",
+   "Classification / Classifications (classification text and comments; the engine takes classification from esummary)",
+   "ClinVarSubmissionID",
+   "SubmissionNameList",
+   "ObservedInList",
+   "TraitSet / TraitMappingList / RCVList",
+   "SimpleAllele / HGVS / Expression elements",
+   "AttributeSet",
+   "Assertion",
+   "RecordStatus",
+   "Species",
+   "DeletedSCVList",
+   "SubmitterDescription"
+  ],
+  "reason": "None of these is read by any production or test code: the only consumer of efetch XML is utils.ncbi_eutils.parse_vcv_submitters (ClinVarClient._fetch_submitters and ClinVarCodonLookup._fetch_submitters), which reads VariationArchive@VariationID and, for each ClinicalAssertion, ClinVarAccession@SubmitterName/@OrgID/@Accession. They are submitter-authored text and contact details or bulk annotation unrelated to the validation."
+ },
+ "external_data_stamps": {
+  "clinvar_einfo": "dbbuild Build261123-1425.2, lastupdate 2026/11/24 09:36 (from the omitted einfo record)",
+  "ensembl_grch37_assembly": "GRCh37.p13 (assembly_date 2009-02), default_coord_system_version GRCh37 (from the omitted info/assembly record)",
+  "not_captured": "Ensembl /info/data (release number) was never requested; the Ensembl release behind the responses is not recorded"
+ },
+ "privacy_checks": {
+  "email_like_strings_in_all_kept_bodies": 0,
+  "efetch_element_names_kept": [
+   "ClassifiedRecord",
+   "ClinVarAccession",
+   "ClinVarResult-Set",
+   "ClinicalAssertion",
+   "ClinicalAssertionList",
+   "VariationArchive"
+  ],
+  "efetch_has_Comment_or_Citation": false,
+  "efetch_contains_at_sign": false,
+  "original_efetch_Comment_elements": 118,
+  "original_efetch_Citation_elements": 2059,
+  "original_efetch_CitationText_elements": 231,
+  "original_efetch_element_count_method": "parsed XML elements whose tag is exactly 'Citation' / 'CitationText' / 'Comment' (xml.etree.ElementTree); the earlier value 2290 was a substring count of '<Citation', which also matched the 231 <CitationText> elements",
+  "original_efetch_email_like_strings": 2,
+  "original_efetch_email_like_value": "a submitting organisation's contact e-mail address, inside a public submission comment, twice; deliberately not reproduced here",
+  "distinct_submitter_names_kept": 95,
+  "kept_esummary_esearch_ensembl_bodies": "no e-mail-like string in any kept body; esummary holds structured fields only (titles, classifications, review status, trait names, placements)"
+ },
+ "records": [
+  {
+   "seq": 1,
+   "captured_at": "2026-11-25T06:47:05.108423+00:00",
+   "method": "GET",
+   "url": "https://grch37.rest.ensembl.org/lookup/symbol/homo_sapiens/BRCA1",
+   "params": {
+    "expand": "1",
+    "content-type": "application/json"
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body_bytes": 95881,
+   "body_sha256": "cb27a7627cf6e142af712346cd0a8b0701c836267ef9bde94b8986500ddbdf87"
+  },
+  {
+   "seq": 2,
+   "captured_at": "2026-11-25T06:47:15.497141+00:00",
+   "method": "GET",
+   "url": "https://grch37.rest.ensembl.org/sequence/id/ENST00000471181",
+   "params": {
+    "type": "cds",
+    "content-type": "application/json"
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body_bytes": 5755,
+   "body_sha256": "7c217e5aaf69438315ea5a541f92c3ca6ed53f06bd52ccd8fb58b521b759972b"
+  },
+  {
+   "seq": 3,
+   "captured_at": "2026-11-25T06:47:16.672627+00:00",
+   "method": "GET",
+   "url": "https://grch37.rest.ensembl.org/xrefs/id/ENST00000471181",
+   "params": {
+    "external_db": "RefSeq_mRNA",
+    "content-type": "application/json"
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body_bytes": 218,
+   "body_sha256": "e99db3e7778a6a4e4d584f662ff9bc15a610ed5900de28859b15567115afd841"
+  },
+  {
+   "seq": 4,
+   "captured_at": "2026-11-25T06:47:18.005293+00:00",
+   "method": "GET",
+   "url": "https://grch37.rest.ensembl.org/xrefs/id/ENST00000471181",
+   "params": {
+    "external_db": "RefSeq_peptide",
+    "all_levels": "1",
+    "content-type": "application/json"
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body_bytes": 418,
+   "body_sha256": "3d4a6801353c0a5514929139864eb8252153301cd29f0d1c8254a266f6f6785e"
+  },
+  {
+   "seq": 5,
+   "captured_at": "2026-11-25T06:47:19.136177+00:00",
+   "method": "GET",
+   "url": "https://grch37.rest.ensembl.org/sequence/id/ENST00000357654",
+   "params": {
+    "type": "cds",
+    "content-type": "application/json"
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body_bytes": 5692,
+   "body_sha256": "bb14e748415b9dc268e64852dddee00fd711560da5775b5b013ffb66a78375a5"
+  },
+  {
+   "seq": 6,
+   "captured_at": "2026-11-25T06:47:20.169937+00:00",
+   "method": "GET",
+   "url": "https://grch37.rest.ensembl.org/xrefs/id/ENST00000357654",
+   "params": {
+    "external_db": "RefSeq_mRNA",
+    "content-type": "application/json"
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body_bytes": 218,
+   "body_sha256": "4675e24d8dafaddb25f75f09742e10daf0b8f0b822cf1ac491172687ab8644d6"
+  },
+  {
+   "seq": 7,
+   "captured_at": "2026-11-25T06:47:21.444352+00:00",
+   "method": "GET",
+   "url": "https://grch37.rest.ensembl.org/xrefs/id/ENST00000357654",
+   "params": {
+    "external_db": "RefSeq_peptide",
+    "all_levels": "1",
+    "content-type": "application/json"
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body_bytes": 418,
+   "body_sha256": "39ef4d29160942a587aa07cdb8cdbeb2bfff8dc4746efde68f5fab649b4f62e1"
+  },
+  {
+   "seq": 8,
+   "captured_at": "2026-11-25T06:48:11.503072+00:00",
+   "method": "GET",
+   "url": "https://rest.ensembl.org/sequence/region/human/17:41275774-41276281",
+   "params": {
+    "content-type": "application/json",
+    "coord_system_version": "GRCh37"
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body_bytes": 614,
+   "body_sha256": "05f64fb8ea79cd61a898eb57d1127a58b0ca925a1cec1e5d0ac20676edf5c99b"
+  },
+  {
+   "seq": 9,
+   "captured_at": "2026-11-25T06:48:12.612913+00:00",
+   "method": "GET",
+   "url": "https://grch37.rest.ensembl.org/sequence/region/human/17:41275774-41276281",
+   "params": {
+    "content-type": "application/json",
+    "coord_system_version": "GRCh37"
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body_bytes": 614,
+   "body_sha256": "c4ef0c302d60dcdf7cf0f5d41d4ed1444642952d21229fd0588dc65b3ccc7e29"
+  },
+  {
+   "seq": 10,
+   "captured_at": "2026-11-25T06:48:13.703122+00:00",
+   "method": "GET",
+   "url": "https://grch37.rest.ensembl.org/sequence/region/human/17:41275774-41276281",
+   "params": {
+    "content-type": "application/json"
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body_bytes": 614,
+   "body_sha256": "c158ee5cfebf156c1cda834ee5ba46757f50c2ead9296df2be39fdcde2a8669c"
+  },
+  {
+   "seq": 11,
+   "captured_at": "2026-11-25T06:48:15.959569+00:00",
+   "method": "GET",
+   "url": "https://rest.ensembl.org/sequence/region/human/17:41275774-41276281",
+   "params": {
+    "content-type": "application/json"
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body_bytes": 614,
+   "body_sha256": "85de67fd8d40a78252487a1c07857c43195b66deb09b53a18f06f2e0918e617e"
+  },
+  {
+   "seq": 12,
+   "captured_at": "2026-11-25T06:48:23.830440+00:00",
+   "method": "GET",
+   "url": "https://rest.ensembl.org/sequence/region/human/17:43123757-43124264",
+   "params": {
+    "content-type": "application/json",
+    "coord_system_version": "GRCh38"
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body_bytes": 614,
+   "body_sha256": "47c3e7010ece57b41391854b644c0387b41e669fb74272f0f14fca68bff7e00a"
+  },
+  {
+   "seq": 13,
+   "captured_at": "2026-11-25T06:48:32.967523+00:00",
+   "method": "GET",
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+   "params": {
+    "db": "clinvar",
+    "term": "17[chr] AND 41276042[chrpos37]",
+    "retmode": "json",
+    "retmax": 500,
+    "tool": "GEPER_validation"
+   },
+   "status": 200,
+   "content_type": "application/json; charset=UTF-8",
+   "body_bytes": 433,
+   "body_sha256": "fa1de27f64211e5b4f04d868d1c0781913c12da0febfc2e7174b2ae091309c84"
+  },
+  {
+   "seq": 14,
+   "captured_at": "2026-11-25T06:48:33.672596+00:00",
+   "method": "GET",
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+   "params": {
+    "db": "clinvar",
+    "term": "17[chr] AND 41276043[chrpos37]",
+    "retmode": "json",
+    "retmax": 500,
+    "tool": "GEPER_validation"
+   },
+   "status": 200,
+   "content_type": "application/json; charset=UTF-8",
+   "body_bytes": 423,
+   "body_sha256": "ea92f39d43e4ca58e0ec3affd7da14d1a0489264d9f9307104ecdcdd700492d2"
+  },
+  {
+   "seq": 15,
+   "captured_at": "2026-11-25T06:48:34.643839+00:00",
+   "method": "GET",
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+   "params": {
+    "db": "clinvar",
+    "term": "17[chr] AND 41276044[chrpos37]",
+    "retmode": "json",
+    "retmax": 500,
+    "tool": "GEPER_validation"
+   },
+   "status": 200,
+   "content_type": "application/json; charset=UTF-8",
+   "body_bytes": 452,
+   "body_sha256": "222ee6d3af7d1969107a04331d9cc14badc4404e1daef86b16e3cd16ac6368ea"
+  },
+  {
+   "seq": 16,
+   "captured_at": "2026-11-25T06:48:35.562480+00:00",
+   "method": "GET",
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+   "params": {
+    "db": "clinvar",
+    "term": "17[chr] AND 41276045[chrpos37]",
+    "retmode": "json",
+    "retmax": 500,
+    "tool": "GEPER_validation"
+   },
+   "status": 200,
+   "content_type": "application/json; charset=UTF-8",
+   "body_bytes": 421,
+   "body_sha256": "9eebb49ec74639f6e0007c5530af54d57f36f6963708bfd211a309e76a8037ce"
+  },
+  {
+   "seq": 17,
+   "captured_at": "2026-11-25T06:48:36.537245+00:00",
+   "method": "GET",
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
+   "params": {
+    "db": "clinvar",
+    "id": "17662,55667,55668,55674,55676,55678,55680,125511,125512,232427,266569,266572,381467,438781,548230,548320,638952,649351,652430,868756,868780,868781,868782,868783,2680228,4071381",
+    "retmode": "json",
+    "tool": "GEPER_validation"
+   },
+   "status": 200,
+   "content_type": "application/json; charset=UTF-8",
+   "body_bytes": 67578,
+   "body_sha256": "b83fbfe1e206f7b031cdf7823eb230533891f8c4edc8cd02ffff9aa8253155da"
+  },
+  {
+   "seq": 18,
+   "captured_at": "2026-11-25T06:48:42.547479+00:00",
+   "method": "GET",
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
+   "params": {
+    "db": "clinvar",
+    "id": "17662,55667,55668,55674,55676,55678,55680,125511,125512,232427,266569,266572,381467,438781,548230,548320,638952,649351,652430,868756,868780,868781,868782,868783,2680228,4071381",
+    "rettype": "vcv",
+    "is_variationid": "true",
+    "tool": "GEPER_validation"
+   },
+   "status": 200,
+   "content_type": "text/xml; charset=UTF-8",
+   "body_bytes": 91832,
+   "body_sha256": "d384c192c33afeefd7db076d2c98d257ccbb807475c8e60a777af66ec1e7459e"
+  }
+ ]
+}

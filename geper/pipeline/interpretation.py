@@ -18,7 +18,7 @@ from pipeline.acmg_rules import ACMGRuleEngine
 from pipeline.interpretation_result import build_interpretation_result
 from pipeline.confidence_engine import ConfidenceEngine
 from pipeline.prioritization_engine import PrioritizationEngine, floor_category_for_conflict_severity
-from utils.clinvar_records import conflict_clause, context_clause
+from utils.clinvar_records import conflict_clause, context_clause, lookup_failure_detail
 from pipeline.conflict_resolution_engine import ConflictResolutionEngine
 from pipeline.explainability_engine import ExplainabilityEngine
 from pipeline.pvs1.models import LOF_ESTABLISHED, LOF_ESTABLISHED_RECESSIVE, LOF_NOT_ESTABLISHED, LOF_REFUTED
@@ -142,6 +142,10 @@ class InterpretationEngine:
                     "No individual-variant ClinVar record with a classification found for this exact variant."
                     + context_clause(clinvar_result)
                 )
+        elif (failure := lookup_failure_detail(clinvar_result)) is not None:
+            evidence.append(
+                f"ClinVar lookup failed ({failure}); clinical significance could not be determined from this source."
+            )
         else:
             evidence.append("No ClinVar record found; clinical significance is undetermined from this source.")
 

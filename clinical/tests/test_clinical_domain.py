@@ -73,6 +73,11 @@ def session_admin(dao, org_a, conn):
             "VALUES (%s, %s, 'Lab technician', %s, %s)",
             (user_id, org_a, user_id, datetime.datetime(2026, 9, 1, tzinfo=datetime.timezone.utc)),
         )
+        cur.execute(
+            "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
+            "VALUES (%s, %s, 'Interpreter', %s, %s)",
+            (user_id, org_a, user_id, datetime.datetime(2026, 9, 1, tzinfo=datetime.timezone.utc)),
+        )
     conn.commit()
     return dao.login("admin@org-a.test", org_a, "password")
 
@@ -159,7 +164,9 @@ class TestPatientCreation:
         assert action == "patient_created"
         assert resource_type == "patient"
         assert outcome == "success"
-        assert details["name"] == "Charlie"
+        # FOUNDER DECISION (AUTH-07): no patient name or date of birth in NEW audit entries (this row used to pin
+        # `details["name"] == "Charlie"`); the patient is named by identifier (`resource_id`).
+        assert "name" not in details and "dob" not in details and "Charlie" not in str(details)
         assert details["sex"] == "M"
         cur.close()
 
@@ -1030,6 +1037,11 @@ class TestOrgIsolationLineage:
                 "VALUES (%s, %s, 'Lab technician', %s, %s)",
                 (user_id, org_b, user_id, datetime.datetime(2026, 9, 1, tzinfo=datetime.timezone.utc)),
             )
+            cur.execute(
+                "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
+                "VALUES (%s, %s, 'Interpreter', %s, %s)",
+                (user_id, org_b, user_id, datetime.datetime(2026, 9, 1, tzinfo=datetime.timezone.utc)),
+            )
         conn.commit()
         session_b = dao.login("admin@org-b.test", org_b, "password")
 
@@ -1068,6 +1080,11 @@ class TestOrgIsolationLineage:
             cur.execute(
                 "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
                 "VALUES (%s, %s, 'Lab technician', %s, %s)",
+                (user_id, org_b, user_id, datetime.datetime(2026, 9, 1, tzinfo=datetime.timezone.utc)),
+            )
+            cur.execute(
+                "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
+                "VALUES (%s, %s, 'Interpreter', %s, %s)",
                 (user_id, org_b, user_id, datetime.datetime(2026, 9, 1, tzinfo=datetime.timezone.utc)),
             )
         conn.commit()
@@ -1118,6 +1135,11 @@ class TestOrgIsolationLineage:
                 "VALUES (%s, %s, 'Lab technician', %s, %s)",
                 (user_id, org_b, user_id, datetime.datetime(2026, 9, 1, tzinfo=datetime.timezone.utc)),
             )
+            cur.execute(
+                "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
+                "VALUES (%s, %s, 'Interpreter', %s, %s)",
+                (user_id, org_b, user_id, datetime.datetime(2026, 9, 1, tzinfo=datetime.timezone.utc)),
+            )
         conn.commit()
         session_b = dao.login("admin@org-b.test", org_b, "password")
 
@@ -1166,6 +1188,11 @@ class TestOrgIsolationLineage:
             cur.execute(
                 "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
                 "VALUES (%s, %s, 'Lab technician', %s, %s)",
+                (user_id, org_b, user_id, datetime.datetime(2026, 9, 1, tzinfo=datetime.timezone.utc)),
+            )
+            cur.execute(
+                "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
+                "VALUES (%s, %s, 'Interpreter', %s, %s)",
                 (user_id, org_b, user_id, datetime.datetime(2026, 9, 1, tzinfo=datetime.timezone.utc)),
             )
         conn.commit()
@@ -1370,6 +1397,11 @@ class TestLineageQueries:
             )
             cur.execute(
                 "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
+                "VALUES (%s, %s, 'Interpreter', %s, %s)",
+                (user_a, org_a, user_a, now),
+            )
+            cur.execute(
+                "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
                 "VALUES (%s, %s, 'Administrator', %s, %s)",
                 (user_b, org_b, user_b, now),
             )
@@ -1386,6 +1418,11 @@ class TestLineageQueries:
             cur.execute(
                 "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
                 "VALUES (%s, %s, 'Lab technician', %s, %s)",
+                (user_b, org_b, user_b, now),
+            )
+            cur.execute(
+                "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
+                "VALUES (%s, %s, 'Interpreter', %s, %s)",
                 (user_b, org_b, user_b, now),
             )
         conn.commit()
@@ -1752,6 +1789,11 @@ class TestLineageQueries:
             )
             cur.execute(
                 "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
+                "VALUES (%s, %s, 'Interpreter', %s, %s)",
+                (user_a, org_a, user_a, now),
+            )
+            cur.execute(
+                "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
                 "VALUES (%s, %s, 'Administrator', %s, %s)",
                 (user_b, org_b, user_b, now),
             )
@@ -1768,6 +1810,11 @@ class TestLineageQueries:
             cur.execute(
                 "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
                 "VALUES (%s, %s, 'Lab technician', %s, %s)",
+                (user_b, org_b, user_b, now),
+            )
+            cur.execute(
+                "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
+                "VALUES (%s, %s, 'Interpreter', %s, %s)",
                 (user_b, org_b, user_b, now),
             )
         conn.commit()

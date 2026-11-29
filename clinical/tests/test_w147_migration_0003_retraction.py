@@ -661,7 +661,8 @@ class TestReadinessCannotReportHealthyForTheWrongGeneration:
             connection.commit()
 
             with connection.cursor() as cur:
-                cur.execute("SET ROLE clinical_app")
+                # DATA-11 cutover: /readyz now connects as `clinical_web`, the role that serves requests (no longer `clinical_app`).
+                cur.execute("SET ROLE clinical_web")
                 for invariant in invariants:
                     cur.execute(f"SELECT ({invariant.expression})")
                     assert cur.fetchone()[0] is True, invariant.description
@@ -674,11 +675,20 @@ class TestReadinessCannotReportHealthyForTheWrongGeneration:
                 cur.execute("RESET ROLE")
             connection.rollback()
 
-        assert app_via_catalog == 34, app_via_catalog
-        assert app_via_is == app_via_catalog, (
-            "information_schema now hides tables from clinical_app. That makes the pg_catalog "
-            "rule LOAD-BEARING rather than defence-in-depth, which is a change worth noticing: "
-            "re-read the measurement in this docstring before adjusting anything."
+        assert app_via_catalog == 45, (
+            app_via_catalog
+        )  # 34 + the six tables migrations 0014-0016, 0018 and 0019 grant to clinical_app + 0020's report_legal_hold_events (= 41) + MIGRATION 0024's four tables
+        # (`staff_invitations`, `platform_operators`, `platform_operator_backup_codes`, `platform_sessions`): the catalogue census counts every table, whatever the role may touch
+        # DATA-11 cutover, MEASURED 2026-11-28: this is the change the docstring above anticipated. The request role holds NO privilege
+        # on `sessions`, `patient_sessions` or `totp_backup_codes` (by design), so information_schema hides exactly those three from it and
+        # the pg_catalog rule is now LOAD-BEARING: migration 0022's own post-condition used information_schema and made /readyz report
+        # drift as this role until it was rewritten on pg_catalog.
+        # MIGRATION 0024: three more tables are closed to the request role -- the operator namespace (`platform_operators`,
+        # `platform_operator_backup_codes`, `platform_sessions`) -- so information_schema hides SIX from clinical_web: the three credential
+        # tables and those three. `staff_invitations` stays visible (column-level SELECT counts as a privilege for information_schema).
+        assert app_via_is == app_via_catalog - 6, (
+            f"information_schema hides {app_via_catalog - app_via_is} tables from clinical_web; expected exactly the three credential "
+            "tables and the three operator tables (0024). Re-read the measurement in this docstring before adjusting anything."
         )
         assert retention_via_catalog == app_via_catalog
         assert retention_via_is < retention_via_catalog, (
@@ -839,7 +849,12 @@ class TestConcurrentMigrationIsStillSafeWithThreeMigrations:
         assert len(results) == 2, results
         for outcome in results:
             assert not isinstance(outcome, Exception), outcome
-        assert sorted(results) == [(), tuple(_on_disk_versions())], results
+        # THE RUNNER LOCK IS TAKEN PER MIGRATION (transaction-scoped, so it is correct behind a transaction pooler; see
+        # migrate._take_xact_lock), so two racing runners may SPLIT the set between them (one applies 1..N, the other the
+        # rest) instead of one applying everything. The invariant this row protects is unchanged: every migration is
+        # applied by EXACTLY ONE runner, none twice, none skipped.
+        applied = sorted(version for outcome in results for version in outcome)
+        assert applied == _on_disk_versions(), results
         assert [row[0] for row in history] == _on_disk_versions()
         assert state.ok is True, state.detail
 
@@ -878,17 +893,21 @@ class TestTheNewTablesCarryExactlyTheGrantsTheDdlStates:
     @pytest.mark.parametrize("table", RETRACTION_TABLES)
     def test_clinical_app_may_select_and_insert(self, built, table):
         """CATCHES E directly: the GRANT line omitted. Without it the
-        application cannot read a retraction it just wrote."""
-        assert self._table(built, "clinical_app", table, "SELECT") is True
-        assert self._table(built, "clinical_app", table, "INSERT") is True
+        application cannot read a retraction it just wrote.
+        DATA-11 cutover: "the application" is now `clinical_web` and `clinical_worker`; the legacy `clinical_app` holds nothing here."""
+        for role in ("clinical_web", "clinical_worker"):
+            assert self._table(built, role, table, "SELECT") is True, role
+            assert self._table(built, role, table, "INSERT") is True, role
+        assert self._table(built, "clinical_app", table, "SELECT") is False
 
     @pytest.mark.parametrize("table", RETRACTION_TABLES)
     def test_clinical_app_may_never_rewrite_or_delete(self, built, table):
         """The other direction, and the one the append-only ruling is about: a
         retraction quietly edited or deleted after the fact leaves no trace.
         Without this half, E's fix (`GRANT ALL`) passes the row above."""
-        assert self._table(built, "clinical_app", table, "UPDATE") is False
-        assert self._table(built, "clinical_app", table, "DELETE") is False
+        for role in ("clinical_app", "clinical_web", "clinical_worker"):
+            assert self._table(built, role, table, "UPDATE") is False, role
+            assert self._table(built, role, table, "DELETE") is False, role
 
     @pytest.mark.parametrize("table", RETRACTION_TABLES)
     def test_public_holds_nothing(self, built, table):

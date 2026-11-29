@@ -41,17 +41,22 @@ every subsequent variant.
 
 import importlib.util
 import os
+import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
 from config import CONFIG
 from models.base_model import BaseGenomicModel
+from pipeline.models import checkpoint_integrity as integrity
 from pipeline.models.mmsplice.models import MODEL_FILENAMES, MODULE_NAMES, ModularScores
 from pipeline.models.mmsplice.utils import SeqSplitter, encode_batch
 from utils.auto_install import (
     PackageCheckStatus,
     _auto_install_disabled_for_tests,
     check_pip_package_availability,
+    auto_install_enabled,
     ensure_pip_package_available,
+    install_timeout_seconds,
+    installer_refusal_reason,
     is_pip_package_installed,
 )
 from utils.exceptions import ModelInferenceError, ModelLoadError
@@ -60,6 +65,49 @@ from utils.logger import get_logger
 logger = get_logger(__name__)
 
 _MMSPLICE_PIP_NAME = "mmsplice"
+
+# PIPE-12 follow-up: the runtime fallback used to run `pip install --no-deps mmsplice` -- no version, no hash. It now installs
+# EXACTLY this wheel: the version and the wheel's SHA-256 (PyPI JSON API https://pypi.org/pypi/mmsplice/2.4.0/json, and
+# re-derived by hashing the downloaded wheel, 2026-11-28; the sdist is e467f5a9...c0ed and is deliberately NOT accepted because
+# `--only-binary=:all:` is used and only the wheel hash is listed). `--require-hashes` makes pip verify it, and requires every
+# requirement to be hashed, hence `--no-deps` and a one-line requirements file. The Dockerfile carries the same line. The tests
+# keep these constants equal to the Dockerfile and to `provenance.pinned_reference` of the `mmsplice.*` manifest entries.
+PINNED_MMSPLICE_VERSION = "2.4.0"
+PINNED_MMSPLICE_WHEEL_SHA256 = "d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a"
+PINNED_MMSPLICE_REQUIREMENT_LINE = (
+    f"{_MMSPLICE_PIP_NAME}=={PINNED_MMSPLICE_VERSION} --hash=sha256:{PINNED_MMSPLICE_WHEEL_SHA256}"
+)
+
+
+def pinned_mmsplice_pip_args(requirements_file: str) -> List[str]:
+    """The pip arguments (after `python -m pip`) that install exactly the pinned wheel and nothing else, verified by hash."""
+    return ["install", "--quiet", "--no-deps", "--require-hashes", "--only-binary=:all:", "-r", requirements_file]
+
+
+def installed_mmsplice_version() -> Optional[str]:
+    """Version of the installed `mmsplice` distribution (read from package metadata; nothing is imported), or None."""
+    from importlib import metadata
+
+    importlib.invalidate_caches()  # a package installed earlier in this process must be visible
+    try:
+        return metadata.version(_MMSPLICE_PIP_NAME)
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def require_pinned_mmsplice_version(installed: Optional[str] = None) -> str:
+    """Raises `ModelLoadError` unless the installed `mmsplice` distribution is EXACTLY `PINNED_MMSPLICE_VERSION`. A missing or
+    unreadable version is refused too (fail closed). `installed` is for tests; by default the real metadata is read."""
+    version = installed if installed is not None else installed_mmsplice_version()
+    if version != PINNED_MMSPLICE_VERSION:
+        raise integrity.CheckpointReferenceNotApprovedError(
+            f"The installed 'mmsplice' package is version {version!r}; only {PINNED_MMSPLICE_VERSION} (the version whose weights "
+            "and layers.py are pinned in checkpoint_manifest.json) is accepted. Refusing to use it. Install the pinned wheel "
+            f"({PINNED_MMSPLICE_REQUIREMENT_LINE}) or point GEPER_MMSPLICE_MODEL_DIR at verified 2.4.0 files."
+        )
+    return version
+
+
 # Cache of the --no-deps auto-install outcome, same "cheap check,
 # install-once, cache the outcome" shape as utils/auto_install.py.
 #
@@ -101,20 +149,41 @@ def _ensure_mmsplice_package_files_available() -> PackageCheckStatus:
         # reintroducing the conflation inside its own fix.
         return PackageCheckStatus.NOT_CHECKED
 
+    if not auto_install_enabled():
+        # PIPE-11: nothing is spawned; not cached (the cache records real attempts only).
+        logger.warning(installer_refusal_reason("mmsplice"))
+        return PackageCheckStatus.ABSENT
+
     import subprocess
     import sys
 
     logger.info(
-        "'mmsplice' package files are not present; installing "
-        "'mmsplice' with --no-deps now (its own pinned 'cyvcf2<=0.30.15' "
+        f"'mmsplice' package files are not present; installing 'mmsplice=={PINNED_MMSPLICE_VERSION}' (wheel SHA-256 pinned, "
+        "--require-hashes) "
+        "with --no-deps now (its own pinned 'cyvcf2<=0.30.15' "
         "dependency cannot build on this Python and is not needed by "
         "GEPER's integration -- see pipeline/models/mmsplice/utils.py "
         "module docstring)."
     )
-    base_cmd = [sys.executable, "-m", "pip", "install", "--quiet", "--no-deps", _MMSPLICE_PIP_NAME]
-    result = subprocess.run(base_cmd, capture_output=True, text=True)
-    if result.returncode != 0 and "externally-managed-environment" in (result.stderr or ""):
-        result = subprocess.run(base_cmd + ["--break-system-packages"], capture_output=True, text=True)
+    # PIPE-12 follow-up: exact version AND wheel hash, enforced by pip itself (`--require-hashes`). A wheel with a different hash
+    # (a replaced upload, a poisoned mirror) fails the install instead of being installed.
+    with tempfile.TemporaryDirectory(prefix="geper_mmsplice_req_") as requirements_dir:
+        requirements_file = os.path.join(requirements_dir, "mmsplice-requirements.txt")
+        with open(requirements_file, "w", encoding="utf-8") as fh:
+            fh.write(PINNED_MMSPLICE_REQUIREMENT_LINE + "\n")
+        base_cmd = [sys.executable, "-m", "pip", *pinned_mmsplice_pip_args(requirements_file)]
+        try:
+            result = subprocess.run(base_cmd, capture_output=True, text=True, timeout=install_timeout_seconds())
+        except subprocess.TimeoutExpired:
+            # PIPE-11: an install that hangs is abandoned, not waited for.
+            result = subprocess.CompletedProcess(base_cmd, 124, "", f"timed out after {install_timeout_seconds()}s")
+        if result.returncode != 0 and "externally-managed-environment" in (result.stderr or ""):
+            # PIPE-11: never `--break-system-packages` (the hash-pinned wheel is still the only thing that may be installed,
+            # and an externally-managed interpreter is not ours to override).
+            logger.error(
+                "pip refused the 'mmsplice' install: this interpreter is externally managed (PEP 668). No "
+                "--break-system-packages retry is made; bake the pinned wheel into the image or use a virtual environment."
+            )
     ok = result.returncode == 0 and is_pip_package_installed(_MMSPLICE_PIP_NAME)
     if not ok:
         logger.error(f"Automatic 'mmsplice --no-deps' installation failed: {(result.stderr or '').strip()[-500:]}")
@@ -131,10 +200,13 @@ def _resolve_mmsplice_package_dir() -> Optional[str]:
     deployments that vendor the `.h5` files directly.
     """
     if CONFIG.mmsplice.MODEL_DIR:
+        # An operator-supplied directory is not an installed distribution: it is held to the pinned file digests instead.
         return CONFIG.mmsplice.MODEL_DIR
     spec = importlib.util.find_spec(_MMSPLICE_PIP_NAME)
     if spec is None or not spec.submodule_search_locations:
         return None
+    # PIPE-12 follow-up: the installed package must be exactly the pinned version (raises `ModelLoadError` otherwise).
+    require_pinned_mmsplice_version()
     return list(spec.submodule_search_locations)[0]
 
 
@@ -361,6 +433,14 @@ class MMSpliceModel(BaseGenomicModel):
             raise ModelLoadError(
                 "MMSplice's custom Keras layers file ('layers.py') was not found in the resolved package directory."
             )
+        # PIPE-12: `layers.py` is EXECUTED from the installed package, and the five `.h5` files are deserialised by Keras, so every
+        # one of them must match its pinned SHA-256 first, on every load. All six are checked before any is executed or loaded;
+        # the runtime fallback installs the pinned wheel (version + SHA-256) and `_resolve_mmsplice_package_dir` refuses any other version, but
+        # a package whose files differ from `mmsplice==2.4.0`'s is still
+        # refused rather than trusted (CheckpointIntegrityError is a ModelLoadError and is re-raised by the `except` below).
+        integrity.verify_file(layers_path, "mmsplice.layers.py")
+        for _filename in MODEL_FILENAMES.values():
+            integrity.verify_file(os.path.join(package_dir, "models", _filename), f"mmsplice.{_filename}")
         layers_module = _load_module_from_path("_geper_mmsplice_layers", layers_path)
 
         from tensorflow.keras.models import load_model  # local import: only needed once loaded

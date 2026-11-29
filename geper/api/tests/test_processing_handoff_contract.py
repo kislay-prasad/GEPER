@@ -164,6 +164,7 @@ def test_the_standin_requires_what_the_real_cli_requires(tmp_path):
         ("success", 0, "document"),
         ("exit1", 1, None),
         ("exit130", 130, None),
+        ("degraded", 3, "document"),
         ("no_output", 0, None),
         ("malformed_json", 0, "invalid"),
         ("empty_object", 0, "{}"),

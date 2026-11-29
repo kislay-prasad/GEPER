@@ -225,13 +225,33 @@ class TestAClaimCannotBeAppendedToASealedReport:
         report = uuid.UUID(flow["report_id"])
         interpretation = uuid.UUID(flow["interpretation_id"])
         sealing = threading.Event()
+        claiming = threading.Event()
         out = {}
+
+        def _a_backend_is_waiting_on_a_lock(seconds=30.0):
+            """TST-N14: the window between "hash taken" and "committed" is held open until the SERVER shows the claim's backend
+            queued behind the approval's lock (or the deadline passes), not for a fixed 2 s that a slow runner could miss: had the
+            claim started only after the commit it would be refused for a different reason and the race would not have been
+            exercised at all. On the deadline the test goes on and its assertions decide."""
+            deadline = time.monotonic() + seconds
+            with _connect() as watcher:
+                watcher.autocommit = True
+                while time.monotonic() < deadline:
+                    waiting = watcher.execute(
+                        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                        "AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'"
+                    ).fetchone()[0]
+                    if waiting:
+                        return True
+                    time.sleep(0.02)
+            return False
 
         class _Slow(DataAccess):
             def _compute_report_content_hash(self, session, report_id):
                 digest = super()._compute_report_content_hash(session, report_id)
                 sealing.set()
-                time.sleep(2.0)  # the window between "hash taken" and "committed"
+                claiming.wait(10)  # the claim has been handed to the database ...
+                _a_backend_is_waiting_on_a_lock()  # ... and is queued behind this transaction: the race is real
                 return digest
 
         def approve():
@@ -243,6 +263,7 @@ class TestAClaimCannotBeAppendedToASealedReport:
             sealing.wait(10)
             with _connect() as connection:
                 access = DataAccess(connection, password_hasher=BcryptHasher(rounds=4))
+                claiming.set()
                 try:
                     access.record_sole_signatory_claim(world["a"]["interpreter"], interpretation, report, "late")
                     out["claim"] = "inserted"
@@ -264,6 +285,11 @@ class TestTheLocksWorkUnderTheApplicationsRestrictedRole:
     every approval and every claim while the superuser the rest of the suite connects as sailed through."""
 
     def _as_app(self):
+        from clinical.tests import precutover
+
+        import os
+
+        precutover.apply_dsn(os.environ["CLINICAL_TEST_DSN"])  # DATA-11 cutover: the legacy role's column grant is the subject (precutover.py)
         connection = _connect()
         connection.execute("SET ROLE clinical_app")
         return connection

@@ -50,7 +50,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from config import CONFIG
-from utils.clinvar_records import conflict_clause, context_clause
+from utils.clinvar_records import conflict_clause, context_clause, lookup_failure_detail
 
 
 @dataclass
@@ -204,6 +204,8 @@ class ConfidenceEngine:
                 "catalogued at this genomic position, but do not count as evidence about this variant)."
                 + context_clause(clinvar_result)
             )
+        elif (failure := lookup_failure_detail(clinvar_result)) is not None:
+            notes.append(f"ClinVar lookup failed ({failure}); ClinVar evidence could not be assessed for this variant.")
         else:
             notes.append("No ClinVar record found for this variant.")
 

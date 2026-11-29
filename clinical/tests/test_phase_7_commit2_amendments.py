@@ -108,6 +108,11 @@ def _admin_session(dao, conn, org_id, email):
             "VALUES (%s, %s, 'Lab technician', %s, %s)",
             (user_id, org_id, user_id, datetime.datetime(2026, 9, 1, tzinfo=timezone.utc)),
         )
+        cur.execute(
+            "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
+            "VALUES (%s, %s, 'Interpreter', %s, %s)",
+            (user_id, org_id, user_id, datetime.datetime(2026, 9, 1, tzinfo=timezone.utc)),
+        )
         # w129 phase B: create_amendment (and _release_report /
         # require_release) now require Approver, the way _approve_report
         # always has. This file's single staff account does every job in its
@@ -647,6 +652,11 @@ class TestNotificationReadReceipts:
                 "VALUES (%s, %s, 'Lab technician', %s, %s)",
                 (user2_id, session_a.org_id, session_a.user_id, datetime.datetime(2026, 9, 4, tzinfo=timezone.utc)),
             )
+            cur.execute(
+                "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
+                "VALUES (%s, %s, 'Interpreter', %s, %s)",
+                (user2_id, session_a.org_id, session_a.user_id, datetime.datetime(2026, 9, 4, tzinfo=timezone.utc)),
+            )
         conn.commit()
 
         # Both clinicians record a receipt
@@ -719,20 +729,29 @@ class TestNotificationReadReceipts:
 
         receipt_id = dao.record_notification_read_receipt(session_a, notification_id, session_a.user_id)
 
-        # Attempt UPDATE should fail (permission denied)
+        # TST-N02: this used to be `try: UPDATE; assert False; except Exception: pass`, and an AssertionError IS an Exception,
+        # so a successful UPDATE passed the test -- and the fixture connection is the DSN superuser, so it always succeeded.
+        # Now: act AS clinical_app (the role the application connects as) and require the database to refuse both writes.
+        import psycopg
+
+        conn.commit()
+        for statement, params in (
+            ("UPDATE notification_read_receipts SET read_at = CURRENT_TIMESTAMP WHERE id = %s", (receipt_id,)),
+            ("DELETE FROM notification_read_receipts WHERE id = %s", (receipt_id,)),
+        ):
+            with conn.cursor() as cur:
+                cur.execute("SET ROLE clinical_app")
+                try:
+                    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                        cur.execute(statement, params)
+                finally:
+                    conn.rollback()
+                    with conn.cursor() as reset:
+                        reset.execute("RESET ROLE")
+                    conn.commit()
         with conn.cursor() as cur:
-            try:
-                cur.execute(
-                    "UPDATE notification_read_receipts SET read_at = CURRENT_TIMESTAMP WHERE id = %s",
-                    (receipt_id,),
-                )
-                conn.commit()
-                # If we got here, UPDATE succeeded (bad)
-                assert False, "UPDATE should have been refused by privilege control"
-            except Exception:
-                # Expected: permission denied
-                conn.rollback()
-                pass
+            cur.execute("SELECT count(*) FROM notification_read_receipts WHERE id = %s", (receipt_id,))
+            assert cur.fetchone()[0] == 1, "the receipt must still be there"
 
 
 def _audit_rows(conn, action):

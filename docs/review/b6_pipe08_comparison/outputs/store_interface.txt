@@ -1,0 +1,6 @@
+FinalArtifactStore ['extend_retention', 'head', 'list_versions', 'put_immutable', 'read', 'set_legal_hold']
+S3ObjectStore ['extend_retention', 'head', 'list_versions', 'put_immutable', 'read', 'set_legal_hold']
+InMemoryObjectStore ['extend_retention', 'head', 'list_versions', 'put_immutable', 'read', 'set_legal_hold', 'tamper_for_test']
+any name containing delete/remove/erase/purge/expire/bypass in the module: []
+boto3 client calls in artifact_store.py: []
+DAO methods matching erase/anonym/redact/forget/delete_patient: []

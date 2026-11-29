@@ -67,7 +67,7 @@ STANDIN = Path(standin_engine.__file__)
 @pytest.fixture
 def vcf_path(vcf_root, org_a):
     """The VCF, in org_a's directory under the approved root (the only place it will be accepted from)."""
-    return place_vcf(vcf_root, org_a["org_id"], _link.VCF_TEXT)
+    return place_vcf(vcf_root, org_a["org_id"], _link.VCF_TEXT, sample=org_a["sample_id"])
 
 
 KEY_A, KEY_B = "handoff-key-a", "handoff-key-b"
@@ -84,6 +84,9 @@ class Engine:
         self.log = tmp_path / "standin.log"
         self.rendezvous = tmp_path / "rendezvous"
         monkeypatch.setenv("BIJ_AI_CLI_PATH", str(STANDIN))
+        monkeypatch.setenv(
+            "GEPER_ALLOW_STANDIN_ENGINE", "1"
+        )  # OPS-N08: this IS the explicit smoke-test use of the stand-in
         monkeypatch.setenv("STANDIN_LOG", str(self.log))
         self.heartbeat = tmp_path / "heartbeat"
         monkeypatch.setenv("STANDIN_HEARTBEAT", str(self.heartbeat))
@@ -387,7 +390,9 @@ def test_another_organisations_order_and_sample_are_not_reachable_with_a_valid_k
 ):
     """Organisation B holds a REAL key and names organisation A's real order and sample."""
     before = {org["name"]: clinical_counts(clinical_conn, org["org_id"]) for org in (org_a, org_b)}
-    own_vcf = place_vcf(vcf_root, org_b["org_id"], _link.VCF_TEXT)  # B's own file: the order is what is refused
+    own_vcf = place_vcf(
+        vcf_root, org_b["org_id"], _link.VCF_TEXT, sample=org_b["sample_id"]
+    )  # B's own file: the order is what is refused
     done = process(worker, store, submit(api(org_b["org_id"], KEY_B), org_a, own_vcf))
     assert done.status == "failed" and engine.runs() == []
     assert "not found in this submission's organisation" in done.error_message
@@ -409,6 +414,8 @@ def test_a_vcf_that_is_missing_is_refused_and_recorded(api, worker, store, clini
 FAILURES = {
     "exit_1": ("exit1", "exit code 1", "bij_ai_error_other"),
     "interrupted_130": ("exit130", "exit code 130", "bij_ai_error_other"),
+    # PIPE-13: the engine finished and wrote a complete document, but says it is degraded (exit 3): never recorded
+    "degraded_exit_3": ("degraded", "finished DEGRADED (exit code 3)", "bij_ai_error_other"),
     "no_output_file": ("no_output", "did not write", "bij_ai_error_other"),
     "malformed_json": ("malformed_json", "not valid JSON", "bij_ai_error_other"),
 }
@@ -430,6 +437,19 @@ def test_an_engine_failure_ends_failed_with_an_exception_and_records_nothing(
     assert api(org_a["org_id"], KEY_A).get(f"/interpretations/{sub_id}").json()["status"] == "failed"
 
 
+def test_a_document_that_says_degraded_is_refused_even_when_the_engine_exited_zero(
+    api, worker, store, clinical_conn, org_a, vcf_path, engine
+):
+    """PIPE-13: the exit code and the document must agree; a `run_status` of "degraded" under exit 0 is a contradiction."""
+    engine.mode("degraded_exit0")
+    sub_id = submit(api(org_a["org_id"], KEY_A), org_a, vcf_path)
+    done = process(worker, store, sub_id)
+    assert done.status == "failed" and "run_degraded" in done.error_message and done.interpretation_id is None
+    assert len(engine.runs()) == 1
+    assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED
+    assert exception_codes(clinical_conn, org_a["order_id"]) == ["bij_ai_error_other"]
+
+
 def test_an_engine_that_hangs_is_killed_and_the_submission_fails_as_a_timeout(
     api, worker, store, clinical_conn, org_a, vcf_path, engine, monkeypatch
 ):
@@ -441,9 +461,18 @@ def test_an_engine_that_hangs_is_killed_and_the_submission_fails_as_a_timeout(
     assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED
     # the engine was running (it left a heartbeat) and is now really gone: the heartbeat no longer changes
     assert engine.heartbeat.exists()
-    last = engine.heartbeat.read_text(encoding="utf-8")
-    time.sleep(1.0)
-    assert engine.heartbeat.read_text(encoding="utf-8") == last
+    # TST-N14: wait for the OS to say the process is gone (a deadline, not a fixed second), then show the heartbeat stopped.
+    pid = int(Path(str(engine.heartbeat) + ".pid").read_text(encoding="utf-8"))
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.02)
+    else:
+        raise AssertionError(f"the hung engine (pid {pid}) is still running after it was reported as timed out")
+    # the process the heartbeat belongs to no longer exists, so nothing is left that could rewrite it
 
 
 def test_an_engine_that_writes_an_empty_document_is_not_a_completed_run(
@@ -476,7 +505,9 @@ def test_a_requeued_completed_submission_is_adopted_not_rerun_and_not_duplicated
 ):
     sub_id = submit(api(org_a["org_id"], KEY_A), org_a, vcf_path)
     first = process(worker, store, sub_id)
-    store.update_status(sub_id, "queued")
+    store.update_status(
+        sub_id, "queued", force=True
+    )  # JOB-13: forcing a completed row back is the scenario under test; the guard needs the explicit override
     again = process(worker, store, sub_id)
     assert again.status == "complete" and again.interpretation_id == first.interpretation_id
     assert len(engine.runs()) == 1
@@ -502,10 +533,12 @@ def test_replaying_a_submission_key_over_the_api_returns_the_same_submission(api
         "/interpretations",
         json={
             "submission_key": "same",
-            "vcf_path": str(vcf_path),
+            "vcf_path": str(_in_callers_directory(client, vcf_path)),
             "assembly": "GRCh38",
-            "sample_ref": "s",
-            "consent_ref": "c",
+            # JOB-05: a replay is the SAME request. This one used to send other sample_ref/consent_ref values and was still
+            # answered 200 -- the defect. Different work under a reused key is 409 (test_job05_job09_...).
+            "sample_ref": "sample-ref",
+            "consent_ref": "consent-ref",
             "order_id": str(org_a["order_id"]),
             "sample_id": str(org_a["sample_id"]),
         },
@@ -518,7 +551,9 @@ def test_a_submission_left_running_by_a_dead_worker_is_reconciled_from_the_clini
 ):
     sub_id = submit(api(org_a["org_id"], KEY_A), org_a, vcf_path)
     done = process(worker, store, sub_id)  # the record is committed...
-    store.update_status(sub_id, "interrupted")  # ...but the worker died before it could say so
+    store.update_status(
+        sub_id, "interrupted", force=True
+    )  # ...but the worker died before it could say so  # JOB-13: forcing a completed row back is the scenario under test; the guard needs the explicit override
     assert worker.reconcile_interrupted_submissions() == 1
     healed = store.get_submission(sub_id)
     assert healed.status == "complete" and healed.interpretation_id == done.interpretation_id
@@ -578,9 +613,13 @@ def test_a_retry_after_success_does_not_make_a_second_report(
 ):
     sub_id = _make_transient_failure(api, worker, store, clinical_conn, org_a, vcf_path, engine, monkeypatch)
     engine.mode("success")
-    store.update_status(sub_id, "queued")
+    store.update_status(
+        sub_id, "queued", force=True
+    )  # JOB-13: forcing a completed row back is the scenario under test; the guard needs the explicit override
     assert process(worker, store, sub_id).status == "complete"
-    store.update_status(sub_id, "queued")  # a late duplicate retry
+    store.update_status(
+        sub_id, "queued", force=True
+    )  # a late duplicate retry  # JOB-13: forcing a completed row back is the scenario under test; the guard needs the explicit override
     assert process(worker, store, sub_id).status == "complete"
     assert clinical_counts(clinical_conn, org_a["org_id"]) == {k: 1 for k in NOTHING_RECORDED}
     assert len(engine.runs()) == 2  # the failure and the one success; the late retry adopted the record
@@ -638,10 +677,13 @@ def test_a_failed_sample_is_not_processed_because_a_newer_sample_of_its_order_pa
 
 
 def test_a_passed_sample_is_processed_even_if_a_newer_sample_of_its_order_has_not_passed(
-    api, worker, store, dao, clinical_conn, vcf_path, engine
+    api, worker, store, dao, clinical_conn, vcf_root, engine
 ):
     org = make_org(dao, clinical_conn, "Org Second", qc="passed")
     add_sample(dao, org, "failed")  # a later specimen on the same order failed
+    vcf_path = place_vcf(
+        vcf_root, org["org_id"], _link.VCF_TEXT, sample=org["sample_id"]
+    )  # D-02: its column is that sample
     done = process(worker, store, submit(api(org["org_id"], KEY_A), org, vcf_path))  # a VCF for the PASSED sample
     assert done.status == "complete", done.error_message
     assert clinical_counts(clinical_conn, org["org_id"]) == {k: 1 for k in NOTHING_RECORDED}

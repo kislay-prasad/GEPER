@@ -62,18 +62,24 @@ which the outer check is off and looks on.
 
 from __future__ import annotations
 
+import logging
 import os
-from typing import Dict
+import threading
+import time
+from typing import Callable, Dict, Optional, Tuple
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
-from clinical import migrate
+from clinical import migrate, trusted_proxies
 from clinical.admin_endpoints import router as admin_router
 from clinical.clinic_endpoints import router as clinic_router
+from clinical.credential_endpoints import admin_router as credential_admin_router
+from clinical.credential_endpoints import router as credential_router
 from clinical.auth_endpoints import router as auth_router
 from clinical.endpoints import router, session_router
 from clinical.genome_endpoints import clinic_genome_router, patient_routes_enabled, portal_genome_router
+from clinical.onboarding_endpoints import router as onboarding_router
 from clinical.portal_endpoints import router as portal_router
 from clinical.review_endpoints import router as review_router
 from clinical.workflow_endpoints import router as workflow_router
@@ -91,11 +97,95 @@ _PROBE_CONNECT_TIMEOUT_SECONDS = 3
 # holding no schema at all.
 _SENTINEL_TABLE = "sessions"
 
+_LOG = logging.getLogger("clinical.readyz")
+
+# AUTH-12. `/readyz` is anonymous and did real work per call (up to two connections, the migration files and checksums, the
+# catalogue). Its answer is now remembered for a few seconds, per process, success or failure. Read at CALL time so a test or an
+# operator signal can change it; 0 turns the cache off (the clinical test suite pins 0, so state changes between calls are seen).
+_READYZ_CACHE_ENV = "CLINICAL_READYZ_CACHE_SECONDS"
+_DEFAULT_READYZ_CACHE_SECONDS = 5.0
+# Opt-in: with CLINICAL_READYZ_MINIMAL=1 a 503 body is `{"status": "not_ready"}` with no reason or detail. OFF by default, because
+# the documented design reports the state "by name" to the operator and many existing checks read it; see the register entry.
+_READYZ_MINIMAL_ENV = "CLINICAL_READYZ_MINIMAL"
+
+
+def _readiness_cache_seconds() -> float:
+    raw = os.environ.get(_READYZ_CACHE_ENV, "").strip()
+    if not raw:
+        return _DEFAULT_READYZ_CACHE_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{_READYZ_CACHE_ENV}={raw!r} is not a number of seconds.") from None
+    if not (0 <= value <= 300):
+        raise ValueError(f"{_READYZ_CACHE_ENV}={value} must be between 0 and 300 seconds.")
+    return value
+
+
+def _readyz_minimal() -> bool:
+    return os.environ.get(_READYZ_MINIMAL_ENV, "").strip().lower() in {"1", "true", "yes"}
+
+
+class _ReadinessCache:
+    """
+    One remembered probe outcome, single-flight. The lock is held WHILE the probe runs, so a burst of concurrent callers causes ONE
+    probe, not one each: the others wait for it (bounded by the probe's own connect timeouts) and then read its answer. The key is
+    the pair of DSNs, so a changed configuration is never answered from a result computed for another one. `clock` is injectable.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._key: object = None
+        self._at = 0.0
+        self._has_value = False
+        self._value: Optional[Tuple[str, str]] = None
+
+    def get(
+        self, key: object, ttl_seconds: float, compute: Callable[[], Optional[Tuple[str, str]]]
+    ) -> Optional[Tuple[str, str]]:
+        if ttl_seconds <= 0:
+            return compute()
+        with self._lock:
+            now = self._clock()
+            if self._has_value and self._key == key and 0 <= now - self._at < ttl_seconds:
+                return self._value
+            value = compute()
+            self._key, self._value, self._has_value, self._at = key, value, True, self._clock()
+            return value
+
+    def clear(self) -> None:
+        """For tests."""
+        with self._lock:
+            self._has_value = False
+            self._key = None
+
+
+_READINESS_CACHE = _ReadinessCache()
+
 # w132 fix A. Read at import, once, so the served surface cannot change under
 # a running process. "1", "true" and "yes" are accepted; anything else, and
 # the absence of the variable, leaves all four documentation routes unmounted.
 _DOCS_ENV = "CLINICAL_ENABLE_DOCS"
 _DOCS_ENABLED = os.environ.get(_DOCS_ENV, "").strip().lower() in {"1", "true", "yes"}
+
+# VF-07 / B8: an invalid reverse-proxy trust setting (a malformed CIDR, `*`, `0.0.0.0/0`) REFUSES TO START the service, with the
+# reason. The request-time parser silently drops what it cannot read, which would leave the service running with no trusted
+# proxy and nothing saying so (clinical/trusted_proxies.py). `/readyz` repeats the check.
+trusted_proxies.require_valid_configuration()
+
+# VF-11: the final-artefact store talks to Amazon S3 only; an ambient AWS_ENDPOINT_URL (or the test-only override) in a configured
+# production process is refused at start-up. `/readyz` repeats the check.
+from clinical import artifact_store as _artifact_store_startup  # noqa: E402
+
+_artifact_store_startup.require_no_endpoint_override()
+
+# D-09 (two distinct custodians for key access): a PARTIAL or INVALID TOTP key-share configuration (one share only, unreadable files, shares
+# that do not combine, or the old single key set beside them) REFUSES TO START the service. `/readyz` repeats the check and also reports a
+# key that is not configured at all.
+from clinical import key_custody as _key_custody_startup  # noqa: E402
+
+_key_custody_startup.require_valid_configuration()
 
 app = FastAPI(
     title="GEPER Clinical API",
@@ -153,6 +243,11 @@ app.include_router(session_router)
 # SAME `DataAccess._require_role` inside the same domain methods. A second
 # copy of either would be a second security policy, and the weaker one would
 # be the one nobody reads.
+#
+# CORRECTION (IDN-21): the paragraph below records the state when it was written. The first-Administrator deadlock it
+# names has since been closed by `clinical/provision.py` (`python -m clinical.provision`, which creates an organisation
+# and its first Administrator through `DataAccess.provision_organisation`; w153/w165). These routes ARE reachable in a
+# deployment that has been provisioned; they are still unreachable on a fresh database before that step.
 #
 # NOTHING HERE IS REACHABLE BY A REAL DEPLOYMENT YET. Every administrative
 # route requires an Administrator or an Auditor, and no production path makes
@@ -230,6 +325,20 @@ app.include_router(clinic_router)
 # gates are the domain methods'. See clinical/review_endpoints.py.
 app.include_router(review_router)
 
+# AUTH-14. THE CREDENTIAL LIFECYCLE: a staff user and a patient change their own password, an Administrator creates a staff account,
+# resets a staff or patient password (a hand-over) and clears a lockout. Mounted ALONGSIDE, never through, like every router above.
+# See clinical/credential_endpoints.py for the two-connection design and for what is deliberately not here.
+app.include_router(credential_router)
+app.include_router(credential_admin_router)
+
+# HOSPITAL ONBOARDING (migration 0024, work package WP4; docs/review/ONBOARDING_DESIGN.md 2g and "WP4 tenant HTTP contract"). THE ADMINISTRATOR'S
+# INVITATION SURFACE: invite / list / revoke / resend, password-reset invitation, the staff directory with invitation state, the printed identity and
+# the administration-activity read. API only: no static mount, no UI route, no middleware (section 6). Mounted ALONGSIDE, never through, like every
+# router above; it imports the staff session dependency and the three refusals and holds no second security policy. The token-holder's routes
+# (`/auth/activate/*`, `/auth/password-reset/complete`) are served from `auth_router`; the role, deactivation and organisation-profile routes from
+# `admin_router`.
+app.include_router(onboarding_router)
+
 # Genome Analysis, Phase 1. The CLINICIAN router is always mounted (staff
 # dependency, role-gated and audited in the data layer). The PATIENT router is
 # mounted ONLY when CLINICAL_ENABLE_PATIENT_GENOME is explicitly set, and even
@@ -237,6 +346,31 @@ app.include_router(review_router)
 app.include_router(clinic_genome_router)
 if patient_routes_enabled():
     app.include_router(portal_genome_router)
+
+
+# ONE SHAPE FOR AN UNEXPECTED FAILURE. A route that does not catch a database or programming error used to answer with
+# Starlette's bare `text/plain` "Internal Server Error", while every refusal the service chooses to make is JSON
+# `{"detail": ...}` (found when a raced retraction hit a unique violation no handler maps). This handler gives the
+# unexpected case the same JSON shape and NOTHING MORE: no exception text, type, SQL, constraint name or stack trace
+# reaches the client. The exception is NOT swallowed: Starlette still re-raises it after sending this response, so the
+# server log keeps the full traceback (and `@auditable` has already written its `error` audit row). Routes that choose a
+# more specific error (the `/exceptions` routes name the exception TYPE, pinned by test_w129) keep it: they raise
+# HTTPException, which this handler never sees.
+@app.exception_handler(Exception)
+async def _unexpected_failure(request, exc) -> JSONResponse:  # noqa: ARG001
+    return JSONResponse(status_code=500, content={"detail": "Internal Server Error"})
+
+
+# A REQUEST BODY NESTED THOUSANDS OF LEVELS DEEP exhausts the interpreter's recursion limit inside the JSON / validation machinery and used to surface as the 500
+# above, from every route that takes a body, authenticated or not (found by the platform plane's hostile-input census and reproduced on this app by
+# `test_onb_http_structural.py`). It is a malformed REQUEST, not a server fault: 422, one fixed body, nothing of the input. It is not middleware (an exception
+# handler, like the one above). Only a request that CARRIES a body is answered this way: a `RecursionError` anywhere else is a defect and stays the 500 (and is
+# re-raised, so the server log keeps the traceback).
+@app.exception_handler(RecursionError)
+async def _too_deeply_nested(request, exc) -> JSONResponse:
+    if request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
+        raise exc
+    return JSONResponse(status_code=422, content={"detail": "invalid_request"})
 
 
 @app.get("/", include_in_schema=False)
@@ -264,7 +398,7 @@ async def healthz() -> Dict[str, str]:
 
 
 @app.get("/readyz", tags=["health"], summary="Readiness probe (touches the database)")
-async def readyz() -> JSONResponse:
+def readyz() -> JSONResponse:
     """
     Can this SERVICE actually serve? Returns 503 when it cannot, and names
     which of the three ways it failed.
@@ -300,10 +434,50 @@ async def readyz() -> JSONResponse:
     parse, and a new field in the ready response is endpoint behaviour that
     nothing asked to change. Everything new here is a 503.
     """
-    dsn = os.environ.get(_DSN_ENV)
-    if not dsn:
-        return _not_ready("dsn_not_configured", f"{_DSN_ENV} is not set.")
+    from clinical import tenancy
 
+    # VF-07 / B8: a reverse-proxy trust setting that is invalid fails readiness by name (it also refuses to start the service).
+    proxy_problems = trusted_proxies.configuration_problems()
+    if proxy_problems:
+        return _not_ready("trusted_proxies_invalid", "; ".join(proxy_problems))
+
+    # VF-11: an ambient S3 endpoint override (AWS_ENDPOINT_URL...) or the test-only override in a production configuration, or a
+    # half-configured final-artefact store, is NOT READY. Pure configuration check: it does not touch the network.
+    from clinical import artifact_store as _artifact_store
+
+    store_problem = _artifact_store.configuration_problem()
+    if store_problem:
+        return _not_ready("artifact_store_misconfigured", store_problem)
+
+    # D-09: the TOTP key must be configured as TWO shares from two custodians, combining to a valid key (the old single key is not
+    # accepted in production). Pure configuration check: it reads the two files and touches nothing else. Names the check, never a value.
+    from clinical import key_custody as _key_custody
+
+    custody_problem = _key_custody.configuration_problem()
+    if custody_problem:
+        return _not_ready("totp_key_custody_misconfigured", custody_problem)
+
+    # DATA-11 cutover: the probe connects as the REQUEST role (the one that serves), and, in the bound architecture, also proves the
+    # AUTHENTICATOR role's DSN is configured and answers -- a service that can read but cannot log anyone in is not ready.
+    dsn = tenancy.dsn_for("web")
+    if not dsn:
+        return _not_ready("dsn_not_configured", f"{tenancy.dsn_env_name('web')} is not set.")
+    auth_dsn = None if tenancy.legacy_requested() else tenancy.dsn_for("auth")
+    if not tenancy.legacy_requested() and not auth_dsn:
+        return _not_ready("dsn_not_configured", f"{tenancy.dsn_env_name('auth')} is not set.")
+
+    # AUTH-12: the probe runs at most once per `CLINICAL_READYZ_CACHE_SECONDS` (default 5; 0 disables) per process and the other
+    # callers in the window get the same answer, success or failure. It used to open one or two connections and read the migration
+    # files and catalogue on EVERY call, and it is anonymous, so a loop of probes was a loop of database work.
+    outcome = _READINESS_CACHE.get((dsn, auth_dsn), _readiness_cache_seconds(), lambda: _probe_database(dsn, auth_dsn))
+    if outcome is None:
+        return JSONResponse(status_code=200, content={"status": "ready", "database": "ok", "schema": "ok"})
+    reason, detail = outcome
+    return _not_ready(reason, detail)
+
+
+def _probe_database(dsn: str, auth_dsn: Optional[str]) -> Optional[Tuple[str, str]]:
+    """The probe itself: None when the service can serve, else (reason, detail). Opens its own short-lived connections."""
     import psycopg
 
     state = None
@@ -323,14 +497,21 @@ async def readyz() -> JSONResponse:
                 try:
                     state = migrate.inspect_state(connection)
                 except Exception as exc:  # noqa: BLE001
-                    return _not_ready("schema_state_unreadable", type(exc).__name__)
+                    return ("schema_state_unreadable", type(exc).__name__)
     except Exception as exc:  # noqa: BLE001 -- a probe reports every failure as not-ready
         # The exception TYPE, never its text: a DSN can carry a password and a
         # libpq error message quotes the connection string back.
-        return _not_ready("database_unreachable", type(exc).__name__)
+        return ("database_unreachable", type(exc).__name__)
+
+    if auth_dsn:
+        try:
+            with psycopg.connect(auth_dsn, connect_timeout=_PROBE_CONNECT_TIMEOUT_SECONDS) as auth_connection:
+                auth_connection.execute("SELECT 1").fetchone()
+        except Exception as exc:  # noqa: BLE001
+            return ("auth_database_unreachable", type(exc).__name__)
 
     if row is None or row[0] is None:
-        return _not_ready(
+        return (
             "schema_missing",
             f"connected, but table {_SENTINEL_TABLE!r} does not exist; run clinical.bootstrap.",
         )
@@ -339,13 +520,18 @@ async def readyz() -> JSONResponse:
     # object names out of this repository's own files -- never a DSN, never a
     # row, never a credential.
     if state is not None and not state.ok:
-        return _not_ready(state.reason, state.detail)
+        return (state.reason or "schema_not_ready", state.detail or "")
 
-    return JSONResponse(status_code=200, content={"status": "ready", "database": "ok", "schema": "ok"})
+    return None
 
 
 def _not_ready(reason: str, detail: str) -> JSONResponse:
     """503, not 200-with-a-status-field: an orchestrator reads the code."""
+    if _readyz_minimal():
+        # AUTH-12: the anonymous body says only that the service is not ready. The reason and detail (a missing setting's name,
+        # an exception type, a migration version; never a DSN or a row) go to the server log instead, where only an operator reads them.
+        _LOG.warning("readiness probe: not ready: %s: %s", reason, detail)
+        return JSONResponse(status_code=503, content={"status": "not_ready"})
     return JSONResponse(
         status_code=503,
         content={"status": "not_ready", "reason": reason, "detail": detail},

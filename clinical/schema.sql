@@ -231,7 +231,14 @@ CREATE TABLE role_assignments (
     -- pair on users. A plain FK on user_id alone would let an application bug
     -- grant an org_b user a role inside org_a.
     CONSTRAINT role_assignments_user_fk
-        FOREIGN KEY (user_id, org_id) REFERENCES users (user_id, org_id)
+        FOREIGN KEY (user_id, org_id) REFERENCES users (user_id, org_id),
+
+    -- Migration 0013 (DBP-32). The two actor columns name a user OF THIS
+    -- organisation, in the shape every created_by / tombstoned_by here has.
+    CONSTRAINT role_assignments_assigned_by_user_fk
+        FOREIGN KEY (org_id, assigned_by) REFERENCES users (org_id, user_id),
+    CONSTRAINT role_assignments_revoked_by_user_fk
+        FOREIGN KEY (org_id, revoked_by) REFERENCES users (org_id, user_id)
 );
 
 -- Active assignments only: the read path always filters revoked_at IS NULL.
@@ -272,7 +279,13 @@ CREATE TABLE sessions (
         (terminated_at IS NULL) = (terminated_by IS NULL)
     ),
     CONSTRAINT sessions_user_fk
-        FOREIGN KEY (user_id, org_id) REFERENCES users (user_id, org_id)
+        FOREIGN KEY (user_id, org_id) REFERENCES users (user_id, org_id),
+    -- Migration 0013 (DBP-32). A session is ended by a user of its own
+    -- organisation. (patient_sessions.terminated_by is NOT keyed: it holds a
+    -- patient_login_id on self-logout and a staff user_id on administrative
+    -- disable, so no single FK is true of both.)
+    CONSTRAINT sessions_terminated_by_user_fk
+        FOREIGN KEY (org_id, terminated_by) REFERENCES users (org_id, user_id)
 );
 
 CREATE INDEX sessions_live
@@ -309,6 +322,12 @@ CREATE TABLE audit_log (
 CREATE INDEX audit_org_user           ON audit_log (org_id, user_id, "timestamp");
 CREATE INDEX audit_action_timestamp   ON audit_log (action, "timestamp");
 CREATE INDEX audit_outcome_timestamp  ON audit_log (outcome, "timestamp");
+
+-- Migration 0013 (DBP-32; the same index DBP-02 asks for). `read_audit`'s keyset
+-- order within one organisation: ("timestamp", log_id). On a database that
+-- already holds audit rows the OPERATOR builds it CONCURRENTLY first and the
+-- migration adopts it; a fresh database builds it here on an empty table.
+CREATE INDEX audit_org_timestamp      ON audit_log (org_id, "timestamp", log_id);
 
 
 -- ─── Phase 3: Clinical domain (patients, consents, orders, samples) ──────────
@@ -507,7 +526,13 @@ CREATE TABLE consents (
         FOREIGN KEY (patient_id, org_id) REFERENCES patients (patient_id, org_id),
     CONSTRAINT consents_superseded_fk
         FOREIGN KEY (superseded_by, org_id) REFERENCES consents (consent_id, org_id),
-    CONSTRAINT consents_org_unique UNIQUE (org_id, consent_id)
+    CONSTRAINT consents_org_unique UNIQUE (org_id, consent_id),
+    -- Migration 0013 (DBP-32): the recording and withdrawing actors are users
+    -- of this organisation.
+    CONSTRAINT consents_recorded_by_user_fk
+        FOREIGN KEY (org_id, recorded_by) REFERENCES users (org_id, user_id),
+    CONSTRAINT consents_withdrawn_by_user_fk
+        FOREIGN KEY (org_id, withdrawn_by) REFERENCES users (org_id, user_id)
 );
 
 CREATE INDEX consents_patient_active
@@ -539,7 +564,12 @@ CREATE TABLE tests (
 
     -- Migration 0007. The target of orders_test_org_fk below: a foreign key
     -- must reference a unique key, and test_id alone is the primary key.
-    CONSTRAINT tests_id_org_unique UNIQUE (test_id, org_id)
+    CONSTRAINT tests_id_org_unique UNIQUE (test_id, org_id),
+
+    -- Migration 0013 (DBP-32): the approving administrator is a user of this
+    -- organisation.
+    CONSTRAINT tests_approved_by_user_fk
+        FOREIGN KEY (org_id, approved_by) REFERENCES users (org_id, user_id)
 );
 
 CREATE INDEX tests_org ON tests (org_id);
@@ -556,7 +586,19 @@ CREATE TABLE test_genes (
     test_id         UUID        NOT NULL REFERENCES tests (test_id),
     gene            TEXT        NOT NULL,
     added_at        TIMESTAMPTZ NOT NULL,
-    added_by        UUID        NOT NULL
+    added_by        UUID        NOT NULL,
+
+    -- Migration 0013 (DBP-32). The organisation of the parent test, carried
+    -- here so the child is scoped by construction like every other child
+    -- table. It is the LAST column because the migration adds it with ALTER
+    -- TABLE; the catalog comparison in test_w126m_schema_equivalence.py is
+    -- what holds the two paths to the same shape.
+    org_id          UUID        NOT NULL,
+
+    CONSTRAINT test_genes_test_org_fk
+        FOREIGN KEY (test_id, org_id) REFERENCES tests (test_id, org_id),
+    CONSTRAINT test_genes_added_by_user_fk
+        FOREIGN KEY (org_id, added_by) REFERENCES users (org_id, user_id)
 );
 
 CREATE INDEX test_genes_test ON test_genes (test_id);
@@ -585,11 +627,21 @@ CREATE TABLE orders (
     -- Migration 0007. An order may not reference another organisation's test.
     CONSTRAINT orders_test_org_fk
         FOREIGN KEY (test_id, org_id) REFERENCES tests (test_id, org_id),
-    CONSTRAINT orders_org_unique UNIQUE (org_id, order_id)
+    CONSTRAINT orders_org_unique UNIQUE (org_id, order_id),
+    -- Migration 0013 (DBP-32): the ordering clinician is a user of this
+    -- organisation.
+    CONSTRAINT orders_ordered_by_user_fk
+        FOREIGN KEY (org_id, ordered_by) REFERENCES users (org_id, user_id)
 );
 
 CREATE INDEX orders_patient ON orders (org_id, patient_id);
 CREATE INDEX orders_state ON orders (org_id, state);
+
+-- Migration 0013 (DBP-32). `list_orders`: newest first within one organisation
+-- (ORDER BY created_at DESC, order_id DESC). ONE definition:
+-- clinical/migrations/0013_actor_integrity_and_list_indexes.sql carries the
+-- same statement and test_w126m_schema_equivalence.py compares the two.
+CREATE INDEX orders_org_created ON orders (org_id, created_at DESC, order_id DESC);
 
 
 CREATE TABLE samples (
@@ -611,7 +663,14 @@ CREATE TABLE samples (
 
     CONSTRAINT samples_order_fk
         FOREIGN KEY (order_id, org_id) REFERENCES orders (order_id, org_id),
-    CONSTRAINT samples_org_sample_unique UNIQUE (org_id, sample_id)
+    CONSTRAINT samples_org_sample_unique UNIQUE (org_id, sample_id),
+    -- Migration 0013 (DBP-32): the three actors are users of this organisation.
+    CONSTRAINT samples_collected_by_user_fk
+        FOREIGN KEY (org_id, collected_by) REFERENCES users (org_id, user_id),
+    CONSTRAINT samples_received_by_user_fk
+        FOREIGN KEY (org_id, received_by) REFERENCES users (org_id, user_id),
+    CONSTRAINT samples_qc_recorded_by_user_fk
+        FOREIGN KEY (org_id, qc_recorded_by) REFERENCES users (org_id, user_id)
 );
 
 CREATE INDEX samples_order ON samples (org_id, order_id);
@@ -659,6 +718,13 @@ CREATE TABLE fastq_sets (
         FOREIGN KEY (org_id, sample_id) REFERENCES samples (org_id, sample_id),
     CONSTRAINT fastq_sets_org_unique UNIQUE (org_id, fastq_set_id)
 );
+
+-- Migration 0013 (DBP-32). The referencing side of fastq_sets_sample_fk, and the
+-- idempotency probe `find_fastq_set_by_checksums`. Non-unique: whether a
+-- checksum pair may repeat is a ruling nobody has made. ONE definition each:
+-- the migration file carries the same statements.
+CREATE INDEX fastq_sets_org_sample ON fastq_sets (org_id, sample_id);
+CREATE INDEX fastq_sets_org_checksums ON fastq_sets (org_id, r1_checksum, r2_checksum);
 
 
 -- ─── Phase 4a: Lineage foundation (sequencing, VCF, interpretation, reports) ─
@@ -1321,6 +1387,21 @@ CREATE TABLE amendments (
 CREATE INDEX idx_amendment_org_original
     ON amendments (org_id, original_report_id);
 
+-- Migration 0012 (DBP-11). One linear chain per original, enforced by the
+-- database: an amendment is superseded by at most one other amendment, and an
+-- original has at most one first amendment (the one that supersedes nothing).
+-- No tombstone predicate, for the same reason as the retraction key below: the
+-- chain readers and create_amendment's "current amendment" query do not filter
+-- tombstones either. ONE definition: clinical/migrations/0012_report_chain_uniqueness.sql
+-- carries the same statements and test_w126m_schema_equivalence.py compares the two.
+CREATE UNIQUE INDEX amendments_one_successor
+    ON amendments (org_id, supersedes_amendment_id)
+    WHERE supersedes_amendment_id IS NOT NULL;
+
+CREATE UNIQUE INDEX amendments_one_first_per_original
+    ON amendments (org_id, original_report_id)
+    WHERE supersedes_amendment_id IS NULL;
+
 -- Current amendment for one original (not superseded by any other amendment
 -- of the same original):
 --   SELECT * FROM amendments
@@ -1551,6 +1632,14 @@ CREATE TABLE report_retractions (
 
 CREATE INDEX idx_retraction_org_report
     ON report_retractions (org_id, report_id, retracted_at);
+
+-- Migration 0012 (DBP-11). One retraction per report (human ruling E5), enforced
+-- by the database rather than by retract_report's read-then-insert. FULL, not
+-- partial: the reader that refuses a doubled retraction counts tombstoned rows
+-- too, so the key must. ONE definition: clinical/migrations/0012_report_chain_uniqueness.sql
+-- carries the same statement and test_w126m_schema_equivalence.py compares the two.
+CREATE UNIQUE INDEX report_retractions_one_per_report
+    ON report_retractions (org_id, report_id);
 
 
 -- ─── w122: Retraction notification obligations (human ruling E6) ───────────
@@ -3027,6 +3116,3027 @@ BEGIN
     EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM clinical_retention', current_database());
 END $$;
 
+
+-- ─── Migrations 0014 to 0017 (founder decisions RPT-06, RPT-21, RPT-11, RPT-01, DATA-09, DATA-11) ─────────
+--
+-- The CURRENT state those four migrations produce, reproduced here so a fresh database equals an upgraded one
+-- (test_w126m_schema_equivalence.py). Read the migration files for the reasoning:
+--   clinical/migrations/0014_report_review_workflow.sql         claim_resolutions, report_returns
+--   clinical/migrations/0015_retraction_notification_worklist.sql  retraction_notification_events
+--   clinical/migrations/0016_report_presented_artifacts.sql     report_presented_artifacts
+--   clinical/migrations/0017_least_privilege_grants.sql         narrower grants + enforce_retention_integrity,
+--                                                                 enforce_consent_history, enforce_order_transitions
+
+-- ── from 0014_report_review_workflow.sql ──
+CREATE TABLE claim_resolutions (
+    org_id          UUID        NOT NULL,
+    id              UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    claim_id        UUID        NOT NULL,
+
+    -- 'acknowledged': the reviewer has READ the disagreement. 'resolved': the disagreement has been dealt with. At most one of
+    -- each per claim (uk_claim_resolution_once); resolving requires a prior acknowledgement, which the application enforces
+    -- (a row constraint cannot see the sibling row).
+    action          TEXT        NOT NULL CHECK (action IN ('acknowledged', 'resolved')),
+
+    -- How a disagreement was resolved. Present exactly when action = 'resolved'.
+    --   claim_upheld     the reviewer accepts the disagreement (the report is to follow it)
+    --   claim_rejected   the reviewer does not accept it, with the reason in `note`
+    --   claim_withdrawn  the author no longer maintains it
+    outcome         TEXT        CHECK (outcome IN ('claim_upheld', 'claim_rejected', 'claim_withdrawn')),
+
+    note            TEXT        NOT NULL,
+    actor_id        UUID        NOT NULL,
+    recorded_at     TIMESTAMPTZ NOT NULL,
+
+    tombstoned_at   TIMESTAMPTZ,
+    tombstoned_by   UUID,
+
+    CONSTRAINT fk_claim_resolution_claim
+        FOREIGN KEY (org_id, claim_id) REFERENCES reviewer_claims (org_id, id),
+    CONSTRAINT fk_claim_resolution_actor
+        FOREIGN KEY (org_id, actor_id) REFERENCES users (org_id, user_id),
+    CONSTRAINT fk_claim_resolution_tombstoner
+        FOREIGN KEY (org_id, tombstoned_by) REFERENCES users (org_id, user_id),
+    CONSTRAINT claim_resolution_outcome_matches_action CHECK ((action = 'resolved') = (outcome IS NOT NULL)),
+    CONSTRAINT claim_resolution_tombstone_complete CHECK ((tombstoned_at IS NULL) = (tombstoned_by IS NULL)),
+    CONSTRAINT uk_claim_resolution_once UNIQUE (org_id, claim_id, action),
+    CONSTRAINT uk_claim_resolution_org_id UNIQUE (org_id, id)
+);
+
+CREATE INDEX idx_claim_resolutions_org_claim ON claim_resolutions (org_id, claim_id);
+
+CREATE TABLE report_returns (
+    org_id                UUID        NOT NULL,
+    id                    UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    report_id             UUID        NOT NULL,
+
+    returned_at           TIMESTAMPTZ NOT NULL,
+    returned_by           UUID        NOT NULL,
+
+    -- WHY the report is not acceptable, and WHAT exactly must be corrected: two separate NOT NULL columns, so a return can
+    -- never be recorded with a bare "no".
+    reason                TEXT        NOT NULL,
+    required_corrections  TEXT        NOT NULL,
+
+    tombstoned_at         TIMESTAMPTZ,
+    tombstoned_by         UUID,
+
+    CONSTRAINT fk_report_return_report
+        FOREIGN KEY (org_id, report_id) REFERENCES reports (org_id, id),
+    CONSTRAINT fk_report_return_actor
+        FOREIGN KEY (org_id, returned_by) REFERENCES users (org_id, user_id),
+    CONSTRAINT fk_report_return_tombstoner
+        FOREIGN KEY (org_id, tombstoned_by) REFERENCES users (org_id, user_id),
+    CONSTRAINT report_return_tombstone_complete CHECK ((tombstoned_at IS NULL) = (tombstoned_by IS NULL)),
+    CONSTRAINT uk_report_return_org_id UNIQUE (org_id, id)
+);
+
+CREATE INDEX idx_report_returns_org_report ON report_returns (org_id, report_id, returned_at);
+
+REVOKE ALL ON claim_resolutions, report_returns FROM PUBLIC;
+GRANT  SELECT, INSERT ON claim_resolutions, report_returns TO clinical_app;
+REVOKE UPDATE, DELETE ON claim_resolutions, report_returns FROM clinical_app;
+GRANT  SELECT ON claim_resolutions, report_returns TO clinical_retention;
+GRANT  UPDATE (tombstoned_at, tombstoned_by) ON claim_resolutions, report_returns TO clinical_retention;
+
+-- ── from 0015_retraction_notification_worklist.sql ──
+CREATE TABLE retraction_notification_events (
+    org_id            UUID        NOT NULL,
+    id                UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    notification_id   UUID        NOT NULL,
+
+    event             TEXT        NOT NULL CHECK (event IN ('delivered', 'acknowledged', 'completed')),
+    note              TEXT,
+    actor_id          UUID        NOT NULL,
+    recorded_at       TIMESTAMPTZ NOT NULL,
+
+    tombstoned_at     TIMESTAMPTZ,
+    tombstoned_by     UUID,
+
+    CONSTRAINT fk_retraction_notification_event_notification
+        FOREIGN KEY (org_id, notification_id) REFERENCES retraction_notifications (org_id, id),
+    CONSTRAINT fk_retraction_notification_event_actor
+        FOREIGN KEY (org_id, actor_id) REFERENCES users (org_id, user_id),
+    CONSTRAINT fk_retraction_notification_event_tombstoner
+        FOREIGN KEY (org_id, tombstoned_by) REFERENCES users (org_id, user_id),
+    CONSTRAINT retraction_notification_event_tombstone_complete CHECK ((tombstoned_at IS NULL) = (tombstoned_by IS NULL)),
+    CONSTRAINT uk_retraction_notification_event_once UNIQUE (org_id, notification_id, event),
+    CONSTRAINT uk_retraction_notification_event_org_id UNIQUE (org_id, id)
+);
+
+CREATE INDEX idx_retraction_notification_events_org_notification
+    ON retraction_notification_events (org_id, notification_id);
+
+REVOKE ALL ON retraction_notification_events FROM PUBLIC;
+GRANT  SELECT, INSERT ON retraction_notification_events TO clinical_app;
+REVOKE UPDATE, DELETE ON retraction_notification_events FROM clinical_app;
+GRANT  SELECT ON retraction_notification_events TO clinical_retention;
+GRANT  UPDATE (tombstoned_at, tombstoned_by) ON retraction_notification_events TO clinical_retention;
+
+-- ── from 0016_report_presented_artifacts.sql ──
+CREATE TABLE report_presented_artifacts (
+    org_id              UUID        NOT NULL,
+    id                  UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    report_id           UUID        NOT NULL,
+
+    document_sha256     VARCHAR(64) NOT NULL CHECK (document_sha256 ~ '^[0-9a-f]{64}$'),
+    results_json_sha256 VARCHAR(64) NOT NULL CHECK (results_json_sha256 ~ '^[0-9a-f]{64}$'),
+    full_pdf_sha256     VARCHAR(64) NOT NULL CHECK (full_pdf_sha256 ~ '^[0-9a-f]{64}$'),
+    short_pdf_sha256    VARCHAR(64) NOT NULL CHECK (short_pdf_sha256 ~ '^[0-9a-f]{64}$'),
+
+    recorded_at         TIMESTAMPTZ NOT NULL,
+    recorded_by         UUID        NOT NULL,
+
+    tombstoned_at       TIMESTAMPTZ,
+    tombstoned_by       UUID,
+
+    CONSTRAINT fk_report_presented_report
+        FOREIGN KEY (org_id, report_id) REFERENCES reports (org_id, id),
+    CONSTRAINT fk_report_presented_actor
+        FOREIGN KEY (org_id, recorded_by) REFERENCES users (org_id, user_id),
+    CONSTRAINT fk_report_presented_tombstoner
+        FOREIGN KEY (org_id, tombstoned_by) REFERENCES users (org_id, user_id),
+    CONSTRAINT report_presented_tombstone_complete CHECK ((tombstoned_at IS NULL) = (tombstoned_by IS NULL)),
+    CONSTRAINT uk_report_presented_once UNIQUE (org_id, report_id),
+    CONSTRAINT uk_report_presented_org_id UNIQUE (org_id, id)
+);
+
+CREATE INDEX idx_report_presented_artifacts_org_report ON report_presented_artifacts (org_id, report_id);
+
+REVOKE ALL ON report_presented_artifacts FROM PUBLIC;
+GRANT  SELECT, INSERT ON report_presented_artifacts TO clinical_app;
+REVOKE UPDATE, DELETE ON report_presented_artifacts FROM clinical_app;
+GRANT  SELECT ON report_presented_artifacts TO clinical_retention;
+GRANT  UPDATE (tombstoned_at, tombstoned_by) ON report_presented_artifacts TO clinical_retention;
+
+-- ── from 0017_least_privilege_grants.sql ──
+-- ── DATA-09 ────────────────────────────────────────────────────────────────
+
+REVOKE UPDATE ON vcfs, interpretations, reports FROM clinical_retention;
+GRANT  UPDATE (tombstoned_at, tombstoned_by) ON vcfs, interpretations, reports TO clinical_retention;
+
+CREATE OR REPLACE FUNCTION enforce_retention_integrity() RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.retention_days IS DISTINCT FROM OLD.retention_days THEN
+        RAISE EXCEPTION '%: retention_days is set once at creation and is never rewritten (id %)', TG_TABLE_NAME, OLD.id;
+    END IF;
+    IF OLD.tombstoned_at IS NOT NULL
+       AND (NEW.tombstoned_at IS DISTINCT FROM OLD.tombstoned_at OR NEW.tombstoned_by IS DISTINCT FROM OLD.tombstoned_by)
+    THEN
+        RAISE EXCEPTION '%: a tombstone can be neither removed nor rewritten (id %)', TG_TABLE_NAME, OLD.id;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_reports_retention_integrity
+    BEFORE UPDATE ON reports
+    FOR EACH ROW EXECUTE FUNCTION enforce_retention_integrity();
+CREATE TRIGGER trg_interpretations_retention_integrity
+    BEFORE UPDATE ON interpretations
+    FOR EACH ROW EXECUTE FUNCTION enforce_retention_integrity();
+CREATE TRIGGER trg_vcfs_retention_integrity
+    BEFORE UPDATE ON vcfs
+    FOR EACH ROW EXECUTE FUNCTION enforce_retention_integrity();
+
+-- ── DATA-11 ────────────────────────────────────────────────────────────────
+
+REVOKE UPDATE ON exception_events FROM clinical_app;
+REVOKE UPDATE ON consents, orders FROM clinical_app;
+GRANT  UPDATE (withdrawn_at, withdrawn_by, superseded_by) ON consents TO clinical_app;
+GRANT  UPDATE (state, placed_at, cancelled_at)            ON orders   TO clinical_app;
+
+CREATE OR REPLACE FUNCTION enforce_consent_history() RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.consent_id IS DISTINCT FROM OLD.consent_id
+       OR NEW.org_id IS DISTINCT FROM OLD.org_id
+       OR NEW.patient_id IS DISTINCT FROM OLD.patient_id
+       OR NEW.scope IS DISTINCT FROM OLD.scope
+       OR NEW.recorded_by IS DISTINCT FROM OLD.recorded_by
+       OR NEW.recorded_at IS DISTINCT FROM OLD.recorded_at
+    THEN
+        RAISE EXCEPTION 'consents: identity and recording columns are immutable (consent %)', OLD.consent_id;
+    END IF;
+    IF OLD.withdrawn_at IS NOT NULL
+       AND (NEW.withdrawn_at IS DISTINCT FROM OLD.withdrawn_at OR NEW.withdrawn_by IS DISTINCT FROM OLD.withdrawn_by)
+    THEN
+        RAISE EXCEPTION 'consents: a withdrawal can be neither undone nor rewritten (consent %)', OLD.consent_id;
+    END IF;
+    IF OLD.superseded_by IS NOT NULL AND NEW.superseded_by IS DISTINCT FROM OLD.superseded_by THEN
+        RAISE EXCEPTION 'consents: a supersession pointer is set once and never moved (consent %)', OLD.consent_id;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_consents_history
+    BEFORE UPDATE ON consents
+    FOR EACH ROW EXECUTE FUNCTION enforce_consent_history();
+
+CREATE OR REPLACE FUNCTION enforce_order_transitions() RETURNS TRIGGER AS $$
+DECLARE
+    old_rank INTEGER;
+    new_rank INTEGER;
+BEGIN
+    IF NEW.order_id IS DISTINCT FROM OLD.order_id
+       OR NEW.org_id IS DISTINCT FROM OLD.org_id
+       OR NEW.patient_id IS DISTINCT FROM OLD.patient_id
+       OR NEW.test_id IS DISTINCT FROM OLD.test_id
+       OR NEW.required_scope IS DISTINCT FROM OLD.required_scope
+       OR NEW.consent_id IS DISTINCT FROM OLD.consent_id
+       OR NEW.ordered_by IS DISTINCT FROM OLD.ordered_by
+       OR NEW.created_at IS DISTINCT FROM OLD.created_at
+    THEN
+        RAISE EXCEPTION 'orders: identity and provenance columns are immutable (order %)', OLD.order_id;
+    END IF;
+    IF NEW.state IS DISTINCT FROM OLD.state THEN
+        IF OLD.state IN ('reported', 'closed', 'cancelled') THEN
+            RAISE EXCEPTION 'orders: a % order cannot change state (order %)', OLD.state, OLD.order_id;
+        END IF;
+        IF NEW.state <> 'cancelled' THEN
+            old_rank := CASE OLD.state WHEN 'draft' THEN 0 WHEN 'placed' THEN 1 WHEN 'sample_awaited' THEN 2 WHEN 'in_progress' THEN 3 ELSE 4 END;
+            new_rank := CASE NEW.state WHEN 'draft' THEN 0 WHEN 'placed' THEN 1 WHEN 'sample_awaited' THEN 2 WHEN 'in_progress' THEN 3 ELSE 4 END;
+            IF new_rank < old_rank THEN
+                RAISE EXCEPTION 'orders: state cannot move backwards, % -> % (order %)', OLD.state, NEW.state, OLD.order_id;
+            END IF;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_orders_transitions
+    BEFORE UPDATE ON orders
+    FOR EACH ROW EXECUTE FUNCTION enforce_order_transitions();
+
+-- ── from 0018_retraction_clinical_review.sql ──
+CREATE TABLE retraction_review_events (
+    org_id            UUID        NOT NULL,
+    id                UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    retraction_id     UUID        NOT NULL,
+
+    event             TEXT        NOT NULL CHECK (event IN ('opened', 'assigned', 'completed')),
+    assignee_id       UUID,
+    outcome           TEXT        CHECK (outcome IN ('confirmed', 'confirmed_with_follow_up', 'not_confirmed')),
+    note              TEXT,
+    actor_id          UUID        NOT NULL,
+    recorded_at       TIMESTAMPTZ NOT NULL,
+
+    tombstoned_at     TIMESTAMPTZ,
+    tombstoned_by     UUID,
+
+    CONSTRAINT fk_retraction_review_retraction
+        FOREIGN KEY (org_id, retraction_id) REFERENCES report_retractions (org_id, id),
+    CONSTRAINT fk_retraction_review_actor
+        FOREIGN KEY (org_id, actor_id) REFERENCES users (org_id, user_id),
+    CONSTRAINT fk_retraction_review_assignee
+        FOREIGN KEY (org_id, assignee_id) REFERENCES users (org_id, user_id),
+    CONSTRAINT fk_retraction_review_tombstoner
+        FOREIGN KEY (org_id, tombstoned_by) REFERENCES users (org_id, user_id),
+    CONSTRAINT retraction_review_assignee_iff_assigned CHECK ((event = 'assigned') = (assignee_id IS NOT NULL)),
+    CONSTRAINT retraction_review_outcome_iff_completed CHECK ((event = 'completed') = (outcome IS NOT NULL)),
+    CONSTRAINT retraction_review_completion_has_notes
+        CHECK (event <> 'completed' OR (note IS NOT NULL AND btrim(note) <> '')),
+    CONSTRAINT retraction_review_tombstone_complete CHECK ((tombstoned_at IS NULL) = (tombstoned_by IS NULL)),
+    CONSTRAINT uk_retraction_review_event_org_id UNIQUE (org_id, id)
+);
+
+CREATE UNIQUE INDEX uk_retraction_review_opened_once
+    ON retraction_review_events (org_id, retraction_id) WHERE event = 'opened';
+CREATE UNIQUE INDEX uk_retraction_review_completed_once
+    ON retraction_review_events (org_id, retraction_id) WHERE event = 'completed';
+CREATE INDEX idx_retraction_review_events_org_retraction
+    ON retraction_review_events (org_id, retraction_id, recorded_at);
+
+REVOKE ALL ON retraction_review_events FROM PUBLIC;
+GRANT  SELECT, INSERT ON retraction_review_events TO clinical_app;
+REVOKE UPDATE, DELETE ON retraction_review_events FROM clinical_app;
+GRANT  SELECT ON retraction_review_events TO clinical_retention;
+GRANT  UPDATE (tombstoned_at, tombstoned_by) ON retraction_review_events TO clinical_retention;
+
+-- ── from 0019_report_final_artifacts.sql ──
+CREATE TABLE report_final_artifacts (
+    org_id                      UUID        NOT NULL,
+    id                          UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    report_id                   UUID        NOT NULL,
+
+    document_sha256             TEXT        NOT NULL CHECK (document_sha256 ~ '^[0-9a-f]{64}$'),
+    content_hash                TEXT        NOT NULL,
+
+    -- where the objects live: a provider-independent store identity (for example 's3:bucket/prefix'), and what the objects were
+    -- written with. The lock mode is a recorded FACT about these objects, not a setting this table controls.
+    store_id                    TEXT        NOT NULL CHECK (btrim(store_id) <> ''),
+    lock_mode                   TEXT        NOT NULL CHECK (lock_mode IN ('GOVERNANCE', 'COMPLIANCE')),
+    retain_until_initial        TIMESTAMPTZ NOT NULL,
+
+    results_json_key            TEXT        NOT NULL CHECK (btrim(results_json_key) <> ''),
+    results_json_version_id     TEXT        NOT NULL CHECK (btrim(results_json_version_id) <> ''),
+    results_json_size           BIGINT      NOT NULL CHECK (results_json_size > 0),
+    results_json_sha256         TEXT        NOT NULL CHECK (results_json_sha256 ~ '^[0-9a-f]{64}$'),
+
+    full_pdf_key                TEXT        NOT NULL CHECK (btrim(full_pdf_key) <> ''),
+    full_pdf_version_id         TEXT        NOT NULL CHECK (btrim(full_pdf_version_id) <> ''),
+    full_pdf_size               BIGINT      NOT NULL CHECK (full_pdf_size > 0),
+    full_pdf_sha256             TEXT        NOT NULL CHECK (full_pdf_sha256 ~ '^[0-9a-f]{64}$'),
+
+    short_pdf_key               TEXT        NOT NULL CHECK (btrim(short_pdf_key) <> ''),
+    short_pdf_version_id        TEXT        NOT NULL CHECK (btrim(short_pdf_version_id) <> ''),
+    short_pdf_size              BIGINT      NOT NULL CHECK (short_pdf_size > 0),
+    short_pdf_sha256            TEXT        NOT NULL CHECK (short_pdf_sha256 ~ '^[0-9a-f]{64}$'),
+
+    renderer_version            TEXT        NOT NULL,
+    rendered_by                 UUID        NOT NULL,
+    rendered_at                 TIMESTAMPTZ NOT NULL,
+    -- when the three objects were read back from the store and their hashes matched what was rendered (the write-time verification)
+    verified_at                 TIMESTAMPTZ NOT NULL,
+
+    tombstoned_at               TIMESTAMPTZ,
+    tombstoned_by               UUID,
+
+    CONSTRAINT fk_report_final_report
+        FOREIGN KEY (org_id, report_id) REFERENCES reports (org_id, id),
+    CONSTRAINT fk_report_final_actor
+        FOREIGN KEY (org_id, rendered_by) REFERENCES users (org_id, user_id),
+    CONSTRAINT fk_report_final_tombstoner
+        FOREIGN KEY (org_id, tombstoned_by) REFERENCES users (org_id, user_id),
+    CONSTRAINT report_final_three_distinct_objects CHECK (
+        results_json_key <> full_pdf_key AND full_pdf_key <> short_pdf_key AND results_json_key <> short_pdf_key
+    ),
+    CONSTRAINT report_final_tombstone_complete CHECK ((tombstoned_at IS NULL) = (tombstoned_by IS NULL)),
+    CONSTRAINT uk_report_final_once UNIQUE (org_id, report_id),
+    CONSTRAINT uk_report_final_org_id UNIQUE (org_id, id)
+);
+
+REVOKE ALL ON report_final_artifacts FROM PUBLIC;
+GRANT  SELECT, INSERT ON report_final_artifacts TO clinical_app;
+REVOKE UPDATE, DELETE ON report_final_artifacts FROM clinical_app;
+GRANT  SELECT ON report_final_artifacts TO clinical_retention;
+GRANT  UPDATE (tombstoned_at, tombstoned_by) ON report_final_artifacts TO clinical_retention;
+
+-- ── from 0020_legal_hold_workflow.sql ──
+ALTER TABLE role_assignments DROP CONSTRAINT role_assignments_role_known;
+ALTER TABLE role_assignments ADD CONSTRAINT role_assignments_role_known CHECK (
+    role IN ('Orderer', 'Lab technician', 'Interpreter',
+             'Approver', 'Administrator', 'Auditor', 'System', 'Legal and Privacy')
+);
+
+CREATE TABLE report_legal_hold_events (
+    org_id        UUID        NOT NULL,
+    id            UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    hold_id       UUID        NOT NULL,
+    report_id     UUID        NOT NULL,
+    event         TEXT        NOT NULL CHECK (event IN ('placed', 'release_requested', 'release_declined', 'released')),
+    actor_id      UUID        NOT NULL,
+    recorded_at   TIMESTAMPTZ NOT NULL,
+    reason        TEXT        NOT NULL CHECK (btrim(reason) <> ''),
+    scope         TEXT,
+    reference     TEXT,
+
+    CONSTRAINT report_legal_hold_scope_on_placement CHECK (
+        event <> 'placed' OR (scope IS NOT NULL AND btrim(scope) <> '')
+    ),
+    CONSTRAINT fk_report_legal_hold_report
+        FOREIGN KEY (org_id, report_id) REFERENCES reports (org_id, id),
+    CONSTRAINT fk_report_legal_hold_actor
+        FOREIGN KEY (org_id, actor_id) REFERENCES users (org_id, user_id),
+    CONSTRAINT uk_report_legal_hold_org_id UNIQUE (org_id, id)
+);
+CREATE UNIQUE INDEX report_legal_hold_placed_once ON report_legal_hold_events (org_id, hold_id) WHERE event = 'placed';
+CREATE UNIQUE INDEX report_legal_hold_released_once ON report_legal_hold_events (org_id, hold_id) WHERE event = 'released';
+CREATE INDEX report_legal_hold_by_report ON report_legal_hold_events (org_id, report_id, recorded_at);
+
+CREATE OR REPLACE FUNCTION public.legal_hold_event_guard() RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    last_event     TEXT;
+    requester      UUID;
+    placed_report  UUID;
+BEGIN
+    IF public.actor_context() IS DISTINCT FROM NEW.actor_id THEN
+        RAISE EXCEPTION 'legal hold: actor context is missing or does not match the actor (defence in depth; not a security boundary)';
+    END IF;
+    IF NOT public.actor_holds_role(NEW.org_id, NEW.actor_id, 'Legal and Privacy') THEN
+        RAISE EXCEPTION 'legal hold: only a person holding the Legal and Privacy role may place, request release of, review or release a hold';
+    END IF;
+
+    IF NEW.event = 'placed' THEN
+        RETURN NEW;
+    END IF;
+
+    SELECT event, report_id INTO last_event, placed_report
+      FROM public.report_legal_hold_events
+     WHERE org_id = NEW.org_id AND hold_id = NEW.hold_id
+     ORDER BY recorded_at DESC,
+              CASE event WHEN 'released' THEN 4 WHEN 'release_declined' THEN 3 WHEN 'release_requested' THEN 2 ELSE 1 END DESC,
+              id DESC
+     LIMIT 1;
+    IF last_event IS NULL THEN
+        RAISE EXCEPTION 'legal hold: no such hold (a hold must be placed before it can be requested for release)';
+    END IF;
+    IF placed_report IS DISTINCT FROM NEW.report_id THEN
+        RAISE EXCEPTION 'legal hold: the event names a different report from the hold it belongs to';
+    END IF;
+
+    IF NEW.event = 'release_requested' THEN
+        IF last_event NOT IN ('placed', 'release_declined') THEN
+            RAISE EXCEPTION 'legal hold: release can only be requested for a hold that is in force and has no request pending (current: %)', last_event;
+        END IF;
+    ELSE  -- 'released' or 'release_declined': the authorised REVIEW of a pending request
+        IF last_event <> 'release_requested' THEN
+            RAISE EXCEPTION 'legal hold: there is no pending release request to review (current: %)', last_event;
+        END IF;
+        SELECT actor_id INTO requester FROM public.report_legal_hold_events
+         WHERE org_id = NEW.org_id AND hold_id = NEW.hold_id AND event = 'release_requested'
+         ORDER BY recorded_at DESC, id DESC LIMIT 1;
+        IF requester = NEW.actor_id THEN
+            RAISE EXCEPTION 'legal hold: release must be reviewed by a different authorised person than the one who requested it';
+        END IF;
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER trg_report_legal_hold_guard BEFORE INSERT ON report_legal_hold_events
+    FOR EACH ROW EXECUTE FUNCTION public.legal_hold_event_guard();
+
+REVOKE ALL ON report_legal_hold_events FROM PUBLIC;
+GRANT  SELECT, INSERT ON report_legal_hold_events TO clinical_app;
+REVOKE UPDATE, DELETE ON report_legal_hold_events FROM clinical_app;
+-- the retention principal must be able to READ the holds (it refuses to tombstone a held report); it can write nothing here
+GRANT  SELECT ON report_legal_hold_events TO clinical_retention;
+
+-- ── from 0021_tenant_isolation_and_least_privilege.sql ──
+CREATE FUNCTION public.org_context() RETURNS UUID
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT nullif(pg_catalog.current_setting('clinical.org_id', true), '')::uuid
+$$;
+
+-- ── least privilege ────────────────────────────────────────────────────────
+
+REVOKE UPDATE ON users, samples, exceptions FROM clinical_app;
+GRANT  UPDATE (failed_login_attempts, locked_until, updated_at, totp_last_used_step, full_name, registration_number, hospital,
+               disabled, totp_secret, totp_enrolled_at) ON users TO clinical_app;
+GRANT  UPDATE (qc_status, qc_reason, qc_recorded_by, qc_recorded_at) ON samples TO clinical_app;
+GRANT  UPDATE (status, last_resolved_by, last_resolved_at, resolution_action, resolution_note, attempt_count, last_attempt_at,
+               next_retry_at) ON exceptions TO clinical_app;
+
+CREATE FUNCTION public.forbid_org_id_change() RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.org_id IS DISTINCT FROM OLD.org_id THEN
+        RAISE EXCEPTION '%: org_id is the tenant boundary and is never changed', TG_TABLE_NAME;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_users_org_immutable      BEFORE UPDATE ON users      FOR EACH ROW EXECUTE FUNCTION public.forbid_org_id_change();
+CREATE TRIGGER trg_samples_org_immutable    BEFORE UPDATE ON samples    FOR EACH ROW EXECUTE FUNCTION public.forbid_org_id_change();
+CREATE TRIGGER trg_exceptions_org_immutable BEFORE UPDATE ON exceptions FOR EACH ROW EXECUTE FUNCTION public.forbid_org_id_change();
+
+-- ── organisation isolation (row-level security, context-conditional; see the header for what it does and does not defend) ────
+
+ALTER TABLE users      ENABLE ROW LEVEL SECURITY;
+ALTER TABLE samples    ENABLE ROW LEVEL SECURITY;
+ALTER TABLE exceptions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE audit_log  ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY org_isolation ON users      FOR ALL TO clinical_app
+    USING (public.org_context() IS NULL OR org_id = public.org_context())
+    WITH CHECK (public.org_context() IS NULL OR org_id = public.org_context());
+CREATE POLICY org_isolation ON samples    FOR ALL TO clinical_app
+    USING (public.org_context() IS NULL OR org_id = public.org_context())
+    WITH CHECK (public.org_context() IS NULL OR org_id = public.org_context());
+CREATE POLICY org_isolation ON exceptions FOR ALL TO clinical_app
+    USING (public.org_context() IS NULL OR org_id = public.org_context())
+    WITH CHECK (public.org_context() IS NULL OR org_id = public.org_context());
+
+CREATE POLICY org_isolation_read   ON audit_log FOR SELECT TO clinical_app
+    USING (public.org_context() IS NULL OR org_id = public.org_context());
+CREATE POLICY org_isolation_insert ON audit_log FOR INSERT TO clinical_app
+    WITH CHECK (public.org_context() IS NULL OR org_id IS NULL OR org_id = public.org_context());
+
+-- clinical_retention is not tenant-bound (it acts across organisations by design) and keeps exactly what it had
+CREATE POLICY retention_read   ON users     FOR SELECT TO clinical_retention USING (true);
+CREATE POLICY retention_insert ON audit_log FOR INSERT TO clinical_retention WITH CHECK (true);
+
+-- ── from 0022_database_authenticated_tenant_isolation.sql ──
+DO $$
+DECLARE r TEXT;
+BEGIN
+    FOREACH r IN ARRAY ARRAY['clinical_web', 'clinical_worker', 'clinical_auth'] LOOP
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+            BEGIN
+                EXECUTE format('CREATE ROLE %I NOLOGIN', r);
+            EXCEPTION WHEN insufficient_privilege THEN
+                RAISE EXCEPTION 'role % does not exist and this role cannot create it: create it (CREATE ROLE % NOLOGIN) and rerun', r, r;
+            END;
+        END IF;
+    END LOOP;
+END
+$$;
+
+GRANT USAGE ON SCHEMA public TO clinical_web, clinical_worker, clinical_auth;
+
+-- ── hashed session identifiers ─────────────────────────────────────────────
+
+ALTER TABLE sessions         ADD COLUMN token_hash BYTEA CHECK (token_hash IS NULL OR octet_length(token_hash) = 32);
+ALTER TABLE patient_sessions ADD COLUMN token_hash BYTEA CHECK (token_hash IS NULL OR octet_length(token_hash) = 32);
+CREATE UNIQUE INDEX sessions_token_hash         ON sessions (token_hash)         WHERE token_hash IS NOT NULL;
+CREATE UNIQUE INDEX patient_sessions_token_hash ON patient_sessions (token_hash) WHERE token_hash IS NOT NULL;
+
+-- ── the binding: written only by the definer functions below, in a schema no application role can even open ──
+
+CREATE SCHEMA IF NOT EXISTS clinical_private;
+REVOKE ALL ON SCHEMA clinical_private FROM PUBLIC, clinical_app, clinical_retention, clinical_web, clinical_worker, clinical_auth;
+
+CREATE TABLE IF NOT EXISTS clinical_private.tenant_binding (
+    backend_pid    INTEGER     NOT NULL,
+    xact_id        TEXT        NOT NULL,
+    org_id         UUID        NOT NULL,
+    principal_kind TEXT        NOT NULL CHECK (principal_kind IN ('staff', 'patient', 'system')),
+    principal_id   UUID,
+    bound_at       TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (backend_pid, xact_id)
+);
+REVOKE ALL ON clinical_private.tenant_binding FROM PUBLIC, clinical_app, clinical_retention, clinical_web, clinical_worker, clinical_auth;  -- and no application role has USAGE on the schema
+
+CREATE FUNCTION public.bound_tenant() RETURNS UUID
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT b.org_id FROM clinical_private.tenant_binding b
+     WHERE b.backend_pid = pg_catalog.pg_backend_pid() AND b.xact_id = pg_catalog.pg_current_xact_id()::text
+$$;
+
+-- shared by the three binders: one organisation per transaction
+CREATE FUNCTION public._tenant_bind(p_org UUID, p_kind TEXT, p_principal UUID) RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_xid  TEXT := pg_catalog.pg_current_xact_id()::text;
+    v_prev UUID;
+BEGIN
+    SELECT b.org_id INTO v_prev FROM clinical_private.tenant_binding b
+     WHERE b.backend_pid = pg_catalog.pg_backend_pid() AND b.xact_id = v_xid;
+    IF v_prev IS NOT NULL AND v_prev <> p_org THEN
+        RAISE EXCEPTION 'this transaction is already bound to another organisation' USING ERRCODE = '42501';
+    END IF;
+    IF v_prev IS NULL THEN
+        -- IN-BAND CLEAN-UP: a backend runs one transaction at a time, so any OTHER row of this backend is from a finished transaction.
+        -- The table therefore holds at most one row per live backend plus the rows of backends that died (purge_tenant_binding).
+        DELETE FROM clinical_private.tenant_binding b WHERE b.backend_pid = pg_catalog.pg_backend_pid() AND b.xact_id <> v_xid;
+        INSERT INTO clinical_private.tenant_binding (backend_pid, xact_id, org_id, principal_kind, principal_id)
+        VALUES (pg_catalog.pg_backend_pid(), v_xid, p_org, p_kind, p_principal);
+    END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION public._tenant_bind(UUID, TEXT, UUID) FROM PUBLIC;
+
+-- THE BINDER. It takes the SHA-256 of the bearer token, which is what the application sends: the raw token never reaches the database, so
+-- no statement log, parameter log or error context on the server can contain a value that is usable as a cookie. Returns what the
+-- request handler needs to build its session object.
+CREATE FUNCTION public.bind_tenant_by_hash(p_hash BYTEA) RETURNS TABLE (org_id UUID, principal_kind TEXT, principal_id UUID, session_id UUID)
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_hash BYTEA;
+    r RECORD;
+BEGIN
+    IF p_hash IS NULL OR pg_catalog.octet_length(p_hash) <> 32 THEN
+        RAISE EXCEPTION 'bind_tenant: no live session' USING ERRCODE = '28000';
+    END IF;
+    v_hash := p_hash;
+    SELECT s.org_id AS o, s.user_id AS p, s.session_id AS sid INTO r
+      FROM public.sessions s
+     WHERE s.token_hash = v_hash AND s.terminated_at IS NULL
+       AND s.expires_at > pg_catalog.now()
+       AND s.last_activity_at + pg_catalog.make_interval(mins => s.idle_timeout_minutes) > pg_catalog.now();
+    IF FOUND THEN
+        PERFORM public._tenant_bind(r.o, 'staff', r.p);
+        RETURN QUERY SELECT r.o, 'staff'::text, r.p, r.sid;
+        RETURN;
+    END IF;
+    SELECT s.org_id AS o, s.patient_login_id AS p, s.session_id AS sid INTO r
+      FROM public.patient_sessions s
+     WHERE s.token_hash = v_hash AND s.terminated_at IS NULL
+       AND s.expires_at > pg_catalog.now()
+       AND s.last_activity_at + pg_catalog.make_interval(mins => s.idle_timeout_minutes) > pg_catalog.now();
+    IF FOUND THEN
+        PERFORM public._tenant_bind(r.o, 'patient', r.p);
+        RETURN QUERY SELECT r.o, 'patient'::text, r.p, r.sid;
+        RETURN;
+    END IF;
+    RAISE EXCEPTION 'bind_tenant: no live session' USING ERRCODE = '28000';
+END;
+$$;
+
+-- the raw-token form (kept for tools and tests that hold the token itself): hashes, then the same binder
+CREATE FUNCTION public.bind_tenant(p_token BYTEA) RETURNS TABLE (org_id UUID, principal_kind TEXT, principal_id UUID, session_id UUID)
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF p_token IS NULL OR pg_catalog.octet_length(p_token) < 16 THEN
+        RAISE EXCEPTION 'bind_tenant: no live session' USING ERRCODE = '28000';
+    END IF;
+    RETURN QUERY SELECT * FROM public.bind_tenant_by_hash(pg_catalog.sha256(p_token));
+END;
+$$;
+
+-- the system binder: background work acts for an organisation by design; only the worker role may call it
+CREATE FUNCTION public.bind_system_tenant(p_org UUID) RETURNS UUID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM public.organisations o WHERE o.org_id = p_org AND NOT o.disabled) THEN
+        RAISE EXCEPTION 'bind_system_tenant: no such active organisation' USING ERRCODE = '28000';
+    END IF;
+    PERFORM public._tenant_bind(p_org, 'system', NULL);
+    RETURN p_org;
+END;
+$$;
+
+-- session refresh and logout by token (the web role has no access to the session tables)
+CREATE FUNCTION public.session_touch_by_hash(p_hash BYTEA) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE v_hash BYTEA := p_hash; n INTEGER;
+BEGIN
+    UPDATE public.sessions s SET last_activity_at = pg_catalog.now()
+     WHERE s.token_hash = v_hash AND s.terminated_at IS NULL AND s.expires_at > pg_catalog.now()
+       AND s.last_activity_at + pg_catalog.make_interval(mins => s.idle_timeout_minutes) > pg_catalog.now();
+    GET DIAGNOSTICS n = ROW_COUNT;
+    IF n = 0 THEN
+        UPDATE public.patient_sessions s SET last_activity_at = pg_catalog.now()
+         WHERE s.token_hash = v_hash AND s.terminated_at IS NULL AND s.expires_at > pg_catalog.now()
+           AND s.last_activity_at + pg_catalog.make_interval(mins => s.idle_timeout_minutes) > pg_catalog.now();
+        GET DIAGNOSTICS n = ROW_COUNT;
+    END IF;
+    RETURN n > 0;
+END;
+$$;
+
+CREATE FUNCTION public.session_end_by_hash(p_hash BYTEA) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE v_hash BYTEA := p_hash; n INTEGER;
+BEGIN
+    UPDATE public.sessions s SET terminated_at = pg_catalog.now(), terminated_by = s.user_id
+     WHERE s.token_hash = v_hash AND s.terminated_at IS NULL;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    IF n = 0 THEN
+        UPDATE public.patient_sessions s SET terminated_at = pg_catalog.now(), terminated_by = s.patient_login_id
+         WHERE s.token_hash = v_hash AND s.terminated_at IS NULL;
+        GET DIAGNOSTICS n = ROW_COUNT;
+    END IF;
+    RETURN n > 0;
+END;
+$$;
+
+CREATE FUNCTION public.session_touch(p_token BYTEA) RETURNS BOOLEAN
+LANGUAGE sql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$ SELECT public.session_touch_by_hash(pg_catalog.sha256(p_token)) $$;
+
+CREATE FUNCTION public.session_end(p_token BYTEA) RETURNS BOOLEAN
+LANGUAGE sql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$ SELECT public.session_end_by_hash(pg_catalog.sha256(p_token)) $$;
+
+-- minting: the authenticator only. The token itself never reaches the database, only its SHA-256.
+CREATE FUNCTION public.mint_session(
+    p_user UUID, p_org UUID, p_token_hash BYTEA, p_lifetime INTERVAL, p_idle_minutes INTEGER, p_ip INET, p_user_agent TEXT
+) RETURNS UUID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE v_id UUID; u RECORD;
+BEGIN
+    IF p_token_hash IS NULL OR pg_catalog.octet_length(p_token_hash) <> 32 THEN
+        RAISE EXCEPTION 'mint_session: token_hash must be a 32-byte SHA-256' USING ERRCODE = '22023';
+    END IF;
+    IF p_lifetime IS NULL OR p_lifetime <= INTERVAL '0' OR p_lifetime > INTERVAL '24 hours' THEN
+        RAISE EXCEPTION 'mint_session: lifetime must be positive and at most 24 hours' USING ERRCODE = '22023';
+    END IF;
+    IF p_idle_minutes IS NULL OR p_idle_minutes < 1 OR p_idle_minutes > 480 THEN
+        RAISE EXCEPTION 'mint_session: idle timeout out of range' USING ERRCODE = '22023';
+    END IF;
+    -- WHO MAY BE GIVEN A SESSION, decided by the database and not by the caller's say-so:
+    --   * an active, non-system user of THAT organisation, not locked out;
+    --   * only straight after the authenticator recorded a successful verification of THIS user (`auth_verified_at`, written by the
+    --     authenticator's own UPDATE once the password and second factor were checked); the mark is SINGLE-USE and valid for 60 seconds, so a
+    --     session cannot be minted for a user nobody just authenticated, for two sessions from one verification, or from a stale mark.
+    SELECT x.disabled, x.is_system_account, x.locked_until, x.auth_verified_at INTO u
+      FROM public.users x WHERE x.user_id = p_user AND x.org_id = p_org FOR NO KEY UPDATE;
+    IF NOT FOUND OR u.disabled THEN
+        RAISE EXCEPTION 'mint_session: no such active user in that organisation' USING ERRCODE = '28000';
+    END IF;
+    IF u.is_system_account THEN
+        RAISE EXCEPTION 'mint_session: a system account has no session' USING ERRCODE = '28000';
+    END IF;
+    IF u.locked_until IS NOT NULL AND u.locked_until > pg_catalog.now() THEN
+        RAISE EXCEPTION 'mint_session: the account is locked' USING ERRCODE = '28000';
+    END IF;
+    IF u.auth_verified_at IS NULL OR u.auth_verified_at < pg_catalog.now() - INTERVAL '60 seconds' OR u.auth_verified_at > pg_catalog.now() + INTERVAL '5 seconds' THEN
+        RAISE EXCEPTION 'mint_session: no fresh authentication of this user' USING ERRCODE = '28000';
+    END IF;
+    -- blast-radius limits on a misbehaving or compromised authenticator: live sessions per user, and sessions minted per minute overall
+    IF (SELECT pg_catalog.count(*) FROM public.sessions s WHERE s.user_id = p_user AND s.terminated_at IS NULL AND s.expires_at > pg_catalog.now()) >= 50 THEN
+        RAISE EXCEPTION 'mint_session: too many live sessions for this user' USING ERRCODE = '54000';
+    END IF;
+    IF (SELECT pg_catalog.count(*) FROM public.sessions s WHERE s.created_at > pg_catalog.now() - INTERVAL '1 minute') >= 600 THEN
+        RAISE EXCEPTION 'mint_session: session minting rate limit' USING ERRCODE = '54000';
+    END IF;
+    UPDATE public.users x SET auth_verified_at = NULL WHERE x.user_id = p_user AND x.org_id = p_org;
+    INSERT INTO public.sessions (user_id, org_id, created_at, expires_at, last_activity_at, idle_timeout_minutes, ip_address, user_agent, token_hash)
+    VALUES (p_user, p_org, pg_catalog.now(), pg_catalog.now() + p_lifetime, pg_catalog.now(), p_idle_minutes, p_ip, p_user_agent, p_token_hash)
+    RETURNING session_id INTO v_id;
+    -- the database's own record that a session was minted, written here so it cannot be skipped by the caller
+    INSERT INTO public.audit_log (org_id, user_id, "timestamp", actor_role, action, resource_type, resource_id, outcome, details, ip_address)
+    VALUES (p_org, p_user, pg_catalog.now(), NULL, 'session_minted', 'session', v_id::text, 'success', '{"source": "mint_session"}'::jsonb, p_ip);
+    RETURN v_id;
+END;
+$$;
+
+CREATE FUNCTION public.mint_patient_session(
+    p_login UUID, p_org UUID, p_token_hash BYTEA, p_lifetime INTERVAL, p_idle_minutes INTEGER, p_ip INET, p_user_agent TEXT
+) RETURNS UUID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE v_id UUID; l RECORD;
+BEGIN
+    IF p_token_hash IS NULL OR pg_catalog.octet_length(p_token_hash) <> 32 THEN
+        RAISE EXCEPTION 'mint_patient_session: token_hash must be a 32-byte SHA-256' USING ERRCODE = '22023';
+    END IF;
+    IF p_lifetime IS NULL OR p_lifetime <= INTERVAL '0' OR p_lifetime > INTERVAL '24 hours' THEN
+        RAISE EXCEPTION 'mint_patient_session: lifetime must be positive and at most 24 hours' USING ERRCODE = '22023';
+    END IF;
+    IF p_idle_minutes IS NULL OR p_idle_minutes < 1 OR p_idle_minutes > 480 THEN
+        RAISE EXCEPTION 'mint_patient_session: idle timeout out of range' USING ERRCODE = '22023';
+    END IF;
+    SELECT x.patient_id, x.disabled, x.locked_until, x.auth_verified_at INTO l
+      FROM public.patient_logins x WHERE x.patient_login_id = p_login AND x.org_id = p_org FOR NO KEY UPDATE;
+    IF NOT FOUND OR l.disabled THEN
+        RAISE EXCEPTION 'mint_patient_session: no such active patient login in that organisation' USING ERRCODE = '28000';
+    END IF;
+    IF l.locked_until IS NOT NULL AND l.locked_until > pg_catalog.now() THEN
+        RAISE EXCEPTION 'mint_patient_session: the login is locked' USING ERRCODE = '28000';
+    END IF;
+    IF l.auth_verified_at IS NULL OR l.auth_verified_at < pg_catalog.now() - INTERVAL '60 seconds' OR l.auth_verified_at > pg_catalog.now() + INTERVAL '5 seconds' THEN
+        RAISE EXCEPTION 'mint_patient_session: no fresh authentication of this login' USING ERRCODE = '28000';
+    END IF;
+    IF (SELECT pg_catalog.count(*) FROM public.patient_sessions s WHERE s.patient_login_id = p_login AND s.terminated_at IS NULL AND s.expires_at > pg_catalog.now()) >= 20 THEN
+        RAISE EXCEPTION 'mint_patient_session: too many live sessions for this login' USING ERRCODE = '54000';
+    END IF;
+    IF (SELECT pg_catalog.count(*) FROM public.patient_sessions s WHERE s.created_at > pg_catalog.now() - INTERVAL '1 minute') >= 600 THEN
+        RAISE EXCEPTION 'mint_patient_session: session minting rate limit' USING ERRCODE = '54000';
+    END IF;
+    UPDATE public.patient_logins x SET auth_verified_at = NULL WHERE x.patient_login_id = p_login AND x.org_id = p_org;
+    INSERT INTO public.patient_sessions (patient_login_id, org_id, patient_id, created_at, expires_at, last_activity_at, idle_timeout_minutes, ip_address, user_agent, token_hash)
+    VALUES (p_login, p_org, l.patient_id, pg_catalog.now(), pg_catalog.now() + p_lifetime, pg_catalog.now(), p_idle_minutes, p_ip, p_user_agent, p_token_hash)
+    RETURNING session_id INTO v_id;
+    INSERT INTO public.audit_log (org_id, user_id, "timestamp", actor_role, action, resource_type, resource_id, outcome, details, ip_address)
+    VALUES (p_org, NULL, pg_catalog.now(), NULL, 'patient_session_minted', 'patient_session', v_id::text, 'success', '{"source": "mint_patient_session"}'::jsonb, p_ip);
+    RETURN v_id;
+END;
+$$;
+
+-- LIFECYCLE (owner: the database administrator; see clinical/maintenance.py and docs/review/DATA11_APPLICATION_CUTOVER.md section 8):
+-- `_tenant_bind` removes a backend's own finished rows in-band, so the table stays at about one row per live backend. What it cannot remove is the
+-- row of a backend that died mid-transaction; this function does: any row whose backend is no longer running, plus anything older than a day.
+-- No application role may call it.
+CREATE FUNCTION public.purge_tenant_binding() RETURNS BIGINT
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE n BIGINT;
+BEGIN
+    DELETE FROM clinical_private.tenant_binding b
+     WHERE b.bound_at < pg_catalog.clock_timestamp() - INTERVAL '1 day'
+        OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.pid = b.backend_pid);
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.bound_tenant()                          FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.bind_tenant(BYTEA)                      FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.bind_tenant_by_hash(BYTEA)              FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.session_touch_by_hash(BYTEA)           FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.session_end_by_hash(BYTEA)             FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.bind_system_tenant(UUID)                FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.session_touch(BYTEA)                    FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.session_end(BYTEA)                      FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.mint_session(UUID, UUID, BYTEA, INTERVAL, INTEGER, INET, TEXT)         FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.mint_patient_session(UUID, UUID, BYTEA, INTERVAL, INTEGER, INET, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.purge_tenant_binding()                  FROM PUBLIC;
+
+GRANT EXECUTE ON FUNCTION public.bound_tenant()             TO clinical_web, clinical_worker;
+GRANT EXECUTE ON FUNCTION public.bind_tenant(BYTEA)         TO clinical_web, clinical_worker;
+GRANT EXECUTE ON FUNCTION public.bind_tenant_by_hash(BYTEA) TO clinical_web, clinical_worker;
+GRANT EXECUTE ON FUNCTION public.session_touch_by_hash(BYTEA) TO clinical_web, clinical_worker;
+GRANT EXECUTE ON FUNCTION public.session_end_by_hash(BYTEA) TO clinical_web, clinical_worker;
+GRANT EXECUTE ON FUNCTION public.session_touch(BYTEA)       TO clinical_web, clinical_worker;
+GRANT EXECUTE ON FUNCTION public.session_end(BYTEA)         TO clinical_web, clinical_worker;
+GRANT EXECUTE ON FUNCTION public.bind_system_tenant(UUID)   TO clinical_worker;
+GRANT EXECUTE ON FUNCTION public.mint_session(UUID, UUID, BYTEA, INTERVAL, INTEGER, INET, TEXT)         TO clinical_auth;
+GRANT EXECUTE ON FUNCTION public.mint_patient_session(UUID, UUID, BYTEA, INTERVAL, INTEGER, INET, TEXT) TO clinical_auth;
+
+-- ── privileges: the new roles start from what clinical_app holds, then lose what they must not have ──
+-- `schema_migrations` is excluded: schema.sql creates it after this block, so copying it would make a fresh database and an upgraded
+-- one differ. The readiness probe of the new roles gets its SELECT on it in the cutover migration.
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN
+        SELECT c.relname, a.privilege_type
+          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          CROSS JOIN LATERAL aclexplode(c.relacl) a
+         WHERE n.nspname = 'public' AND c.relkind = 'r' AND a.grantee = 'clinical_app'::regrole AND c.relname NOT IN ('tenant_binding', 'schema_migrations')
+    LOOP
+        EXECUTE format('GRANT %s ON public.%I TO clinical_web, clinical_worker', r.privilege_type, r.relname);
+    END LOOP;
+    FOR r IN
+        SELECT c.relname, att.attname, a.privilege_type
+          FROM pg_attribute att JOIN pg_class c ON c.oid = att.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+          CROSS JOIN LATERAL aclexplode(att.attacl) a
+         WHERE n.nspname = 'public' AND c.relkind = 'r' AND att.attacl IS NOT NULL AND a.grantee = 'clinical_app'::regrole
+           AND c.relname <> 'schema_migrations'
+    LOOP
+        EXECUTE format('GRANT %s (%I) ON public.%I TO clinical_web, clinical_worker', r.privilege_type, r.attname, r.relname);
+    END LOOP;
+    FOR r IN SELECT DISTINCT c.relname
+               FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+               CROSS JOIN LATERAL aclexplode(c.relacl) a
+              WHERE n.nspname = 'public' AND c.relkind = 'S' AND a.grantee = 'clinical_app'::regrole AND a.privilege_type = 'USAGE'
+    LOOP
+        EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE public.%I TO clinical_web, clinical_worker', r.relname);
+    END LOOP;
+END
+$$;
+
+-- the request-handling and background roles never touch the credential or session tables, and cannot read secrets
+REVOKE ALL ON sessions, patient_sessions, totp_backup_codes FROM clinical_web, clinical_worker;
+REVOKE SELECT ON users, patient_logins FROM clinical_web, clinical_worker;
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT table_name, column_name FROM information_schema.columns
+              WHERE table_schema = 'public' AND table_name IN ('users', 'patient_logins')
+                AND column_name NOT IN ('password_hash', 'totp_secret')
+    LOOP
+        EXECUTE format('GRANT SELECT (%I) ON public.%I TO clinical_web, clinical_worker', r.column_name, r.table_name);
+    END LOOP;
+END
+$$;
+
+-- the single-use mark the authenticator writes after it has verified a user's credentials; `mint_session` consumes it. Added AFTER the column
+-- grants above so that web and worker cannot read it, and the authenticator holds UPDATE on these tables already.
+ALTER TABLE users          ADD COLUMN auth_verified_at TIMESTAMPTZ;
+ALTER TABLE patient_logins ADD COLUMN auth_verified_at TIMESTAMPTZ;
+-- INDEPENDENT-VERIFICATION FINDING (V1), fixed before this migration was applied anywhere: `clinical_web` / `clinical_worker` inherited a TABLE-WIDE UPDATE on
+-- `patient_logins` from `clinical_app` above, and a table-level privilege silently covers a column added afterwards, so the request and worker roles could
+-- WRITE the authenticator's single-use mark on patient logins (on `users` the UPDATE was column-scoped by 0021, so it did not). They cannot mint, so the mark
+-- alone opened no session, but the documented invariant ("web and worker cannot read or write the mark") was false for patients. The table-level UPDATE is
+-- replaced by a column-level UPDATE on every column except the mark; no column the application writes is lost.
+REVOKE UPDATE ON patient_logins FROM clinical_web, clinical_worker;
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT a.attname FROM pg_attribute a
+              WHERE a.attrelid = 'public.patient_logins'::regclass AND a.attnum > 0 AND NOT a.attisdropped AND a.attname <> 'auth_verified_at'
+    LOOP
+        EXECUTE format('GRANT UPDATE (%I) ON public.patient_logins TO clinical_web, clinical_worker', r.attname);
+    END LOOP;
+END
+$$;
+
+-- AUTH-15 (mandatory second factor, founder decision): the one-time enrolment code an Administrator issues so that a person can enrol their FIRST
+-- factor at login (stored as a bcrypt hash, never readable by web or worker), and the first half of the two-custodian recovery (the Administrator
+-- who asked; a DIFFERENT Administrator must approve). Added after the column grants so that web and worker cannot read them.
+ALTER TABLE users ADD COLUMN mfa_enrolment_code_hash       TEXT;
+ALTER TABLE users ADD COLUMN mfa_enrolment_code_expires_at TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN mfa_recovery_requested_by     UUID;
+ALTER TABLE users ADD COLUMN mfa_recovery_requested_at     TIMESTAMPTZ;
+
+-- the authenticator: credential checks and audit rows, nothing else; sessions only through the minting functions.
+-- VF-14 (least privilege, measured: the statements the authenticator actually sends were collected from the whole suite run under the bound
+-- roles and every grant below is one of them; nothing is table-wide). The authenticator is NOT tenant-bound (policy `auth_all`), so what it may
+-- read it may read for every organisation: the columns are therefore exactly the credential and lockout columns, and it holds
+--   * NO privilege on `patients` (patient login never reads a patient row; the minting function reads it as its definer),
+--   * NO SELECT on `audit_log` (it only appends; no statement reads the log back),
+--   * NO privilege on `role_assignments` (the roles it must consult come from the narrow definer function `auth_role_assignments` of 0023:
+--     one named user of one named organisation, never a table scan),
+--   * UPDATE only on the credential / lockout / enrolment columns of `users` and `patient_logins`: never `email`, `org_id`, `disabled`,
+--     `is_system_account`, `full_name`, `registration_number`, `hospital` (so a compromised authenticator cannot re-enable a disabled account,
+--     clear a system-account flag or move a user between organisations),
+--   * on `organisations` only `org_id`, `name`, `disabled` (the login checks `disabled`; the password policy compares the organisation name).
+-- What it keeps, and why that cannot be reduced further, is the accepted risk stated in docs/review/DATA11_INDEPENDENT_ASSESSMENT_PACKAGE.md
+-- (it can read the credential columns of every organisation's users: it verifies every organisation's passwords).
+GRANT SELECT (user_id, org_id, email, password_hash, password_reset_required, totp_secret, totp_enrolled_at, totp_last_used_step,
+              failed_login_attempts, locked_until, disabled, is_system_account,
+              mfa_enrolment_code_hash, mfa_enrolment_code_expires_at, mfa_recovery_requested_by, mfa_recovery_requested_at)
+    ON users TO clinical_auth;
+GRANT UPDATE (password_hash, password_changed_at, password_reset_required, totp_secret, totp_enrolled_at, totp_last_used_step,
+              failed_login_attempts, locked_until, updated_at, auth_verified_at,
+              mfa_enrolment_code_hash, mfa_enrolment_code_expires_at, mfa_recovery_requested_by, mfa_recovery_requested_at)
+    ON users TO clinical_auth;
+GRANT SELECT (patient_login_id, patient_id, org_id, email, password_hash, password_reset_required, failed_login_attempts, locked_until, disabled)
+    ON patient_logins TO clinical_auth;
+GRANT UPDATE (password_hash, password_changed_at, password_reset_required, failed_login_attempts, locked_until, updated_at, auth_verified_at)
+    ON patient_logins TO clinical_auth;
+GRANT SELECT (code_id, user_id, org_id, code_hash, used_at) ON totp_backup_codes TO clinical_auth;
+GRANT INSERT (code_id, user_id, org_id, code_hash, created_at) ON totp_backup_codes TO clinical_auth;
+GRANT UPDATE (used_at) ON totp_backup_codes TO clinical_auth;
+GRANT SELECT (org_id, name, disabled) ON organisations TO clinical_auth;
+GRANT INSERT ON audit_log TO clinical_auth;
+GRANT USAGE, SELECT ON SEQUENCE audit_log_log_id_seq TO clinical_auth;
+
+-- ── row-level security on every organisation-scoped table, derived from the catalogue ──
+
+DO $$
+DECLARE t TEXT; has_app BOOLEAN; has_ret BOOLEAN;
+BEGIN
+    FOR t IN
+        SELECT c.table_name FROM information_schema.columns c
+          JOIN information_schema.tables x ON x.table_schema = c.table_schema AND x.table_name = c.table_name AND x.table_type = 'BASE TABLE'
+         WHERE c.table_schema = 'public' AND c.column_name = 'org_id' AND c.table_name <> 'tenant_binding'
+         ORDER BY 1
+    LOOP
+        EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
+        SELECT EXISTS (SELECT 1 FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = t AND 'clinical_app' = ANY (p.roles)) INTO has_app;
+        SELECT EXISTS (SELECT 1 FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = t AND 'clinical_retention' = ANY (p.roles)) INTO has_ret;
+        -- the new roles: deny by default, allow exactly the bound organisation
+        EXECUTE format('CREATE POLICY tenant_bound ON public.%I FOR ALL TO clinical_web, clinical_worker USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()))', t);
+        -- the authenticator is not tenant-bound; its reach is its table privileges
+        EXECUTE format('CREATE POLICY auth_all ON public.%I FOR ALL TO clinical_auth USING (true) WITH CHECK (true)', t);
+        -- LEGACY, until cutover: the two existing roles behave as before this migration
+        IF NOT has_app THEN
+            EXECUTE format('CREATE POLICY legacy_app ON public.%I FOR ALL TO clinical_app USING (true) WITH CHECK (true)', t);
+        END IF;
+        IF NOT has_ret THEN
+            EXECUTE format('CREATE POLICY legacy_retention ON public.%I FOR ALL TO clinical_retention USING (true) WITH CHECK (true)', t);
+        END IF;
+    END LOOP;
+END
+$$;
+
+-- ── from 0023_application_cutover_legacy_role_retirement.sql ──
+CREATE FUNCTION public.bound_principal() RETURNS TABLE (principal_kind TEXT, principal_id UUID)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT b.principal_kind, b.principal_id FROM clinical_private.tenant_binding b
+     WHERE b.backend_pid = pg_catalog.pg_backend_pid() AND b.xact_id = pg_catalog.pg_current_xact_id()::text
+$$;
+
+-- the bound organisation and the acting Administrator, or an error. Internal: no application role executes it.
+CREATE FUNCTION public._tenant_admin() RETURNS TABLE (org_id UUID, actor_id UUID)
+LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE v_org UUID; v_kind TEXT; v_actor UUID;
+BEGIN
+    SELECT b.org_id, b.principal_kind, b.principal_id INTO v_org, v_kind, v_actor
+      FROM clinical_private.tenant_binding b
+     WHERE b.backend_pid = pg_catalog.pg_backend_pid() AND b.xact_id = pg_catalog.pg_current_xact_id()::text;
+    IF v_org IS NULL OR v_kind IS DISTINCT FROM 'staff' OR v_actor IS NULL THEN
+        RAISE EXCEPTION 'this transaction is not bound to a staff session' USING ERRCODE = '42501';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.role_assignments r
+                    WHERE r.user_id = v_actor AND r.org_id = v_org AND r.role = 'Administrator' AND r.revoked_at IS NULL) THEN
+        RAISE EXCEPTION 'the bound principal is not an Administrator of this organisation' USING ERRCODE = '42501';
+    END IF;
+    RETURN QUERY SELECT v_org, v_actor;
+END;
+$$;
+REVOKE ALL ON FUNCTION public._tenant_admin() FROM PUBLIC;
+
+CREATE FUNCTION public.tenant_session_terminate(p_session UUID) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; n INTEGER;
+BEGIN
+    SELECT * INTO a FROM public._tenant_admin();
+    UPDATE public.sessions s SET terminated_at = pg_catalog.now(), terminated_by = a.actor_id
+     WHERE s.session_id = p_session AND s.org_id = a.org_id AND s.terminated_at IS NULL;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n > 0;
+END;
+$$;
+
+CREATE FUNCTION public.tenant_sessions_terminate_user(p_user UUID) RETURNS INTEGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; n INTEGER;
+BEGIN
+    SELECT * INTO a FROM public._tenant_admin();
+    UPDATE public.sessions s SET terminated_at = pg_catalog.now(), terminated_by = a.actor_id
+     WHERE s.user_id = p_user AND s.org_id = a.org_id AND s.terminated_at IS NULL;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n;
+END;
+$$;
+
+CREATE FUNCTION public.tenant_patient_sessions_terminate_login(p_login UUID) RETURNS INTEGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; n INTEGER;
+BEGIN
+    SELECT * INTO a FROM public._tenant_admin();
+    UPDATE public.patient_sessions s SET terminated_at = pg_catalog.now(), terminated_by = a.actor_id
+     WHERE s.patient_login_id = p_login AND s.org_id = a.org_id AND s.terminated_at IS NULL;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n;
+END;
+$$;
+
+CREATE FUNCTION public.tenant_sessions_terminate_all() RETURNS INTEGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; n INTEGER; m INTEGER;
+BEGIN
+    SELECT * INTO a FROM public._tenant_admin();
+    UPDATE public.sessions s SET terminated_at = pg_catalog.now(), terminated_by = a.actor_id
+     WHERE s.org_id = a.org_id AND s.terminated_at IS NULL;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    UPDATE public.patient_sessions s SET terminated_at = pg_catalog.now(), terminated_by = a.actor_id
+     WHERE s.org_id = a.org_id AND s.terminated_at IS NULL;
+    GET DIAGNOSTICS m = ROW_COUNT;
+    RETURN n + m;
+END;
+$$;
+
+-- replace one user's second factor atomically: the secret, the voiding of the old backup codes, the new code hashes
+CREATE FUNCTION public.tenant_totp_enrol(p_user UUID, p_secret TEXT, p_enrolled_at TIMESTAMPTZ, p_code_hashes TEXT[]) RETURNS INTEGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; n INTEGER;
+BEGIN
+    SELECT * INTO a FROM public._tenant_admin();
+    IF p_secret IS NULL OR p_enrolled_at IS NULL OR p_code_hashes IS NULL THEN
+        RAISE EXCEPTION 'tenant_totp_enrol: secret, time and code hashes are required' USING ERRCODE = '22023';
+    END IF;
+    UPDATE public.users u
+       SET totp_secret = p_secret, totp_enrolled_at = p_enrolled_at, totp_last_used_step = NULL, updated_at = p_enrolled_at
+     WHERE u.user_id = p_user AND u.org_id = a.org_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'tenant_totp_enrol: no such user in the bound organisation' USING ERRCODE = '42501';
+    END IF;
+    UPDATE public.totp_backup_codes c SET used_at = p_enrolled_at
+     WHERE c.user_id = p_user AND c.org_id = a.org_id AND c.used_at IS NULL;
+    INSERT INTO public.totp_backup_codes (code_id, user_id, org_id, code_hash, created_at)
+    SELECT pg_catalog.gen_random_uuid(), p_user, a.org_id, h, p_enrolled_at FROM pg_catalog.unnest(p_code_hashes) AS h;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n;
+END;
+$$;
+
+-- the patient a live patient session belongs to, read from the session row itself (request validation never reads the credential table).
+-- Takes the token's SHA-256, like the other request-path functions, so the raw token never reaches the server.
+CREATE FUNCTION public.session_patient_by_hash(p_hash BYTEA) RETURNS UUID
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT s.patient_id FROM public.patient_sessions s
+     WHERE s.token_hash = p_hash AND s.terminated_at IS NULL AND s.org_id = public.bound_tenant()
+$$;
+
+-- ── worker jobs: a worker acts for ONE organisation per job, and a job's organisation never changes ─────────────────────────────────
+-- Before this, `clinical_worker` could bind any organisation it named. Now it cannot call `bind_system_tenant` at all: it binds through
+-- `worker_job_bind(job, org)`, which (1) records the first organisation a job key was bound to and refuses every later attempt to bind
+-- that job to another one, (2) refuses a job that was ended, (3) refuses an organisation that is not active, and (4) writes an audit row when a
+-- job is first bound. Job keys come from the job itself (`submission:<submission id>`; the periodic loops use `org:<org>:<UTC date>`), and
+-- the submission's organisation comes from the API key that created it -- so a bug, a replay or a mixed-up job id cannot move work to another
+-- tenant. WHAT THIS DOES NOT DO, stated plainly: a worker process that is fully compromised can still start a NEW job for any organisation;
+-- only a job registry written by a different credential than the worker's (an intake role at the API) would stop that, and that is an
+-- architecture decision recorded in docs/review/DATA11_APPLICATION_CUTOVER.md section 8.
+CREATE TABLE IF NOT EXISTS clinical_private.worker_jobs (
+    job_key       TEXT        PRIMARY KEY CHECK (octet_length(job_key) BETWEEN 1 AND 200),
+    org_id        UUID        NOT NULL,
+    first_bound_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    last_bound_at  TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    ended_at       TIMESTAMPTZ
+);
+REVOKE ALL ON clinical_private.worker_jobs FROM PUBLIC, clinical_app, clinical_retention, clinical_web, clinical_worker, clinical_auth;
+
+CREATE FUNCTION public.worker_job_bind(p_job TEXT, p_org UUID) RETURNS UUID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE j RECORD;
+BEGIN
+    IF p_job IS NULL OR pg_catalog.octet_length(p_job) NOT BETWEEN 1 AND 200 OR p_org IS NULL THEN
+        RAISE EXCEPTION 'worker_job_bind: a job key and an organisation are required' USING ERRCODE = '22023';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.organisations o WHERE o.org_id = p_org AND NOT o.disabled) THEN
+        RAISE EXCEPTION 'worker_job_bind: no such active organisation' USING ERRCODE = '28000';
+    END IF;
+    -- INSERT first: two transactions binding the SAME new job key (job keys such as org:<org>:<UTC date> are shared by design) cannot both
+    -- see "no row" and then both INSERT (a row lock cannot lock a row that does not exist: the loser used to fail with 23505).
+    INSERT INTO clinical_private.worker_jobs (job_key, org_id) VALUES (p_job, p_org) ON CONFLICT (job_key) DO NOTHING;
+    IF FOUND THEN
+        INSERT INTO public.audit_log (org_id, user_id, "timestamp", actor_role, action, resource_type, resource_id, outcome, details)
+        VALUES (p_org, NULL, pg_catalog.now(), 'System', 'worker_job_started', 'worker_job', p_job, 'success', '{"source": "worker_job_bind"}'::jsonb);
+    ELSE
+        SELECT w.org_id, w.ended_at INTO j FROM clinical_private.worker_jobs w WHERE w.job_key = p_job FOR UPDATE;
+        IF j.org_id <> p_org THEN
+            RAISE EXCEPTION 'worker_job_bind: this job belongs to another organisation' USING ERRCODE = '42501';
+        END IF;
+        IF j.ended_at IS NOT NULL THEN
+            RAISE EXCEPTION 'worker_job_bind: this job has ended' USING ERRCODE = '42501';
+        END IF;
+        UPDATE clinical_private.worker_jobs w SET last_bound_at = pg_catalog.clock_timestamp() WHERE w.job_key = p_job;
+    END IF;
+    PERFORM public._tenant_bind(p_org, 'system', NULL);
+    RETURN p_org;
+END;
+$$;
+
+CREATE FUNCTION public.worker_job_end(p_job TEXT) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE n INTEGER;
+BEGIN
+    UPDATE clinical_private.worker_jobs w SET ended_at = pg_catalog.clock_timestamp() WHERE w.job_key = p_job AND w.ended_at IS NULL;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n > 0;
+END;
+$$;
+
+-- the worker no longer binds an organisation of its own choosing
+REVOKE EXECUTE ON FUNCTION public.bind_system_tenant(UUID) FROM clinical_worker;
+
+-- after a SELF-SERVICE password change the authenticator ends the user's OTHER sessions (it holds no UPDATE on the session tables). Narrow on purpose:
+-- one user (or one patient login) of one organisation, the calling session spared; nothing else can be ended through it.
+CREATE FUNCTION public.auth_sessions_end_user(p_user UUID, p_org UUID, p_keep UUID) RETURNS INTEGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE n INTEGER;
+BEGIN
+    UPDATE public.sessions s SET terminated_at = pg_catalog.now(), terminated_by = p_user
+     WHERE s.user_id = p_user AND s.org_id = p_org AND s.terminated_at IS NULL AND s.session_id IS DISTINCT FROM p_keep;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n;
+END;
+$$;
+
+CREATE FUNCTION public.auth_patient_sessions_end_login(p_login UUID, p_org UUID, p_keep UUID) RETURNS INTEGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE n INTEGER;
+BEGIN
+    UPDATE public.patient_sessions s SET terminated_at = pg_catalog.now(), terminated_by = p_login
+     WHERE s.patient_login_id = p_login AND s.org_id = p_org AND s.terminated_at IS NULL AND s.session_id IS DISTINCT FROM p_keep;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n;
+END;
+$$;
+
+-- VF-14: the authenticator re-reads the CALLER'S roles for the credential routes that are gated by role (an Administrator resetting a password or
+-- issuing / approving an MFA recovery code) and for the role named in an audit row. It holds no privilege on `role_assignments` (0022): this is the one
+-- way it learns anything from that table, and it answers for ONE named user of ONE named organisation, never for a set of users or a table scan. The
+-- result shape is exactly what `DataAccess.get_user_roles` returns, so the data-access layer reads it in place of the table when it runs as `auth`.
+CREATE FUNCTION public.auth_role_assignments(p_user UUID, p_org UUID)
+RETURNS TABLE (assignment_id UUID, user_id UUID, org_id UUID, role TEXT, assigned_by UUID, assigned_at TIMESTAMPTZ, basis TEXT)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT r.assignment_id, r.user_id, r.org_id, r.role, r.assigned_by, r.assigned_at, r.basis
+      FROM public.role_assignments r
+     WHERE r.org_id = p_org AND r.user_id = p_user AND r.revoked_at IS NULL
+     ORDER BY r.assigned_at
+$$;
+
+-- VF-14 (found by the AUTH-15 / D-09 suite): approving an MFA recovery needs custodian 1's recorded identity-verification attestation, which is kept in
+-- the `details` of the `mfa_recovery_requested` audit row. The authenticator holds no SELECT on `audit_log`; it reads exactly that one row through this
+-- function (this organisation, this requester, this target, that action, success only) and nothing else of the trail.
+CREATE FUNCTION public.auth_recovery_request_details(p_org UUID, p_requested_by UUID, p_target UUID) RETURNS JSONB
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT a.details FROM public.audit_log a
+     WHERE a.org_id = p_org AND a.user_id = p_requested_by AND a.action = 'mfa_recovery_requested'
+       AND a.outcome = 'success' AND a.resource_id = p_target::text
+     ORDER BY a.log_id DESC LIMIT 1
+$$;
+
+-- ── 2. retention, bound per organisation ─────────────────────────────────────────────────────────────────────────────────────────────
+
+CREATE FUNCTION public.bind_retention_tenant(p_org UUID) RETURNS UUID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM public.organisations o WHERE o.org_id = p_org) THEN
+        RAISE EXCEPTION 'bind_retention_tenant: no such organisation' USING ERRCODE = '28000';
+    END IF;
+    PERFORM public._tenant_bind(p_org, 'system', NULL);
+    RETURN p_org;
+END;
+$$;
+
+-- the worker's organisation list (it processes every organisation's queue by design; it binds one per transaction afterwards)
+CREATE FUNCTION public.worker_active_organisations() RETURNS TABLE (org_id UUID)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT o.org_id FROM public.organisations o WHERE NOT o.disabled ORDER BY o.org_id
+$$;
+
+-- the scheduler's work list: (organisation, artefact class, days). Only configuration, no clinical row.
+CREATE FUNCTION public.retention_policy_schedule() RETURNS TABLE (org_id UUID, artefact_class TEXT, retention_days INTEGER)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT p.org_id, p.artefact_class, p.retention_days FROM public.retention_policies p
+$$;
+
+REVOKE ALL ON FUNCTION public.bound_principal()                       FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.session_patient_by_hash(BYTEA)         FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.worker_job_bind(TEXT, UUID)            FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.worker_job_end(TEXT)                   FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.auth_sessions_end_user(UUID, UUID, UUID) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.auth_patient_sessions_end_login(UUID, UUID, UUID) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.auth_role_assignments(UUID, UUID)       FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.auth_recovery_request_details(UUID, UUID, UUID) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.tenant_session_terminate(UUID)          FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.tenant_sessions_terminate_user(UUID)    FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.tenant_patient_sessions_terminate_login(UUID) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.tenant_sessions_terminate_all()         FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.tenant_totp_enrol(UUID, TEXT, TIMESTAMPTZ, TEXT[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.bind_retention_tenant(UUID)             FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.retention_policy_schedule()             FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.worker_active_organisations()           FROM PUBLIC;
+
+GRANT EXECUTE ON FUNCTION public.bound_principal()                       TO clinical_web, clinical_worker;
+GRANT EXECUTE ON FUNCTION public.session_patient_by_hash(BYTEA)         TO clinical_web, clinical_worker;
+GRANT EXECUTE ON FUNCTION public.worker_job_bind(TEXT, UUID)            TO clinical_worker;
+GRANT EXECUTE ON FUNCTION public.worker_job_end(TEXT)                   TO clinical_worker;
+GRANT EXECUTE ON FUNCTION public.auth_sessions_end_user(UUID, UUID, UUID) TO clinical_auth;
+GRANT EXECUTE ON FUNCTION public.auth_patient_sessions_end_login(UUID, UUID, UUID) TO clinical_auth;
+GRANT EXECUTE ON FUNCTION public.auth_role_assignments(UUID, UUID)       TO clinical_auth;
+GRANT EXECUTE ON FUNCTION public.auth_recovery_request_details(UUID, UUID, UUID) TO clinical_auth;
+GRANT EXECUTE ON FUNCTION public.tenant_session_terminate(UUID)          TO clinical_web, clinical_worker;
+GRANT EXECUTE ON FUNCTION public.tenant_sessions_terminate_user(UUID)    TO clinical_web, clinical_worker;
+GRANT EXECUTE ON FUNCTION public.tenant_patient_sessions_terminate_login(UUID) TO clinical_web, clinical_worker;
+GRANT EXECUTE ON FUNCTION public.tenant_sessions_terminate_all()         TO clinical_web, clinical_worker;
+GRANT EXECUTE ON FUNCTION public.tenant_totp_enrol(UUID, TEXT, TIMESTAMPTZ, TEXT[]) TO clinical_web, clinical_worker;
+GRANT EXECUTE ON FUNCTION public.bind_retention_tenant(UUID)             TO clinical_retention;
+GRANT EXECUTE ON FUNCTION public.retention_policy_schedule()             TO clinical_retention;
+GRANT EXECUTE ON FUNCTION public.worker_active_organisations()           TO clinical_worker;
+GRANT EXECUTE ON FUNCTION public.bound_tenant()                          TO clinical_retention;
+
+-- ── 3. the legacy policies are dropped; retention gets a bound one ──────────────────────────────────────────────────────────────────
+
+DO $$
+DECLARE t TEXT;
+BEGIN
+    FOR t IN
+        SELECT c.table_name FROM information_schema.columns c
+          JOIN information_schema.tables x ON x.table_schema = c.table_schema AND x.table_name = c.table_name AND x.table_type = 'BASE TABLE'
+         WHERE c.table_schema = 'public' AND c.column_name = 'org_id' AND c.table_name <> 'tenant_binding'
+         ORDER BY 1
+    LOOP
+        EXECUTE format('DROP POLICY IF EXISTS legacy_app ON public.%I', t);
+        EXECUTE format('DROP POLICY IF EXISTS legacy_retention ON public.%I', t);
+        EXECUTE format('DROP POLICY IF EXISTS org_isolation ON public.%I', t);
+        EXECUTE format('DROP POLICY IF EXISTS org_isolation_read ON public.%I', t);
+        EXECUTE format('DROP POLICY IF EXISTS org_isolation_insert ON public.%I', t);
+        EXECUTE format('DROP POLICY IF EXISTS retention_read ON public.%I', t);
+        EXECUTE format('DROP POLICY IF EXISTS retention_insert ON public.%I', t);
+        EXECUTE format('CREATE POLICY tenant_bound_retention ON public.%I FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()))', t);
+    END LOOP;
+END
+$$;
+
+-- ── 4. clinical_app: snapshot, revoke, then the provisioning INSERTs ────────────────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS clinical_private.legacy_app_grants (
+    relname   TEXT NOT NULL,
+    relkind   "char" NOT NULL,
+    attname   TEXT,
+    privilege TEXT NOT NULL
+);
+REVOKE ALL ON clinical_private.legacy_app_grants FROM PUBLIC, clinical_app, clinical_retention, clinical_web, clinical_worker, clinical_auth;
+DELETE FROM clinical_private.legacy_app_grants;
+
+INSERT INTO clinical_private.legacy_app_grants (relname, relkind, attname, privilege)
+SELECT c.relname, c.relkind, NULL, a.privilege_type
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace CROSS JOIN LATERAL aclexplode(c.relacl) a
+ WHERE n.nspname = 'public' AND c.relkind IN ('r', 'S') AND a.grantee = 'clinical_app'::regrole
+UNION ALL
+SELECT c.relname, c.relkind, att.attname, a.privilege_type
+  FROM pg_attribute att JOIN pg_class c ON c.oid = att.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+  CROSS JOIN LATERAL aclexplode(att.attacl) a
+ WHERE n.nspname = 'public' AND c.relkind = 'r' AND att.attacl IS NOT NULL AND a.grantee = 'clinical_app'::regrole;
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT DISTINCT relname, relkind, attname FROM clinical_private.legacy_app_grants
+              WHERE relname <> 'schema_migrations' ORDER BY relname, attname NULLS FIRST
+    LOOP
+        IF r.attname IS NOT NULL THEN
+            EXECUTE format('REVOKE ALL (%I) ON public.%I FROM clinical_app', r.attname, r.relname);
+        ELSIF r.relkind = 'S' THEN
+            EXECUTE format('REVOKE ALL ON SEQUENCE public.%I FROM clinical_app', r.relname);
+        ELSE
+            EXECUTE format('REVOKE ALL ON public.%I FROM clinical_app', r.relname);
+        END IF;
+    END LOOP;
+END
+$$;
+
+-- INDEPENDENT-VERIFICATION FINDING (V1), fixed before this migration was applied anywhere. With `WITH CHECK (true)` on `users` and `role_assignments`
+-- the INSERT-only provisioning credential could add a user, an ADMINISTRATOR assignment and a one-time enrolment-code hash to ANY EXISTING organisation, and
+-- then enrol a second factor and log in as that Administrator (measured end to end through the HTTP application): a full takeover of the tenant, although
+-- this migration describes the role as unable to "read or change any tenant's data". Provisioning legitimately creates a NEW organisation with its first user
+-- and first Administrator assignment, so the two policies now admit a row only for an organisation that has none yet. The check cannot read those tables
+-- as `clinical_app` (it holds no SELECT), hence a small definer function (the only privilege it gives `clinical_app` is the yes/no answer).
+CREATE FUNCTION public.provisioning_may_insert(p_org UUID, p_what TEXT) RETURNS BOOLEAN
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT CASE p_what
+        WHEN 'users'            THEN p_org IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.users u WHERE u.org_id = p_org)
+        WHEN 'role_assignments' THEN p_org IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.role_assignments r WHERE r.org_id = p_org)
+        ELSE false
+    END
+$$;
+REVOKE ALL ON FUNCTION public.provisioning_may_insert(UUID, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.provisioning_may_insert(UUID, TEXT) TO clinical_app;
+
+GRANT INSERT ON organisations, users, role_assignments, audit_log TO clinical_app;
+GRANT USAGE  ON SEQUENCE audit_log_log_id_seq TO clinical_app;
+CREATE POLICY provision_insert ON organisations    FOR INSERT TO clinical_app WITH CHECK (true);
+CREATE POLICY provision_insert ON users            FOR INSERT TO clinical_app WITH CHECK (public.provisioning_may_insert(org_id, 'users'));
+CREATE POLICY provision_insert ON role_assignments FOR INSERT TO clinical_app WITH CHECK (public.provisioning_may_insert(org_id, 'role_assignments'));
+CREATE POLICY provision_insert ON audit_log        FOR INSERT TO clinical_app WITH CHECK (true);
+
+-- ── 5. readiness: the history table, for the roles that now serve requests ─────────────────────────────────────────────────────────
+-- schema.sql creates `schema_migrations` after this block on a fresh install and grants the same there; this covers an upgrade.
+
+DO $$
+BEGIN
+    IF to_regclass('public.schema_migrations') IS NOT NULL THEN
+        GRANT SELECT ON public.schema_migrations TO clinical_web, clinical_worker, clinical_auth;
+    END IF;
+END
+$$;
+
+-- ── from 0024_platform_operators_and_onboarding.sql ──
+DO $$
+DECLARE r TEXT;
+BEGIN
+    FOREACH r IN ARRAY ARRAY['clinical_platform'] LOOP
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+            BEGIN
+                EXECUTE format('CREATE ROLE %I NOLOGIN', r);
+            EXCEPTION WHEN insufficient_privilege THEN
+                RAISE EXCEPTION 'role % does not exist and this role cannot create it: create it (CREATE ROLE % NOLOGIN) and rerun', r, r;
+            END;
+        END IF;
+    END LOOP;
+END
+$$;
+
+GRANT USAGE ON SCHEMA public TO clinical_platform;
+
+-- ── 2. the operator namespace: no org_id, no tenant row ──────────────────────────────────────────────────────────────────────────
+
+CREATE TABLE platform_operators (
+    operator_id                UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+    email                      TEXT        NOT NULL CHECK (char_length(email) BETWEEN 3 AND 320 AND email = lower(btrim(email))),
+    display_name               TEXT        NOT NULL CHECK (char_length(display_name) BETWEEN 1 AND 200),
+    role                       TEXT        NOT NULL CHECK (role IN ('operator', 'operator_admin')),
+    status                     TEXT        NOT NULL DEFAULT 'pending_activation' CHECK (status IN ('pending_activation', 'active', 'disabled')),
+    password_hash              TEXT,
+    password_changed_at        TIMESTAMPTZ,
+    totp_secret                TEXT,
+    totp_enrolled_at           TIMESTAMPTZ,
+    totp_last_used_step        BIGINT,
+    failed_login_attempts      INTEGER     NOT NULL DEFAULT 0 CHECK (failed_login_attempts >= 0),
+    locked_until               TIMESTAMPTZ,
+    auth_verified_at           TIMESTAMPTZ,
+    activation_code_hash       TEXT,
+    activation_code_expires_at TIMESTAMPTZ,
+    bootstrap_origin           BOOLEAN     NOT NULL DEFAULT FALSE,
+    created_at                 TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at                 TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_by                 UUID        REFERENCES platform_operators (operator_id),
+    approved_by                UUID        REFERENCES platform_operators (operator_id),
+    approved_at                TIMESTAMPTZ,
+    disabled_at                TIMESTAMPTZ,
+    disabled_by                UUID        REFERENCES platform_operators (operator_id),
+    disabled_reason            TEXT        CHECK (disabled_reason IS NULL OR char_length(disabled_reason) <= 500),
+    recovery_requested_by      UUID        REFERENCES platform_operators (operator_id),
+    recovery_requested_at      TIMESTAMPTZ,
+    CONSTRAINT platform_operators_email_unique UNIQUE (email),
+    -- an operator created by the two-custodian bootstrap has no creator; every other operator has one
+    CONSTRAINT platform_operators_creator_known CHECK (bootstrap_origin = (created_by IS NULL)),
+    -- two-person rule: nobody approves themselves and the approver is not the proposer
+    CONSTRAINT platform_operators_two_person CHECK (approved_by IS NULL OR (approved_by <> operator_id AND approved_by IS DISTINCT FROM created_by)),
+    CONSTRAINT platform_operators_approval_complete CHECK ((approved_by IS NULL) = (approved_at IS NULL)),
+    CONSTRAINT platform_operators_active_has_password CHECK (status = 'pending_activation' OR password_hash IS NOT NULL OR status = 'disabled'),
+    CONSTRAINT platform_operators_totp_complete CHECK ((totp_secret IS NULL) = (totp_enrolled_at IS NULL)),
+    CONSTRAINT platform_operators_disabled_complete CHECK ((status = 'disabled') = (disabled_at IS NOT NULL AND disabled_by IS NOT NULL)),
+    CONSTRAINT platform_operators_activation_complete CHECK ((activation_code_hash IS NULL) = (activation_code_expires_at IS NULL)),
+    CONSTRAINT platform_operators_recovery_complete CHECK ((recovery_requested_by IS NULL) = (recovery_requested_at IS NULL))
+);
+
+CREATE TABLE platform_operator_backup_codes (
+    code_id     UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+    operator_id UUID        NOT NULL REFERENCES platform_operators (operator_id),
+    code_hash   TEXT        NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    used_at     TIMESTAMPTZ
+);
+CREATE INDEX platform_operator_backup_codes_operator ON platform_operator_backup_codes (operator_id) WHERE used_at IS NULL;
+
+CREATE TABLE platform_sessions (
+    session_id           UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+    operator_id          UUID        NOT NULL REFERENCES platform_operators (operator_id),
+    token_hash           BYTEA       NOT NULL CHECK (octet_length(token_hash) = 32),
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at           TIMESTAMPTZ NOT NULL,
+    last_activity_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    idle_timeout_minutes INTEGER     NOT NULL DEFAULT 15 CHECK (idle_timeout_minutes BETWEEN 1 AND 60),
+    terminated_at        TIMESTAMPTZ,
+    terminated_by        UUID        REFERENCES platform_operators (operator_id),
+    ip_address           INET,
+    user_agent           TEXT,
+    CONSTRAINT platform_sessions_token_hash_unique UNIQUE (token_hash),
+    CONSTRAINT platform_sessions_termination_complete CHECK ((terminated_at IS NULL) = (terminated_by IS NULL)),
+    CONSTRAINT platform_sessions_lifetime CHECK (expires_at > created_at AND expires_at <= created_at + INTERVAL '8 hours')
+);
+CREATE INDEX platform_sessions_live ON platform_sessions (operator_id) WHERE terminated_at IS NULL;
+
+-- the binding: written only by the definer functions below, in the schema no application role can open (the twin of tenant_binding, 0022)
+CREATE TABLE IF NOT EXISTS clinical_private.operator_binding (
+    backend_pid INTEGER     NOT NULL,
+    xact_id     TEXT        NOT NULL,
+    operator_id UUID        NOT NULL,
+    session_id  UUID        NOT NULL,
+    bound_at    TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (backend_pid, xact_id)
+);
+REVOKE ALL ON clinical_private.operator_binding FROM PUBLIC, clinical_app, clinical_retention, clinical_web, clinical_worker, clinical_auth, clinical_platform;
+
+-- ── 3. organisations: profile, status, provenance (every new column has a default: existing INSERTs stay valid) ──────────────────────
+
+ALTER TABLE organisations ADD COLUMN org_code TEXT NOT NULL DEFAULT ('org-' || substr(replace(gen_random_uuid()::text, '-', ''), 1, 12));
+ALTER TABLE organisations ADD COLUMN status   TEXT NOT NULL DEFAULT 'active';
+ALTER TABLE organisations ADD COLUMN address_line1            TEXT;
+ALTER TABLE organisations ADD COLUMN address_line2            TEXT;
+ALTER TABLE organisations ADD COLUMN city                     TEXT;
+ALTER TABLE organisations ADD COLUMN region                   TEXT;
+ALTER TABLE organisations ADD COLUMN postal_code              TEXT;
+ALTER TABLE organisations ADD COLUMN country                  CHAR(2);
+ALTER TABLE organisations ADD COLUMN phone                    TEXT;
+ALTER TABLE organisations ADD COLUMN general_email            TEXT;
+ALTER TABLE organisations ADD COLUMN authorised_contact_name  TEXT;
+ALTER TABLE organisations ADD COLUMN authorised_contact_email TEXT;
+ALTER TABLE organisations ADD COLUMN authorised_contact_phone TEXT;
+ALTER TABLE organisations ADD COLUMN external_reference       TEXT;
+ALTER TABLE organisations ADD COLUMN deployment_label         TEXT;
+ALTER TABLE organisations ADD COLUMN deployment_notes         TEXT;
+ALTER TABLE organisations ADD COLUMN registration_channel     TEXT NOT NULL DEFAULT 'legacy';
+ALTER TABLE organisations ADD COLUMN created_by_operator      UUID REFERENCES platform_operators (operator_id);
+ALTER TABLE organisations ADD COLUMN updated_at               TIMESTAMPTZ;
+ALTER TABLE organisations ADD COLUMN updated_by_kind          TEXT;
+ALTER TABLE organisations ADD COLUMN updated_by               UUID;
+ALTER TABLE organisations ADD COLUMN status_changed_at        TIMESTAMPTZ;
+ALTER TABLE organisations ADD COLUMN status_changed_by_operator UUID REFERENCES platform_operators (operator_id);
+ALTER TABLE organisations ADD COLUMN status_reason            TEXT;
+ALTER TABLE organisations ADD COLUMN reactivation_requested_by UUID REFERENCES platform_operators (operator_id);
+ALTER TABLE organisations ADD COLUMN reactivation_requested_at TIMESTAMPTZ;
+ALTER TABLE organisations ADD COLUMN reactivation_reason       TEXT;
+
+-- existing rows: an organisation already disabled is 'suspended' (the one state `disabled` expressed), and its last-change time is its creation
+UPDATE organisations SET status = 'suspended' WHERE disabled;
+UPDATE organisations SET updated_at = created_at;
+ALTER TABLE organisations ALTER COLUMN updated_at SET DEFAULT now();
+ALTER TABLE organisations ALTER COLUMN updated_at SET NOT NULL;
+
+ALTER TABLE organisations ADD CONSTRAINT organisations_org_code_format CHECK (char_length(org_code) BETWEEN 3 AND 64 AND org_code ~ '^[a-z0-9]+(-[a-z0-9]+)*$');
+ALTER TABLE organisations ADD CONSTRAINT organisations_status_known CHECK (status IN ('pending', 'active', 'suspended'));
+-- the authoritative `disabled` and the descriptive `status` can never disagree (the trigger below keeps them in step, whichever the writer changed)
+ALTER TABLE organisations ADD CONSTRAINT organisations_status_matches_disabled CHECK (disabled = (status <> 'active'));
+ALTER TABLE organisations ADD CONSTRAINT organisations_registration_channel_known CHECK (registration_channel IN ('legacy', 'provision_cli', 'platform_operator'));
+ALTER TABLE organisations ADD CONSTRAINT organisations_platform_channel_has_operator CHECK (registration_channel <> 'platform_operator' OR created_by_operator IS NOT NULL);
+ALTER TABLE organisations ADD CONSTRAINT organisations_updated_by_kind_known CHECK (updated_by_kind IS NULL OR updated_by_kind IN ('operator', 'administrator', 'provisioning', 'system'));
+ALTER TABLE organisations ADD CONSTRAINT organisations_country_code CHECK (country IS NULL OR country ~ '^[A-Z]{2}$');
+ALTER TABLE organisations ADD CONSTRAINT organisations_name_length CHECK (char_length(name) BETWEEN 1 AND 200);
+ALTER TABLE organisations ADD CONSTRAINT organisations_profile_lengths CHECK (
+    (address_line1 IS NULL OR char_length(address_line1) <= 200) AND (address_line2 IS NULL OR char_length(address_line2) <= 200)
+    AND (city IS NULL OR char_length(city) <= 100) AND (region IS NULL OR char_length(region) <= 100)
+    AND (postal_code IS NULL OR char_length(postal_code) <= 20) AND (phone IS NULL OR char_length(phone) <= 40)
+    AND (general_email IS NULL OR char_length(general_email) <= 320) AND (authorised_contact_name IS NULL OR char_length(authorised_contact_name) <= 200)
+    AND (authorised_contact_email IS NULL OR char_length(authorised_contact_email) <= 320) AND (authorised_contact_phone IS NULL OR char_length(authorised_contact_phone) <= 40)
+    AND (external_reference IS NULL OR char_length(external_reference) <= 200) AND (deployment_label IS NULL OR char_length(deployment_label) <= 100)
+    AND (deployment_notes IS NULL OR char_length(deployment_notes) <= 2000) AND (status_reason IS NULL OR char_length(status_reason) <= 500)
+    AND (reactivation_reason IS NULL OR char_length(reactivation_reason) <= 500)
+);
+ALTER TABLE organisations ADD CONSTRAINT organisations_reactivation_complete CHECK ((reactivation_requested_by IS NULL) = (reactivation_requested_at IS NULL));
+
+-- "organisation identifier": unique, case-insensitively (the format check already forces lower case). `org_id` stays the key.
+CREATE UNIQUE INDEX organisations_org_code_unique ON organisations (lower(org_code));
+-- duplicate prevention ONLY on the platform path (the test fixtures and the CLI legitimately create same-named organisations)
+CREATE UNIQUE INDEX organisations_platform_name_unique ON organisations (lower(btrim(name))) WHERE registration_channel = 'platform_operator';
+
+-- Trigger 1 of 3. Keeps `status` and `disabled` in step (whichever the writer changed; `status` wins when both changed), makes `org_code` immutable,
+-- stamps `updated_at` and `status_changed_at`, and refuses the tenant roles the one transition only an operator may make (a suspended organisation
+-- becoming active again). `current_user` is the invoking role; inside a definer function it is the function owner.
+CREATE FUNCTION public.organisations_maintain() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.status <> 'active' THEN
+            NEW.disabled := TRUE;
+        ELSIF NEW.disabled THEN
+            NEW.status := 'suspended';
+        END IF;
+        IF NEW.status <> 'active' AND NEW.status_changed_at IS NULL THEN
+            NEW.status_changed_at := pg_catalog.now();
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF NEW.org_code IS DISTINCT FROM OLD.org_code THEN
+        RAISE EXCEPTION 'organisations.org_code is immutable' USING ERRCODE = '23514';
+    END IF;
+    IF NEW.status IS DISTINCT FROM OLD.status THEN
+        NEW.disabled := (NEW.status <> 'active');
+    ELSIF NEW.disabled IS DISTINCT FROM OLD.disabled THEN
+        IF NEW.disabled THEN
+            NEW.status := CASE WHEN OLD.status = 'pending' THEN 'pending' ELSE 'suspended' END;
+        ELSE
+            NEW.status := 'active';
+        END IF;
+    END IF;
+    IF (NEW.status IS DISTINCT FROM OLD.status OR NEW.disabled IS DISTINCT FROM OLD.disabled) AND NEW.status = 'active' AND OLD.status <> 'active'
+       AND current_user IN ('clinical_web', 'clinical_worker', 'clinical_auth', 'clinical_app', 'clinical_retention') THEN
+        RAISE EXCEPTION 'an organisation can be made active again only by the platform' USING ERRCODE = '42501';
+    END IF;
+    IF NEW.status IS DISTINCT FROM OLD.status THEN
+        NEW.status_changed_at := pg_catalog.now();
+    END IF;
+    NEW.updated_at := pg_catalog.now();
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_organisations_maintain BEFORE INSERT OR UPDATE ON organisations
+    FOR EACH ROW EXECUTE FUNCTION public.organisations_maintain();
+
+-- Trigger 2 of 3. A session can only be created for an ACTIVE organisation (mint_session / mint_patient_session do not check it: the application does).
+CREATE FUNCTION public.sessions_require_active_organisation() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM public.organisations o WHERE o.org_id = NEW.org_id AND o.status = 'active') THEN
+        RAISE EXCEPTION 'no session can be created for an organisation that is not active' USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_sessions_org_active         BEFORE INSERT ON sessions         FOR EACH ROW EXECUTE FUNCTION public.sessions_require_active_organisation();
+CREATE TRIGGER trg_patient_sessions_org_active BEFORE INSERT ON patient_sessions FOR EACH ROW EXECUTE FUNCTION public.sessions_require_active_organisation();
+
+-- Trigger 3 of 3. The database backstop for SelfRoleGrantError: an APPLICATION role cannot insert an Approver assignment whose assigner is the assignee.
+-- (The owner, a DBA and the definer functions are not application roles; provisioning's Administrator self-assignment is another role value.)
+CREATE FUNCTION public.role_assignments_no_self_approver() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF NEW.role = 'Approver' AND NEW.assigned_by = NEW.user_id
+       AND current_user IN ('clinical_web', 'clinical_worker', 'clinical_auth', 'clinical_app', 'clinical_platform') THEN
+        RAISE EXCEPTION 'an Approver assignment cannot be made by the person it is made for' USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_role_assignments_no_self_approver BEFORE INSERT ON role_assignments
+    FOR EACH ROW EXECUTE FUNCTION public.role_assignments_no_self_approver();
+
+-- ── 4. staff invitations ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+CREATE TABLE staff_invitations (
+    invitation_id      UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+    org_id             UUID        NOT NULL REFERENCES organisations (org_id),
+    email              TEXT        NOT NULL CHECK (char_length(email) BETWEEN 3 AND 320 AND email = btrim(email) AND email ~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$'),
+    email_key          TEXT        GENERATED ALWAYS AS (lower(email)) STORED,
+    purpose            TEXT        NOT NULL CHECK (purpose IN ('initial_administrator', 'staff_member', 'password_reset')),
+    target_user_id     UUID,
+    proposed_roles     TEXT[]      NOT NULL DEFAULT '{}',
+    approver_basis     TEXT        CHECK (approver_basis IS NULL OR char_length(btrim(approver_basis)) BETWEEN 1 AND 500),
+    token_hash         BYTEA       NOT NULL CHECK (octet_length(token_hash) = 32),
+    status             TEXT        NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'revoked', 'expired')),
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_by_user     UUID,
+    created_by_operator UUID       REFERENCES platform_operators (operator_id),
+    expires_at         TIMESTAMPTZ NOT NULL,
+    last_sent_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    resend_count       INTEGER     NOT NULL DEFAULT 0 CHECK (resend_count >= 0),
+    accepted_at        TIMESTAMPTZ,
+    accepted_user_id   UUID,
+    revoked_at         TIMESTAMPTZ,
+    revoked_by_user     UUID,
+    revoked_by_operator UUID       REFERENCES platform_operators (operator_id),
+    CONSTRAINT staff_invitations_token_hash_unique UNIQUE (token_hash),
+    -- an invitation is created by exactly one actor: an operator (initial administrator) or a hospital Administrator (everything else)
+    CONSTRAINT staff_invitations_one_creator CHECK ((created_by_user IS NULL) <> (created_by_operator IS NULL)),
+    CONSTRAINT staff_invitations_creator_matches_purpose CHECK ((purpose = 'initial_administrator') = (created_by_operator IS NOT NULL)),
+    CONSTRAINT staff_invitations_target_matches_purpose CHECK ((purpose = 'password_reset') = (target_user_id IS NOT NULL)),
+    CONSTRAINT staff_invitations_roles_known CHECK (proposed_roles <@ ARRAY['Orderer', 'Lab technician', 'Interpreter', 'Approver', 'Administrator', 'Auditor', 'Legal and Privacy']::text[]),
+    CONSTRAINT staff_invitations_roles_match_purpose CHECK (
+        CASE purpose WHEN 'initial_administrator' THEN proposed_roles = ARRAY['Administrator']::text[]
+                     WHEN 'password_reset' THEN cardinality(proposed_roles) = 0
+                     ELSE TRUE END),
+    CONSTRAINT staff_invitations_approver_needs_basis CHECK (NOT ('Approver' = ANY (proposed_roles)) OR approver_basis IS NOT NULL),
+    CONSTRAINT staff_invitations_basis_only_for_approver CHECK (approver_basis IS NULL OR 'Approver' = ANY (proposed_roles)),
+    -- at most 14 days from the last (re)send; at least one second
+    CONSTRAINT staff_invitations_expiry_bounded CHECK (last_sent_at >= created_at AND expires_at > last_sent_at AND expires_at <= last_sent_at + INTERVAL '14 days'),
+    CONSTRAINT staff_invitations_accepted_complete CHECK ((status = 'accepted') = (accepted_at IS NOT NULL AND accepted_user_id IS NOT NULL) AND (status = 'accepted' OR (accepted_at IS NULL AND accepted_user_id IS NULL))),
+    CONSTRAINT staff_invitations_revoked_complete CHECK ((status = 'revoked') = (revoked_at IS NOT NULL) AND (status = 'revoked' OR (revoked_by_user IS NULL AND revoked_by_operator IS NULL))),
+    CONSTRAINT staff_invitations_revoker_is_one CHECK (status <> 'revoked' OR ((revoked_by_user IS NULL) <> (revoked_by_operator IS NULL))),
+    CONSTRAINT staff_invitations_creator_user_fk  FOREIGN KEY (org_id, created_by_user)  REFERENCES users (org_id, user_id),
+    CONSTRAINT staff_invitations_target_user_fk   FOREIGN KEY (org_id, target_user_id)   REFERENCES users (org_id, user_id),
+    CONSTRAINT staff_invitations_accepted_user_fk FOREIGN KEY (org_id, accepted_user_id) REFERENCES users (org_id, user_id),
+    CONSTRAINT staff_invitations_revoker_user_fk  FOREIGN KEY (org_id, revoked_by_user)  REFERENCES users (org_id, user_id)
+);
+-- ONE ACTIVE INVITATION PER ORGANISATION AND E-MAIL ADDRESS (every purpose). An expired-but-unswept row still holds the slot until the next
+-- invite / resend for that address marks it 'expired' (the definer functions do that first); expiry is also derived for every read.
+CREATE UNIQUE INDEX staff_invitations_one_pending_per_email ON staff_invitations (org_id, email_key) WHERE status = 'pending';
+CREATE INDEX staff_invitations_org ON staff_invitations (org_id, created_at);
+
+-- ── 5. login resolution: the lookup index, and the uniqueness it relies on (REFUSES if case-only duplicates exist; changes nothing then) ──
+
+DO $$
+DECLARE n BIGINT;
+BEGIN
+    SELECT count(*) INTO n FROM (SELECT 1 FROM users WHERE NOT is_system_account GROUP BY org_id, lower(email) HAVING count(*) > 1) d;
+    IF n > 0 THEN
+        RAISE EXCEPTION '0024 refused: % organisation/e-mail group(s) hold two or more accounts whose e-mail differs only in letter case; resolve them (data owner) and rerun. Run python -m clinical.migration_preflight --details 24 for the identifiers.', n
+            USING ERRCODE = '23505';
+    END IF;
+END
+$$;
+CREATE INDEX users_lower_email ON users (lower(email)) WHERE NOT is_system_account;
+CREATE UNIQUE INDEX users_org_lower_email_unique ON users (org_id, lower(email)) WHERE NOT is_system_account;
+
+-- ── 6. internal helpers: no application role executes them ──────────────────────────────────────────────────────────────────────
+
+-- one operator per transaction, bound only from a live platform session (the twin of _tenant_bind)
+CREATE FUNCTION public._operator_bind(p_operator UUID, p_session UUID) RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_xid  TEXT := pg_catalog.pg_current_xact_id()::text;
+    v_prev UUID;
+BEGIN
+    SELECT b.operator_id INTO v_prev FROM clinical_private.operator_binding b
+     WHERE b.backend_pid = pg_catalog.pg_backend_pid() AND b.xact_id = v_xid;
+    IF v_prev IS NOT NULL AND v_prev <> p_operator THEN
+        RAISE EXCEPTION 'this transaction is already bound to another operator' USING ERRCODE = '42501';
+    END IF;
+    IF v_prev IS NULL THEN
+        -- IN-BAND CLEAN-UP: a backend runs one transaction at a time, so any OTHER row of this backend is from a finished transaction
+        DELETE FROM clinical_private.operator_binding b WHERE b.backend_pid = pg_catalog.pg_backend_pid() AND b.xact_id <> v_xid;
+        INSERT INTO clinical_private.operator_binding (backend_pid, xact_id, operator_id, session_id)
+        VALUES (pg_catalog.pg_backend_pid(), v_xid, p_operator, p_session);
+    END IF;
+END;
+$$;
+
+-- the bound, ACTIVE operator, or 42501. The ONLY source of an operator's identity inside every platform function.
+CREATE FUNCTION public._platform_operator() RETURNS TABLE (operator_id UUID, role TEXT)
+LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+#variable_conflict use_column
+DECLARE v_op UUID; v_role TEXT; v_status TEXT;
+BEGIN
+    SELECT b.operator_id INTO v_op FROM clinical_private.operator_binding b
+     WHERE b.backend_pid = pg_catalog.pg_backend_pid() AND b.xact_id = pg_catalog.pg_current_xact_id()::text;
+    IF v_op IS NULL THEN
+        RAISE EXCEPTION 'this transaction is not bound to a platform operator' USING ERRCODE = '42501';
+    END IF;
+    SELECT o.role, o.status INTO v_role, v_status FROM public.platform_operators o WHERE o.operator_id = v_op;
+    IF NOT FOUND OR v_status <> 'active' THEN
+        RAISE EXCEPTION 'the bound platform operator is not active' USING ERRCODE = '42501';
+    END IF;
+    RETURN QUERY SELECT v_op, v_role;
+END;
+$$;
+
+CREATE FUNCTION public._platform_operator_admin() RETURNS TABLE (operator_id UUID, role TEXT)
+LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+#variable_conflict use_column
+DECLARE a RECORD;
+BEGIN
+    SELECT * INTO a FROM public._platform_operator();
+    IF a.role <> 'operator_admin' THEN
+        RAISE EXCEPTION 'this act needs an operator_admin' USING ERRCODE = '42501';
+    END IF;
+    RETURN QUERY SELECT a.operator_id, a.role;
+END;
+$$;
+
+-- THE ONE WAY a platform function writes an audit row. The details object may not carry a key that names a secret (a defence in depth: no function
+-- passes one), so a later edit that puts a token, hash, code or password into an audit row fails here instead of reaching an append-only table.
+CREATE FUNCTION public._platform_audit(
+    p_org UUID, p_actor UUID, p_actor_role TEXT, p_action TEXT, p_resource_type TEXT, p_resource_id TEXT, p_outcome TEXT, p_details JSONB, p_ip INET
+) RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE v_details JSONB := COALESCE(p_details, '{}'::jsonb);
+BEGIN
+    IF pg_catalog.jsonb_path_exists(v_details, '$.** ? (@.type() == "object").keyvalue() ? (@.key like_regex "(passw|secret|token|hash|backup|totp|enrol|activation|credential)" flag "i")', '{}'::jsonb, TRUE) THEN
+        RAISE EXCEPTION 'an audit detail may not carry a key that names a secret' USING ERRCODE = '22023';
+    END IF;
+    INSERT INTO public.audit_log (org_id, user_id, "timestamp", actor_role, action, resource_type, resource_id, outcome, details, ip_address)
+    VALUES (p_org, p_actor, pg_catalog.now(), p_actor_role, p_action, p_resource_type, p_resource_id, p_outcome, v_details, p_ip);
+END;
+$$;
+
+-- an invitation whose time has passed stops holding the "one active invitation per address" slot
+CREATE FUNCTION public._invitation_expire_stale(p_org UUID, p_email_key TEXT) RETURNS INTEGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE n INTEGER;
+BEGIN
+    UPDATE public.staff_invitations i SET status = 'expired'
+     WHERE i.org_id = p_org AND i.email_key = p_email_key AND i.status = 'pending' AND i.expires_at <= pg_catalog.now();
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n;
+END;
+$$;
+
+-- applies a profile patch (only the keys present; JSON null clears) to ONE organisation inside the caller's transaction and returns the audit-ready
+-- change set. The caller supplies the allow-list of keys; anything else is refused. Authorised-contact fields are personal data: their NAMES are
+-- recorded as changed, never their values.
+CREATE FUNCTION public._organisation_apply_patch(p_org UUID, p_patch JSONB, p_allowed TEXT[], p_kind TEXT, p_actor UUID, p_expected TIMESTAMPTZ)
+RETURNS JSONB
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_old public.organisations%ROWTYPE;
+    v_new public.organisations%ROWTYPE;
+    v_key TEXT;
+    v_changes JSONB := '{}'::jsonb;
+    v_o JSONB; v_n JSONB;
+    v_changed BOOLEAN := FALSE;
+BEGIN
+    IF p_patch IS NULL OR pg_catalog.jsonb_typeof(p_patch) <> 'object' THEN
+        RAISE EXCEPTION 'field_patch_invalid: the patch must be a JSON object' USING ERRCODE = '22023';
+    END IF;
+    FOR v_key IN SELECT k FROM pg_catalog.jsonb_object_keys(p_patch) k LOOP
+        IF NOT (v_key = ANY (p_allowed)) THEN
+            RAISE EXCEPTION 'field_not_editable: %', v_key USING ERRCODE = '22023';
+        END IF;
+        IF pg_catalog.jsonb_typeof(p_patch -> v_key) NOT IN ('string', 'null') THEN
+            RAISE EXCEPTION 'field_patch_invalid: % must be a string or null', v_key USING ERRCODE = '22023';
+        END IF;
+    END LOOP;
+    -- WP1b: the two columns whose limit is a TYPE, not a CHECK, would raise 22001 (value too long) or 23502 (null name) instead of the CHECK refusal every
+    -- other field-length violation gives (23514, the constraint named): `country` is char(2) and `name` is NOT NULL. Refused HERE, as 23514 naming the
+    -- very constraint that already refuses a lower-case country (`organisations_country_code`) and a name outside 1..200 (`organisations_name_length`).
+    IF pg_catalog.char_length(NULLIF(pg_catalog.btrim(p_patch ->> 'country'), '')) > 2 THEN
+        RAISE EXCEPTION 'new row for relation "organisations" violates check constraint "organisations_country_code"'
+            USING ERRCODE = '23514', CONSTRAINT = 'organisations_country_code', TABLE = 'organisations', SCHEMA = 'public';
+    END IF;
+    IF pg_catalog.jsonb_exists(p_patch, 'name') AND NULLIF(pg_catalog.btrim(p_patch ->> 'name'), '') IS NULL THEN
+        RAISE EXCEPTION 'new row for relation "organisations" violates check constraint "organisations_name_length"'
+            USING ERRCODE = '23514', CONSTRAINT = 'organisations_name_length', TABLE = 'organisations', SCHEMA = 'public';
+    END IF;
+    SELECT * INTO v_old FROM public.organisations o WHERE o.org_id = p_org FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'no such organisation' USING ERRCODE = 'P0002';
+    END IF;
+    IF p_expected IS NOT NULL AND v_old.updated_at IS DISTINCT FROM p_expected THEN
+        RAISE EXCEPTION 'stale_organisation: the organisation changed since it was read' USING ERRCODE = '40001';
+    END IF;
+    -- a patch that changes nothing writes nothing (no `updated_at` movement, no `updated_by`, no audit row for the caller to write)
+    FOR v_key IN SELECT k FROM pg_catalog.jsonb_object_keys(p_patch) k LOOP
+        IF (pg_catalog.to_jsonb(v_old) ->> v_key) IS DISTINCT FROM NULLIF(pg_catalog.btrim(p_patch ->> v_key), '') THEN
+            v_changed := TRUE;
+        END IF;
+    END LOOP;
+    IF NOT v_changed THEN
+        RETURN pg_catalog.jsonb_build_object('changes', '{}'::jsonb, 'updated_at', v_old.updated_at);
+    END IF;
+    UPDATE public.organisations o SET
+        name                     = CASE WHEN pg_catalog.jsonb_exists(p_patch, 'name') THEN pg_catalog.btrim(p_patch ->> 'name') ELSE o.name END,
+        address_line1            = CASE WHEN pg_catalog.jsonb_exists(p_patch, 'address_line1') THEN NULLIF(pg_catalog.btrim(p_patch ->> 'address_line1'), '') ELSE o.address_line1 END,
+        address_line2            = CASE WHEN pg_catalog.jsonb_exists(p_patch, 'address_line2') THEN NULLIF(pg_catalog.btrim(p_patch ->> 'address_line2'), '') ELSE o.address_line2 END,
+        city                     = CASE WHEN pg_catalog.jsonb_exists(p_patch, 'city') THEN NULLIF(pg_catalog.btrim(p_patch ->> 'city'), '') ELSE o.city END,
+        region                   = CASE WHEN pg_catalog.jsonb_exists(p_patch, 'region') THEN NULLIF(pg_catalog.btrim(p_patch ->> 'region'), '') ELSE o.region END,
+        postal_code              = CASE WHEN pg_catalog.jsonb_exists(p_patch, 'postal_code') THEN NULLIF(pg_catalog.btrim(p_patch ->> 'postal_code'), '') ELSE o.postal_code END,
+        country                  = CASE WHEN pg_catalog.jsonb_exists(p_patch, 'country') THEN NULLIF(pg_catalog.btrim(p_patch ->> 'country'), '') ELSE o.country END,
+        phone                    = CASE WHEN pg_catalog.jsonb_exists(p_patch, 'phone') THEN NULLIF(pg_catalog.btrim(p_patch ->> 'phone'), '') ELSE o.phone END,
+        general_email            = CASE WHEN pg_catalog.jsonb_exists(p_patch, 'general_email') THEN NULLIF(pg_catalog.btrim(p_patch ->> 'general_email'), '') ELSE o.general_email END,
+        authorised_contact_name  = CASE WHEN pg_catalog.jsonb_exists(p_patch, 'authorised_contact_name') THEN NULLIF(pg_catalog.btrim(p_patch ->> 'authorised_contact_name'), '') ELSE o.authorised_contact_name END,
+        authorised_contact_email = CASE WHEN pg_catalog.jsonb_exists(p_patch, 'authorised_contact_email') THEN NULLIF(pg_catalog.btrim(p_patch ->> 'authorised_contact_email'), '') ELSE o.authorised_contact_email END,
+        authorised_contact_phone = CASE WHEN pg_catalog.jsonb_exists(p_patch, 'authorised_contact_phone') THEN NULLIF(pg_catalog.btrim(p_patch ->> 'authorised_contact_phone'), '') ELSE o.authorised_contact_phone END,
+        external_reference       = CASE WHEN pg_catalog.jsonb_exists(p_patch, 'external_reference') THEN NULLIF(pg_catalog.btrim(p_patch ->> 'external_reference'), '') ELSE o.external_reference END,
+        deployment_label         = CASE WHEN pg_catalog.jsonb_exists(p_patch, 'deployment_label') THEN NULLIF(pg_catalog.btrim(p_patch ->> 'deployment_label'), '') ELSE o.deployment_label END,
+        deployment_notes         = CASE WHEN pg_catalog.jsonb_exists(p_patch, 'deployment_notes') THEN NULLIF(pg_catalog.btrim(p_patch ->> 'deployment_notes'), '') ELSE o.deployment_notes END,
+        updated_by_kind          = p_kind,
+        updated_by               = p_actor
+     WHERE o.org_id = p_org
+    RETURNING * INTO v_new;
+    FOR v_key IN SELECT k FROM pg_catalog.jsonb_object_keys(p_patch) k LOOP
+        v_o := pg_catalog.to_jsonb(v_old) -> v_key;
+        v_n := pg_catalog.to_jsonb(v_new) -> v_key;
+        IF v_o IS DISTINCT FROM v_n THEN
+            IF v_key LIKE 'authorised\_contact\_%' THEN
+                v_changes := v_changes || pg_catalog.jsonb_build_object(v_key, pg_catalog.jsonb_build_object('changed', TRUE));
+            ELSE
+                v_changes := v_changes || pg_catalog.jsonb_build_object(v_key, pg_catalog.jsonb_build_object('old', v_o, 'new', v_n));
+            END IF;
+        END IF;
+    END LOOP;
+    RETURN pg_catalog.jsonb_build_object('changes', v_changes, 'updated_at', v_new.updated_at);
+END;
+$$;
+
+-- maintenance only (a DBA runs it, like purge_tenant_binding): a binding whose backend is gone, or older than a day
+CREATE FUNCTION public.purge_operator_binding() RETURNS BIGINT
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE n BIGINT;
+BEGIN
+    DELETE FROM clinical_private.operator_binding b
+     WHERE b.bound_at < pg_catalog.clock_timestamp() - INTERVAL '1 day'
+        OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.pid = b.backend_pid);
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n;
+END;
+$$;
+
+-- ── 7. PLATFORM FUNCTIONS (EXECUTE: clinical_platform only) ───────────────────────────────────────────────────────────────────────
+-- Error vocabulary (SQLSTATE: meaning): 42501 not bound / not allowed; 28000 no live session or no valid token; 22023 invalid argument (the message
+-- starts with a stable token such as field_not_editable:); 23505 duplicate (constraint named in the diagnostics); P0002 no such row; 55000 wrong state;
+-- 40001 stale organisation.
+
+-- WP1b: the predicate of the platform's READ policies (organisations, audit_log, staff_invitations): TRUE only inside a transaction that is bound to an
+-- operator who is STILL active (the same two facts `_platform_operator()` demands before any platform mutation), FALSE otherwise. It never raises: an
+-- unbound read is zero rows, not an error, exactly like the tenant policies' `bound_tenant()` for an unbound request role. It reads the binding by
+-- (backend pid, transaction id), so a binding left by an earlier transaction of the same connection never counts; it returns a boolean and discloses
+-- nothing. EXECUTE: clinical_platform only (a policy expression runs with the privileges of the invoking role).
+CREATE FUNCTION public.platform_operator_is_bound() RETURNS BOOLEAN
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM clinical_private.operator_binding b JOIN public.platform_operators o ON o.operator_id = b.operator_id
+         WHERE b.backend_pid = pg_catalog.pg_backend_pid() AND b.xact_id = pg_catalog.pg_current_xact_id()::text AND o.status = 'active'
+    )
+$$;
+
+-- live-session bind: the ONLY way a transaction acquires an operator identity. Takes the SHA-256 of the cookie token (the raw token never reaches the server)
+CREATE FUNCTION public.platform_bind_session(p_hash BYTEA) RETURNS TABLE (operator_id UUID, role TEXT, session_id UUID)
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+#variable_conflict use_column
+DECLARE r RECORD;
+BEGIN
+    IF p_hash IS NULL OR pg_catalog.octet_length(p_hash) <> 32 THEN
+        RAISE EXCEPTION 'platform_bind_session: no live session' USING ERRCODE = '28000';
+    END IF;
+    SELECT s.operator_id AS op, s.session_id AS sid, o.role AS rl INTO r
+      FROM public.platform_sessions s JOIN public.platform_operators o ON o.operator_id = s.operator_id
+     WHERE s.token_hash = p_hash AND s.terminated_at IS NULL AND s.expires_at > pg_catalog.now()
+       AND s.last_activity_at + pg_catalog.make_interval(mins => s.idle_timeout_minutes) > pg_catalog.now()
+       AND o.status = 'active';
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'platform_bind_session: no live session' USING ERRCODE = '28000';
+    END IF;
+    PERFORM public._operator_bind(r.op, r.sid);
+    RETURN QUERY SELECT r.op, r.rl, r.sid;
+END;
+$$;
+
+CREATE FUNCTION public.platform_session_touch(p_hash BYTEA) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE n INTEGER;
+BEGIN
+    UPDATE public.platform_sessions s SET last_activity_at = pg_catalog.now()
+     WHERE s.token_hash = p_hash AND s.terminated_at IS NULL AND s.expires_at > pg_catalog.now()
+       AND s.last_activity_at + pg_catalog.make_interval(mins => s.idle_timeout_minutes) > pg_catalog.now();
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n > 0;
+END;
+$$;
+
+CREATE FUNCTION public.platform_session_end(p_hash BYTEA) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE v_op UUID; v_sid UUID;
+BEGIN
+    UPDATE public.platform_sessions s SET terminated_at = pg_catalog.now(), terminated_by = s.operator_id
+     WHERE s.token_hash = p_hash AND s.terminated_at IS NULL
+    RETURNING s.operator_id, s.session_id INTO v_op, v_sid;
+    IF v_op IS NULL THEN
+        RETURN FALSE;
+    END IF;
+    PERFORM public._platform_audit(NULL, v_op, 'PlatformOperator', 'platform_session_ended', 'platform_session', v_sid::text, 'success',
+                                   '{"actor_kind": "platform_operator"}'::jsonb, NULL);
+    RETURN TRUE;
+END;
+$$;
+
+-- minting: needs a fresh SINGLE-USE `auth_verified_at` mark (60 s) the platform wrote after it verified password and second factor
+CREATE FUNCTION public.platform_mint_session(
+    p_operator UUID, p_token_hash BYTEA, p_lifetime INTERVAL, p_idle_minutes INTEGER, p_ip INET, p_user_agent TEXT
+) RETURNS UUID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE v_id UUID; o RECORD;
+BEGIN
+    IF p_token_hash IS NULL OR pg_catalog.octet_length(p_token_hash) <> 32 THEN
+        RAISE EXCEPTION 'platform_mint_session: token_hash must be a 32-byte SHA-256' USING ERRCODE = '22023';
+    END IF;
+    IF p_lifetime IS NULL OR p_lifetime <= INTERVAL '0' OR p_lifetime > INTERVAL '8 hours' THEN
+        RAISE EXCEPTION 'platform_mint_session: lifetime must be positive and at most 8 hours' USING ERRCODE = '22023';
+    END IF;
+    IF p_idle_minutes IS NULL OR p_idle_minutes < 1 OR p_idle_minutes > 60 THEN
+        RAISE EXCEPTION 'platform_mint_session: idle timeout out of range' USING ERRCODE = '22023';
+    END IF;
+    SELECT x.status, x.locked_until, x.auth_verified_at, x.totp_enrolled_at INTO o
+      FROM public.platform_operators x WHERE x.operator_id = p_operator FOR NO KEY UPDATE;
+    IF NOT FOUND OR o.status <> 'active' THEN
+        RAISE EXCEPTION 'platform_mint_session: no such active operator' USING ERRCODE = '28000';
+    END IF;
+    IF o.totp_enrolled_at IS NULL THEN
+        RAISE EXCEPTION 'platform_mint_session: an operator without a second factor has no session' USING ERRCODE = '28000';
+    END IF;
+    IF o.locked_until IS NOT NULL AND o.locked_until > pg_catalog.now() THEN
+        RAISE EXCEPTION 'platform_mint_session: the account is locked' USING ERRCODE = '28000';
+    END IF;
+    IF o.auth_verified_at IS NULL OR o.auth_verified_at < pg_catalog.now() - INTERVAL '60 seconds' OR o.auth_verified_at > pg_catalog.now() + INTERVAL '5 seconds' THEN
+        RAISE EXCEPTION 'platform_mint_session: no fresh authentication of this operator' USING ERRCODE = '28000';
+    END IF;
+    IF (SELECT pg_catalog.count(*) FROM public.platform_sessions s WHERE s.operator_id = p_operator AND s.terminated_at IS NULL AND s.expires_at > pg_catalog.now()) >= 20 THEN
+        RAISE EXCEPTION 'platform_mint_session: too many live sessions for this operator' USING ERRCODE = '54000';
+    END IF;
+    IF (SELECT pg_catalog.count(*) FROM public.platform_sessions s WHERE s.created_at > pg_catalog.now() - INTERVAL '1 minute') >= 120 THEN
+        RAISE EXCEPTION 'platform_mint_session: session minting rate limit' USING ERRCODE = '54000';
+    END IF;
+    UPDATE public.platform_operators x SET auth_verified_at = NULL, failed_login_attempts = 0, locked_until = NULL WHERE x.operator_id = p_operator;
+    INSERT INTO public.platform_sessions (operator_id, created_at, expires_at, last_activity_at, idle_timeout_minutes, ip_address, user_agent, token_hash)
+    VALUES (p_operator, pg_catalog.now(), pg_catalog.now() + p_lifetime, pg_catalog.now(), p_idle_minutes, p_ip, p_user_agent, p_token_hash)
+    RETURNING session_id INTO v_id;
+    PERFORM public._platform_audit(NULL, p_operator, 'PlatformOperator', 'platform_session_minted', 'platform_session', v_id::text, 'success',
+                                   '{"actor_kind": "platform_operator", "source": "platform_mint_session"}'::jsonb, p_ip);
+    RETURN v_id;
+END;
+$$;
+
+-- a failed operator login (the operator is not yet bound): audit only; the caller keeps the counters itself. A fixed vocabulary of reasons.
+CREATE FUNCTION public.platform_audit_login_failure(p_operator UUID, p_reason TEXT, p_ip INET) RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF p_reason IS NULL OR p_reason NOT IN ('invalid_credentials', 'locked', 'operator_disabled', 'operator_not_active', 'second_factor_enrolment_required',
+                                            'invalid_second_factor', 'activation_failed', 'password_policy_refused') THEN
+        RAISE EXCEPTION 'platform_audit_login_failure: unknown reason' USING ERRCODE = '22023';
+    END IF;
+    PERFORM public._platform_audit(NULL, NULL, 'PlatformOperator', 'platform_login_failed', 'platform_operator', p_operator::text, 'denied',
+                                   pg_catalog.jsonb_build_object('actor_kind', 'platform_operator', 'reason', p_reason), p_ip);
+END;
+$$;
+
+-- TWO-CUSTODIAN BOOTSTRAP: the first two operator_admins. No operator exists yet, so the actor is not a database principal: the audit row carries the
+-- operating context (who ran it, from where) as bounded text. Closes for good once two bootstrap-origin operators exist.
+CREATE FUNCTION public.platform_bootstrap_create_operator(
+    p_email TEXT, p_display_name TEXT, p_activation_hash TEXT, p_activation_expires TIMESTAMPTZ, p_operating_context TEXT
+) RETURNS UUID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE v_id UUID; v_email TEXT := pg_catalog.lower(pg_catalog.btrim(p_email)); v_ctx TEXT := pg_catalog.btrim(p_operating_context);
+BEGIN
+    IF v_email IS NULL OR v_email !~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$' OR pg_catalog.char_length(v_email) > 320 THEN
+        RAISE EXCEPTION 'invalid_email' USING ERRCODE = '22023';
+    END IF;
+    IF p_display_name IS NULL OR pg_catalog.char_length(pg_catalog.btrim(p_display_name)) NOT BETWEEN 1 AND 200 THEN
+        RAISE EXCEPTION 'invalid_display_name' USING ERRCODE = '22023';
+    END IF;
+    IF v_ctx IS NULL OR pg_catalog.char_length(v_ctx) NOT BETWEEN 1 AND 500 THEN
+        RAISE EXCEPTION 'invalid_operating_context: the operating context is required (1 to 500 characters)' USING ERRCODE = '22023';
+    END IF;
+    IF p_activation_hash IS NULL OR pg_catalog.char_length(p_activation_hash) NOT BETWEEN 20 AND 200
+       OR p_activation_expires IS NULL OR p_activation_expires <= pg_catalog.now() OR p_activation_expires > pg_catalog.now() + INTERVAL '72 hours' THEN
+        RAISE EXCEPTION 'invalid_activation_code: a hash and an expiry within 72 hours are required' USING ERRCODE = '22023';
+    END IF;
+    LOCK TABLE public.platform_operators IN SHARE ROW EXCLUSIVE MODE;
+    IF (SELECT pg_catalog.count(*) FROM public.platform_operators o WHERE o.bootstrap_origin) >= 2 THEN
+        RAISE EXCEPTION 'bootstrap_closed: the two bootstrap operators already exist' USING ERRCODE = '42501';
+    END IF;
+    INSERT INTO public.platform_operators (email, display_name, role, status, activation_code_hash, activation_code_expires_at, bootstrap_origin)
+    VALUES (v_email, pg_catalog.btrim(p_display_name), 'operator_admin', 'pending_activation', p_activation_hash, p_activation_expires, TRUE)
+    RETURNING operator_id INTO v_id;
+    PERFORM public._platform_audit(NULL, NULL, 'PlatformBootstrap', 'platform_operator_bootstrapped', 'platform_operator', v_id::text, 'success',
+                                   pg_catalog.jsonb_build_object('actor_kind', 'bootstrap_custodian', 'role', 'operator_admin', 'email', v_email, 'operating_context', v_ctx), NULL);
+    RETURN v_id;
+END;
+$$;
+
+-- an operator sets their own password and second factor with the activation code (the platform verified the code and wrote the fresh mark first).
+-- Also completes a second-factor recovery (an ACTIVE operator whose factor was cleared by recovery approval). The code is consumed.
+CREATE FUNCTION public.platform_operator_activate(
+    p_operator UUID, p_password_hash TEXT, p_totp_secret TEXT, p_totp_step BIGINT, p_backup_hashes TEXT[], p_ip INET
+) RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE o RECORD;
+BEGIN
+    IF p_password_hash IS NULL OR p_totp_secret IS NULL OR p_backup_hashes IS NULL OR pg_catalog.cardinality(p_backup_hashes) < 1 THEN
+        RAISE EXCEPTION 'platform_operator_activate: password hash, second factor and backup codes are required' USING ERRCODE = '22023';
+    END IF;
+    SELECT x.status, x.bootstrap_origin, x.approved_by, x.activation_code_hash, x.activation_code_expires_at, x.auth_verified_at, x.totp_enrolled_at INTO o
+      FROM public.platform_operators x WHERE x.operator_id = p_operator FOR NO KEY UPDATE;
+    IF NOT FOUND OR o.activation_code_hash IS NULL OR o.activation_code_expires_at <= pg_catalog.now()
+       OR NOT ((o.status = 'pending_activation' AND (o.bootstrap_origin OR o.approved_by IS NOT NULL)) OR (o.status = 'active' AND o.totp_enrolled_at IS NULL)) THEN
+        RAISE EXCEPTION 'platform_operator_activate: no valid activation for this operator' USING ERRCODE = '28000';
+    END IF;
+    IF o.auth_verified_at IS NULL OR o.auth_verified_at < pg_catalog.now() - INTERVAL '60 seconds' OR o.auth_verified_at > pg_catalog.now() + INTERVAL '5 seconds' THEN
+        RAISE EXCEPTION 'platform_operator_activate: the activation code was not just verified' USING ERRCODE = '28000';
+    END IF;
+    UPDATE public.platform_operators x SET
+        status = 'active', password_hash = p_password_hash, password_changed_at = pg_catalog.now(), totp_secret = p_totp_secret,
+        totp_enrolled_at = pg_catalog.now(), totp_last_used_step = p_totp_step, failed_login_attempts = 0, locked_until = NULL,
+        auth_verified_at = NULL, activation_code_hash = NULL, activation_code_expires_at = NULL, updated_at = pg_catalog.now()
+     WHERE x.operator_id = p_operator;
+    UPDATE public.platform_operator_backup_codes c SET used_at = pg_catalog.now() WHERE c.operator_id = p_operator AND c.used_at IS NULL;
+    INSERT INTO public.platform_operator_backup_codes (operator_id, code_hash) SELECT p_operator, h FROM pg_catalog.unnest(p_backup_hashes) AS h;
+    PERFORM public._platform_audit(NULL, p_operator, 'PlatformOperator', 'platform_operator_activated', 'platform_operator', p_operator::text, 'success',
+                                   '{"actor_kind": "platform_operator"}'::jsonb, p_ip);
+END;
+$$;
+
+-- the bound operator changes their own password (the platform verified the old one); their OTHER sessions end
+CREATE FUNCTION public.platform_operator_change_password(p_password_hash TEXT, p_keep_session UUID) RETURNS INTEGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; n INTEGER;
+BEGIN
+    SELECT * INTO a FROM public._platform_operator();
+    IF p_password_hash IS NULL OR pg_catalog.char_length(p_password_hash) < 20 THEN
+        RAISE EXCEPTION 'platform_operator_change_password: a password hash is required' USING ERRCODE = '22023';
+    END IF;
+    UPDATE public.platform_operators x SET password_hash = p_password_hash, password_changed_at = pg_catalog.now(), updated_at = pg_catalog.now()
+     WHERE x.operator_id = a.operator_id;
+    UPDATE public.platform_sessions s SET terminated_at = pg_catalog.now(), terminated_by = a.operator_id
+     WHERE s.operator_id = a.operator_id AND s.terminated_at IS NULL AND s.session_id IS DISTINCT FROM p_keep_session;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    PERFORM public._platform_audit(NULL, a.operator_id, 'PlatformOperator', 'platform_password_changed', 'platform_operator', a.operator_id::text, 'success',
+                                   pg_catalog.jsonb_build_object('actor_kind', 'platform_operator', 'sessions_terminated', n), NULL);
+    RETURN n;
+END;
+$$;
+
+-- two-person operator management: an operator_admin PROPOSES, a DIFFERENT operator_admin APPROVES; only then can the operator activate
+CREATE FUNCTION public.platform_operator_propose(
+    p_email TEXT, p_display_name TEXT, p_role TEXT, p_activation_hash TEXT, p_activation_expires TIMESTAMPTZ
+) RETURNS UUID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; v_id UUID; v_email TEXT := pg_catalog.lower(pg_catalog.btrim(p_email));
+BEGIN
+    SELECT * INTO a FROM public._platform_operator_admin();
+    IF v_email IS NULL OR v_email !~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$' OR pg_catalog.char_length(v_email) > 320 THEN
+        RAISE EXCEPTION 'invalid_email' USING ERRCODE = '22023';
+    END IF;
+    IF p_display_name IS NULL OR pg_catalog.char_length(pg_catalog.btrim(p_display_name)) NOT BETWEEN 1 AND 200 THEN
+        RAISE EXCEPTION 'invalid_display_name' USING ERRCODE = '22023';
+    END IF;
+    IF p_role IS NULL OR p_role NOT IN ('operator', 'operator_admin') THEN
+        RAISE EXCEPTION 'invalid_role' USING ERRCODE = '22023';
+    END IF;
+    IF p_activation_hash IS NULL OR pg_catalog.char_length(p_activation_hash) NOT BETWEEN 20 AND 200
+       OR p_activation_expires IS NULL OR p_activation_expires <= pg_catalog.now() OR p_activation_expires > pg_catalog.now() + INTERVAL '72 hours' THEN
+        RAISE EXCEPTION 'invalid_activation_code: a hash and an expiry within 72 hours are required' USING ERRCODE = '22023';
+    END IF;
+    INSERT INTO public.platform_operators (email, display_name, role, status, activation_code_hash, activation_code_expires_at, created_by)
+    VALUES (v_email, pg_catalog.btrim(p_display_name), p_role, 'pending_activation', p_activation_hash, p_activation_expires, a.operator_id)
+    RETURNING operator_id INTO v_id;
+    PERFORM public._platform_audit(NULL, a.operator_id, 'PlatformOperator', 'platform_operator_proposed', 'platform_operator', v_id::text, 'success',
+                                   pg_catalog.jsonb_build_object('actor_kind', 'platform_operator', 'role', p_role, 'email', v_email), NULL);
+    RETURN v_id;
+END;
+$$;
+
+CREATE FUNCTION public.platform_operator_approve(p_operator UUID) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; o RECORD;
+BEGIN
+    SELECT * INTO a FROM public._platform_operator_admin();
+    SELECT x.status, x.created_by, x.approved_by INTO o FROM public.platform_operators x WHERE x.operator_id = p_operator FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'no such operator' USING ERRCODE = 'P0002';
+    END IF;
+    IF o.status <> 'pending_activation' OR o.approved_by IS NOT NULL OR o.created_by IS NULL THEN
+        RAISE EXCEPTION 'operator_not_awaiting_approval' USING ERRCODE = '55000';
+    END IF;
+    IF a.operator_id = p_operator OR a.operator_id = o.created_by THEN
+        RAISE EXCEPTION 'two_person_rule: the approver must be another operator_admin than the proposer, and not the operator' USING ERRCODE = '42501';
+    END IF;
+    UPDATE public.platform_operators x SET approved_by = a.operator_id, approved_at = pg_catalog.now(), updated_at = pg_catalog.now() WHERE x.operator_id = p_operator;
+    PERFORM public._platform_audit(NULL, a.operator_id, 'PlatformOperator', 'platform_operator_approved', 'platform_operator', p_operator::text, 'success',
+                                   pg_catalog.jsonb_build_object('actor_kind', 'platform_operator', 'proposed_by', o.created_by), NULL);
+    RETURN TRUE;
+END;
+$$;
+
+-- a fresh activation code for an approved operator whose first one expired
+CREATE FUNCTION public.platform_operator_issue_activation(p_operator UUID, p_activation_hash TEXT, p_activation_expires TIMESTAMPTZ) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; o RECORD;
+BEGIN
+    SELECT * INTO a FROM public._platform_operator_admin();
+    IF p_activation_hash IS NULL OR pg_catalog.char_length(p_activation_hash) NOT BETWEEN 20 AND 200
+       OR p_activation_expires IS NULL OR p_activation_expires <= pg_catalog.now() OR p_activation_expires > pg_catalog.now() + INTERVAL '72 hours' THEN
+        RAISE EXCEPTION 'invalid_activation_code: a hash and an expiry within 72 hours are required' USING ERRCODE = '22023';
+    END IF;
+    SELECT x.status, x.bootstrap_origin, x.approved_by INTO o FROM public.platform_operators x WHERE x.operator_id = p_operator FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'no such operator' USING ERRCODE = 'P0002';
+    END IF;
+    IF o.status <> 'pending_activation' OR NOT (o.bootstrap_origin OR o.approved_by IS NOT NULL) THEN
+        RAISE EXCEPTION 'operator_not_awaiting_activation' USING ERRCODE = '55000';
+    END IF;
+    UPDATE public.platform_operators x SET activation_code_hash = p_activation_hash, activation_code_expires_at = p_activation_expires, updated_at = pg_catalog.now()
+     WHERE x.operator_id = p_operator;
+    PERFORM public._platform_audit(NULL, a.operator_id, 'PlatformOperator', 'platform_operator_activation_reissued', 'platform_operator', p_operator::text, 'success',
+                                   '{"actor_kind": "platform_operator"}'::jsonb, NULL);
+    RETURN TRUE;
+END;
+$$;
+
+CREATE FUNCTION public.platform_operator_set_disabled(p_operator UUID, p_disabled BOOLEAN, p_reason TEXT) RETURNS INTEGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; o RECORD; n INTEGER := 0; v_reason TEXT := pg_catalog.btrim(p_reason);
+BEGIN
+    SELECT * INTO a FROM public._platform_operator_admin();
+    IF p_disabled IS NULL OR v_reason IS NULL OR pg_catalog.char_length(v_reason) NOT BETWEEN 1 AND 500 THEN
+        RAISE EXCEPTION 'invalid_reason: a reason of 1 to 500 characters is required' USING ERRCODE = '22023';
+    END IF;
+    IF a.operator_id = p_operator THEN
+        RAISE EXCEPTION 'an operator cannot disable or enable themselves' USING ERRCODE = '42501';
+    END IF;
+    SELECT x.status INTO o FROM public.platform_operators x WHERE x.operator_id = p_operator FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'no such operator' USING ERRCODE = 'P0002';
+    END IF;
+    IF p_disabled THEN
+        IF o.status = 'disabled' THEN
+            RAISE EXCEPTION 'operator_already_disabled' USING ERRCODE = '55000';
+        END IF;
+        -- no "last operator_admin" guard is needed: the caller is an ACTIVE operator_admin other than the target (checked above), so one always remains
+        UPDATE public.platform_operators x SET status = 'disabled', disabled_at = pg_catalog.now(), disabled_by = a.operator_id, disabled_reason = v_reason,
+               updated_at = pg_catalog.now() WHERE x.operator_id = p_operator;
+        UPDATE public.platform_sessions s SET terminated_at = pg_catalog.now(), terminated_by = a.operator_id WHERE s.operator_id = p_operator AND s.terminated_at IS NULL;
+        GET DIAGNOSTICS n = ROW_COUNT;
+    ELSE
+        IF o.status <> 'disabled' THEN
+            RAISE EXCEPTION 'operator_not_disabled' USING ERRCODE = '55000';
+        END IF;
+        UPDATE public.platform_operators x SET status = CASE WHEN x.password_hash IS NULL THEN 'pending_activation' ELSE 'active' END,
+               disabled_at = NULL, disabled_by = NULL, disabled_reason = NULL, failed_login_attempts = 0, locked_until = NULL, updated_at = pg_catalog.now()
+         WHERE x.operator_id = p_operator;
+    END IF;
+    PERFORM public._platform_audit(NULL, a.operator_id, 'PlatformOperator',
+                                   CASE WHEN p_disabled THEN 'platform_operator_disabled' ELSE 'platform_operator_enabled' END,
+                                   'platform_operator', p_operator::text, 'success',
+                                   pg_catalog.jsonb_build_object('actor_kind', 'platform_operator', 'reason', v_reason, 'sessions_terminated', n), NULL);
+    RETURN n;
+END;
+$$;
+
+-- operator second-factor recovery, D-09: two DISTINCT operator_admins, each attesting how the person's identity was verified
+CREATE FUNCTION public.platform_operator_recovery_request(p_operator UUID, p_method TEXT, p_reference TEXT, p_verified_by TEXT) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; o RECORD;
+BEGIN
+    SELECT * INTO a FROM public._platform_operator_admin();
+    IF p_method IS NULL OR p_method NOT IN ('in_person_id_check', 'video_id_check', 'hospital_hr_confirmation')
+       OR p_reference IS NULL OR pg_catalog.char_length(pg_catalog.btrim(p_reference)) NOT BETWEEN 1 AND 200
+       OR p_verified_by IS NULL OR pg_catalog.char_length(pg_catalog.btrim(p_verified_by)) NOT BETWEEN 1 AND 120 THEN
+        RAISE EXCEPTION 'invalid_identity_verification: a method in the fixed vocabulary, a reference and a verifier are required' USING ERRCODE = '22023';
+    END IF;
+    IF a.operator_id = p_operator THEN
+        RAISE EXCEPTION 'two_person_rule: custodians cannot recover their own factor' USING ERRCODE = '42501';
+    END IF;
+    SELECT x.status INTO o FROM public.platform_operators x WHERE x.operator_id = p_operator FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'no such operator' USING ERRCODE = 'P0002';
+    END IF;
+    IF o.status <> 'active' THEN
+        RAISE EXCEPTION 'operator_not_active' USING ERRCODE = '55000';
+    END IF;
+    UPDATE public.platform_operators x SET recovery_requested_by = a.operator_id, recovery_requested_at = pg_catalog.now(), updated_at = pg_catalog.now()
+     WHERE x.operator_id = p_operator;
+    PERFORM public._platform_audit(NULL, a.operator_id, 'PlatformOperator', 'platform_mfa_recovery_requested', 'platform_operator', p_operator::text, 'success',
+                                   pg_catalog.jsonb_build_object('actor_kind', 'platform_operator', 'method', p_method, 'reference', pg_catalog.btrim(p_reference),
+                                                                 'verified_by', pg_catalog.btrim(p_verified_by)), NULL);
+    RETURN TRUE;
+END;
+$$;
+
+CREATE FUNCTION public.platform_operator_recovery_approve(
+    p_operator UUID, p_method TEXT, p_reference TEXT, p_verified_by TEXT, p_activation_hash TEXT, p_activation_expires TIMESTAMPTZ
+) RETURNS INTEGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; o RECORD; n INTEGER;
+BEGIN
+    SELECT * INTO a FROM public._platform_operator_admin();
+    IF p_method IS NULL OR p_method NOT IN ('in_person_id_check', 'video_id_check', 'hospital_hr_confirmation')
+       OR p_reference IS NULL OR pg_catalog.char_length(pg_catalog.btrim(p_reference)) NOT BETWEEN 1 AND 200
+       OR p_verified_by IS NULL OR pg_catalog.char_length(pg_catalog.btrim(p_verified_by)) NOT BETWEEN 1 AND 120 THEN
+        RAISE EXCEPTION 'invalid_identity_verification: a method in the fixed vocabulary, a reference and a verifier are required' USING ERRCODE = '22023';
+    END IF;
+    IF p_activation_hash IS NULL OR pg_catalog.char_length(p_activation_hash) NOT BETWEEN 20 AND 200
+       OR p_activation_expires IS NULL OR p_activation_expires <= pg_catalog.now() OR p_activation_expires > pg_catalog.now() + INTERVAL '72 hours' THEN
+        RAISE EXCEPTION 'invalid_activation_code: a hash and an expiry within 72 hours are required' USING ERRCODE = '22023';
+    END IF;
+    SELECT x.status, x.recovery_requested_by, x.recovery_requested_at INTO o FROM public.platform_operators x WHERE x.operator_id = p_operator FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'no such operator' USING ERRCODE = 'P0002';
+    END IF;
+    IF o.status <> 'active' OR o.recovery_requested_by IS NULL OR o.recovery_requested_at < pg_catalog.now() - INTERVAL '24 hours' THEN
+        RAISE EXCEPTION 'no_open_recovery_request' USING ERRCODE = '55000';
+    END IF;
+    IF a.operator_id = p_operator OR a.operator_id = o.recovery_requested_by THEN
+        RAISE EXCEPTION 'two_person_rule: the approver must be another operator_admin than the requester, and not the operator' USING ERRCODE = '42501';
+    END IF;
+    UPDATE public.platform_operators x SET totp_secret = NULL, totp_enrolled_at = NULL, totp_last_used_step = NULL, activation_code_hash = p_activation_hash,
+           activation_code_expires_at = p_activation_expires, recovery_requested_by = NULL, recovery_requested_at = NULL, auth_verified_at = NULL,
+           updated_at = pg_catalog.now()
+     WHERE x.operator_id = p_operator;
+    UPDATE public.platform_operator_backup_codes c SET used_at = pg_catalog.now() WHERE c.operator_id = p_operator AND c.used_at IS NULL;
+    UPDATE public.platform_sessions s SET terminated_at = pg_catalog.now(), terminated_by = a.operator_id WHERE s.operator_id = p_operator AND s.terminated_at IS NULL;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    PERFORM public._platform_audit(NULL, a.operator_id, 'PlatformOperator', 'platform_mfa_recovery_approved', 'platform_operator', p_operator::text, 'success',
+                                   pg_catalog.jsonb_build_object('actor_kind', 'platform_operator', 'method', p_method, 'reference', pg_catalog.btrim(p_reference),
+                                                                 'verified_by', pg_catalog.btrim(p_verified_by), 'requested_by', o.recovery_requested_by,
+                                                                 'sessions_terminated', n), NULL);
+    RETURN n;
+END;
+$$;
+
+-- REGISTER A HOSPITAL: status 'pending' (disabled) until its first administrator activates. Duplicate name / code: 23505 on the unique indexes
+-- organisations_platform_name_unique / organisations_org_code_unique. Returns the new org_id.
+CREATE FUNCTION public.platform_register_organisation(p_name TEXT, p_org_code TEXT, p_profile JSONB) RETURNS UUID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    a RECORD; v_id UUID := pg_catalog.gen_random_uuid(); v_name TEXT := pg_catalog.btrim(p_name); v_code TEXT := pg_catalog.lower(pg_catalog.btrim(p_org_code));
+    v_profile JSONB := COALESCE(p_profile, '{}'::jsonb); v_key TEXT;
+BEGIN
+    SELECT * INTO a FROM public._platform_operator();
+    IF v_name IS NULL OR pg_catalog.char_length(v_name) NOT BETWEEN 2 AND 200 THEN
+        RAISE EXCEPTION 'invalid_name: the organisation name must be 2 to 200 characters' USING ERRCODE = '22023';
+    END IF;
+    IF pg_catalog.jsonb_typeof(v_profile) <> 'object' THEN
+        RAISE EXCEPTION 'field_patch_invalid: the profile must be a JSON object' USING ERRCODE = '22023';
+    END IF;
+    FOR v_key IN SELECT k FROM pg_catalog.jsonb_object_keys(v_profile) k LOOP
+        IF NOT (v_key = ANY (ARRAY['address_line1', 'address_line2', 'city', 'region', 'postal_code', 'country', 'phone', 'general_email', 'authorised_contact_name',
+                                   'authorised_contact_email', 'authorised_contact_phone', 'external_reference', 'deployment_label', 'deployment_notes'])) THEN
+            RAISE EXCEPTION 'field_not_editable: %', v_key USING ERRCODE = '22023';
+        END IF;
+        IF pg_catalog.jsonb_typeof(v_profile -> v_key) NOT IN ('string', 'null') THEN
+            RAISE EXCEPTION 'field_patch_invalid: % must be a string or null', v_key USING ERRCODE = '22023';
+        END IF;
+    END LOOP;
+    -- WP1b: `country` is char(2): a longer value is refused as the CHECK refusal every other profile-field violation gives, not as 22001 (see _organisation_apply_patch)
+    IF pg_catalog.char_length(NULLIF(pg_catalog.btrim(v_profile ->> 'country'), '')) > 2 THEN
+        RAISE EXCEPTION 'new row for relation "organisations" violates check constraint "organisations_country_code"'
+            USING ERRCODE = '23514', CONSTRAINT = 'organisations_country_code', TABLE = 'organisations', SCHEMA = 'public';
+    END IF;
+    INSERT INTO public.organisations (org_id, name, created_at, org_code, status, registration_channel, created_by_operator, updated_by_kind, updated_by,
+                                      address_line1, address_line2, city, region, postal_code, country, phone, general_email,
+                                      authorised_contact_name, authorised_contact_email, authorised_contact_phone, external_reference, deployment_label, deployment_notes)
+    VALUES (v_id, v_name, pg_catalog.now(), COALESCE(NULLIF(v_code, ''), 'org-' || pg_catalog.substr(pg_catalog.replace(v_id::text, '-', ''), 1, 12)), 'pending',
+            'platform_operator', a.operator_id, 'operator', a.operator_id,
+            NULLIF(pg_catalog.btrim(v_profile ->> 'address_line1'), ''), NULLIF(pg_catalog.btrim(v_profile ->> 'address_line2'), ''), NULLIF(pg_catalog.btrim(v_profile ->> 'city'), ''),
+            NULLIF(pg_catalog.btrim(v_profile ->> 'region'), ''), NULLIF(pg_catalog.btrim(v_profile ->> 'postal_code'), ''), NULLIF(pg_catalog.btrim(v_profile ->> 'country'), ''),
+            NULLIF(pg_catalog.btrim(v_profile ->> 'phone'), ''), NULLIF(pg_catalog.btrim(v_profile ->> 'general_email'), ''),
+            NULLIF(pg_catalog.btrim(v_profile ->> 'authorised_contact_name'), ''), NULLIF(pg_catalog.btrim(v_profile ->> 'authorised_contact_email'), ''),
+            NULLIF(pg_catalog.btrim(v_profile ->> 'authorised_contact_phone'), ''), NULLIF(pg_catalog.btrim(v_profile ->> 'external_reference'), ''),
+            NULLIF(pg_catalog.btrim(v_profile ->> 'deployment_label'), ''), NULLIF(pg_catalog.btrim(v_profile ->> 'deployment_notes'), ''));
+    PERFORM public._platform_audit(v_id, a.operator_id, 'PlatformOperator', 'organisation_registered', 'organisation', v_id::text, 'success',
+                                   pg_catalog.jsonb_build_object('actor_kind', 'platform_operator', 'name', v_name,
+                                                                 'org_code', (SELECT o.org_code FROM public.organisations o WHERE o.org_id = v_id),
+                                                                 'channel', 'platform_operator', 'status', 'pending'), NULL);
+    RETURN v_id;
+END;
+$$;
+
+-- operator-editable fields (name, profile, authorised contact, deployment metadata), optimistic concurrency on updated_at. Returns the new updated_at.
+CREATE FUNCTION public.platform_update_organisation(p_org UUID, p_patch JSONB, p_expected_updated_at TIMESTAMPTZ) RETURNS TIMESTAMPTZ
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; r JSONB;
+BEGIN
+    SELECT * INTO a FROM public._platform_operator();
+    IF p_expected_updated_at IS NULL THEN
+        RAISE EXCEPTION 'stale_organisation: expected_updated_at is required' USING ERRCODE = '22023';
+    END IF;
+    r := public._organisation_apply_patch(p_org, p_patch,
+        ARRAY['name', 'address_line1', 'address_line2', 'city', 'region', 'postal_code', 'country', 'phone', 'general_email', 'authorised_contact_name',
+              'authorised_contact_email', 'authorised_contact_phone', 'external_reference', 'deployment_label', 'deployment_notes'],
+        'operator', a.operator_id, p_expected_updated_at);
+    IF r -> 'changes' <> '{}'::jsonb THEN
+        PERFORM public._platform_audit(p_org, a.operator_id, 'PlatformOperator', 'organisation_profile_updated', 'organisation', p_org::text, 'success',
+                                       pg_catalog.jsonb_build_object('actor_kind', 'platform_operator', 'updated_by_kind', 'operator', 'changes', r -> 'changes'), NULL);
+    END IF;
+    RETURN (r ->> 'updated_at')::timestamptz;
+END;
+$$;
+
+-- D4 (recommended default): SUSPENSION is one operator; REACTIVATION needs a request by one operator and the act of a DIFFERENT one within 72 hours
+CREATE FUNCTION public.platform_organisation_request_reactivation(p_org UUID, p_reason TEXT) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; v_status TEXT; v_reason TEXT := pg_catalog.btrim(p_reason);
+BEGIN
+    SELECT * INTO a FROM public._platform_operator();
+    IF v_reason IS NULL OR pg_catalog.char_length(v_reason) NOT BETWEEN 1 AND 500 THEN
+        RAISE EXCEPTION 'invalid_reason: a reason of 1 to 500 characters is required' USING ERRCODE = '22023';
+    END IF;
+    SELECT o.status INTO v_status FROM public.organisations o WHERE o.org_id = p_org FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'no such organisation' USING ERRCODE = 'P0002';
+    END IF;
+    IF v_status <> 'suspended' THEN
+        RAISE EXCEPTION 'organisation_not_suspended' USING ERRCODE = '55000';
+    END IF;
+    UPDATE public.organisations o SET reactivation_requested_by = a.operator_id, reactivation_requested_at = pg_catalog.now(), reactivation_reason = v_reason
+     WHERE o.org_id = p_org;
+    PERFORM public._platform_audit(p_org, a.operator_id, 'PlatformOperator', 'organisation_reactivation_requested', 'organisation', p_org::text, 'success',
+                                   pg_catalog.jsonb_build_object('actor_kind', 'platform_operator', 'reason', v_reason), NULL);
+    RETURN TRUE;
+END;
+$$;
+
+-- suspend ('suspended': every live staff and patient session of the organisation ends in the same transaction) or reactivate ('active': needs the request
+-- above by a different operator; the organisation returns to 'active' if it has an active Administrator, else to 'pending'). Returns sessions terminated.
+CREATE FUNCTION public.platform_set_organisation_status(p_org UUID, p_status TEXT, p_reason TEXT) RETURNS INTEGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    a RECORD; o public.organisations%ROWTYPE; n INTEGER := 0; m INTEGER := 0; v_reason TEXT := pg_catalog.btrim(p_reason); v_target TEXT;
+BEGIN
+    SELECT * INTO a FROM public._platform_operator();
+    IF p_status IS NULL OR p_status NOT IN ('active', 'suspended') THEN
+        RAISE EXCEPTION 'invalid_status: only suspended and active can be set here' USING ERRCODE = '22023';
+    END IF;
+    IF v_reason IS NULL OR pg_catalog.char_length(v_reason) NOT BETWEEN 1 AND 500 THEN
+        RAISE EXCEPTION 'invalid_reason: a reason of 1 to 500 characters is required' USING ERRCODE = '22023';
+    END IF;
+    SELECT * INTO o FROM public.organisations x WHERE x.org_id = p_org FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'no such organisation' USING ERRCODE = 'P0002';
+    END IF;
+    IF p_status = 'suspended' THEN
+        IF o.status = 'suspended' THEN
+            RAISE EXCEPTION 'organisation_status_unchanged' USING ERRCODE = '55000';
+        END IF;
+        UPDATE public.organisations x SET status = 'suspended', status_reason = v_reason, status_changed_by_operator = a.operator_id,
+               updated_by_kind = 'operator', updated_by = a.operator_id
+         WHERE x.org_id = p_org;
+        UPDATE public.sessions s SET terminated_at = pg_catalog.now(), terminated_by = s.user_id WHERE s.org_id = p_org AND s.terminated_at IS NULL;
+        GET DIAGNOSTICS n = ROW_COUNT;
+        UPDATE public.patient_sessions s SET terminated_at = pg_catalog.now(), terminated_by = s.patient_login_id WHERE s.org_id = p_org AND s.terminated_at IS NULL;
+        GET DIAGNOSTICS m = ROW_COUNT;
+        PERFORM public._platform_audit(p_org, a.operator_id, 'PlatformOperator', 'organisation_suspended', 'organisation', p_org::text, 'success',
+                                       pg_catalog.jsonb_build_object('actor_kind', 'platform_operator', 'reason', v_reason, 'previous_status', o.status,
+                                                                     'sessions_terminated', n + m), NULL);
+        RETURN n + m;
+    END IF;
+    IF o.status <> 'suspended' THEN
+        RAISE EXCEPTION 'organisation_not_suspended: a pending organisation is activated by its first administrator' USING ERRCODE = '55000';
+    END IF;
+    IF o.reactivation_requested_by IS NULL OR o.reactivation_requested_at < pg_catalog.now() - INTERVAL '72 hours' THEN
+        RAISE EXCEPTION 'reactivation_needs_request: a request by another operator, made within 72 hours, is required' USING ERRCODE = '42501';
+    END IF;
+    IF o.reactivation_requested_by = a.operator_id THEN
+        RAISE EXCEPTION 'two_person_rule: the operator who requested the reactivation cannot perform it' USING ERRCODE = '42501';
+    END IF;
+    v_target := CASE WHEN EXISTS (SELECT 1 FROM public.role_assignments r JOIN public.users u ON u.user_id = r.user_id AND u.org_id = r.org_id
+                                   WHERE r.org_id = p_org AND r.role = 'Administrator' AND r.revoked_at IS NULL AND NOT u.disabled) THEN 'active' ELSE 'pending' END;
+    UPDATE public.organisations x SET status = v_target, status_reason = v_reason, status_changed_by_operator = a.operator_id,
+           reactivation_requested_by = NULL, reactivation_requested_at = NULL, reactivation_reason = NULL, updated_by_kind = 'operator', updated_by = a.operator_id
+     WHERE x.org_id = p_org;
+    PERFORM public._platform_audit(p_org, a.operator_id, 'PlatformOperator', 'organisation_reactivated', 'organisation', p_org::text, 'success',
+                                   pg_catalog.jsonb_build_object('actor_kind', 'platform_operator', 'reason', v_reason, 'new_status', v_target,
+                                                                 'requested_by', o.reactivation_requested_by), NULL);
+    RETURN 0;
+END;
+$$;
+
+-- the initial-administrator invitation. The organisation must not be suspended and must have no active Administrator; the address must not already be a user
+-- of it and must hold no pending invitation. Returns ONLY the invitation id (no user data). The caller generated the token and sends its SHA-256.
+CREATE FUNCTION public.platform_invite_initial_administrator(p_org UUID, p_email TEXT, p_token_hash BYTEA, p_expires_at TIMESTAMPTZ) RETURNS UUID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; v_status TEXT; v_id UUID; v_email TEXT := pg_catalog.btrim(p_email);
+BEGIN
+    SELECT * INTO a FROM public._platform_operator();
+    IF p_token_hash IS NULL OR pg_catalog.octet_length(p_token_hash) <> 32 THEN
+        RAISE EXCEPTION 'invalid_token_hash: a 32-byte SHA-256 is required' USING ERRCODE = '22023';
+    END IF;
+    IF p_expires_at IS NULL OR p_expires_at <= pg_catalog.now() OR p_expires_at > pg_catalog.now() + INTERVAL '14 days' THEN
+        RAISE EXCEPTION 'invalid_expiry: the invitation must expire within 14 days' USING ERRCODE = '22023';
+    END IF;
+    IF v_email IS NULL OR v_email !~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$' OR pg_catalog.char_length(v_email) > 320 THEN
+        RAISE EXCEPTION 'invalid_email' USING ERRCODE = '22023';
+    END IF;
+    SELECT o.status INTO v_status FROM public.organisations o WHERE o.org_id = p_org FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'no such organisation' USING ERRCODE = 'P0002';
+    END IF;
+    IF v_status = 'suspended' THEN
+        RAISE EXCEPTION 'organisation_suspended' USING ERRCODE = '55000';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.role_assignments r JOIN public.users u ON u.user_id = r.user_id AND u.org_id = r.org_id
+                WHERE r.org_id = p_org AND r.role = 'Administrator' AND r.revoked_at IS NULL AND NOT u.disabled) THEN
+        RAISE EXCEPTION 'organisation_has_administrator' USING ERRCODE = '55000';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.users u WHERE u.org_id = p_org AND pg_catalog.lower(u.email) = pg_catalog.lower(v_email)) THEN
+        RAISE EXCEPTION 'user_email_in_use' USING ERRCODE = '23505';
+    END IF;
+    PERFORM public._invitation_expire_stale(p_org, pg_catalog.lower(v_email));
+    IF EXISTS (SELECT 1 FROM public.staff_invitations i WHERE i.org_id = p_org AND i.email_key = pg_catalog.lower(v_email) AND i.status = 'pending') THEN
+        RAISE EXCEPTION 'invitation_already_pending' USING ERRCODE = '23505';
+    END IF;
+    INSERT INTO public.staff_invitations (org_id, email, purpose, proposed_roles, token_hash, created_by_operator, expires_at)
+    VALUES (p_org, v_email, 'initial_administrator', ARRAY['Administrator']::text[], p_token_hash, a.operator_id, p_expires_at)
+    RETURNING invitation_id INTO v_id;
+    PERFORM public._platform_audit(p_org, a.operator_id, 'PlatformOperator', 'initial_administrator_invited', 'staff_invitation', v_id::text, 'success',
+                                   pg_catalog.jsonb_build_object('actor_kind', 'platform_operator', 'invitation_id', v_id, 'purpose', 'initial_administrator',
+                                                                 'email', v_email, 'roles', pg_catalog.jsonb_build_array('Administrator'), 'expires_at', p_expires_at), NULL);
+    RETURN v_id;
+END;
+$$;
+
+CREATE FUNCTION public.platform_revoke_invitation(p_invitation UUID) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; i RECORD;
+BEGIN
+    SELECT * INTO a FROM public._platform_operator();
+    SELECT x.org_id, x.status, x.purpose INTO i FROM public.staff_invitations x WHERE x.invitation_id = p_invitation AND x.purpose = 'initial_administrator' FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'no such invitation' USING ERRCODE = 'P0002';
+    END IF;
+    IF i.status <> 'pending' THEN
+        RETURN FALSE;
+    END IF;
+    UPDATE public.staff_invitations x SET status = 'revoked', revoked_at = pg_catalog.now(), revoked_by_operator = a.operator_id WHERE x.invitation_id = p_invitation;
+    PERFORM public._platform_audit(i.org_id, a.operator_id, 'PlatformOperator', 'invitation_revoked', 'staff_invitation', p_invitation::text, 'success',
+                                   pg_catalog.jsonb_build_object('actor_kind', 'platform_operator', 'invitation_id', p_invitation, 'purpose', 'initial_administrator'), NULL);
+    RETURN TRUE;
+END;
+$$;
+
+-- resend = ROTATE: the new hash replaces the old (the old token dies), a new expiry, the resend counter; also revives an expired (unaccepted) invitation
+CREATE FUNCTION public.platform_rotate_invitation(p_invitation UUID, p_new_hash BYTEA, p_expires_at TIMESTAMPTZ) RETURNS TIMESTAMPTZ
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; i RECORD; v_org_status TEXT;
+BEGIN
+    SELECT * INTO a FROM public._platform_operator();
+    IF p_new_hash IS NULL OR pg_catalog.octet_length(p_new_hash) <> 32 THEN
+        RAISE EXCEPTION 'invalid_token_hash: a 32-byte SHA-256 is required' USING ERRCODE = '22023';
+    END IF;
+    IF p_expires_at IS NULL OR p_expires_at <= pg_catalog.now() OR p_expires_at > pg_catalog.now() + INTERVAL '14 days' THEN
+        RAISE EXCEPTION 'invalid_expiry: the invitation must expire within 14 days' USING ERRCODE = '22023';
+    END IF;
+    SELECT x.org_id, x.status, x.email_key INTO i FROM public.staff_invitations x WHERE x.invitation_id = p_invitation AND x.purpose = 'initial_administrator' FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'no such invitation' USING ERRCODE = 'P0002';
+    END IF;
+    IF i.status NOT IN ('pending', 'expired') THEN
+        RAISE EXCEPTION 'invitation_not_open' USING ERRCODE = '55000';
+    END IF;
+    SELECT o.status INTO v_org_status FROM public.organisations o WHERE o.org_id = i.org_id;
+    IF v_org_status = 'suspended' THEN
+        RAISE EXCEPTION 'organisation_suspended' USING ERRCODE = '55000';
+    END IF;
+    IF i.status = 'expired' AND EXISTS (SELECT 1 FROM public.staff_invitations y WHERE y.org_id = i.org_id AND y.email_key = i.email_key AND y.status = 'pending') THEN
+        RAISE EXCEPTION 'invitation_already_pending' USING ERRCODE = '23505';
+    END IF;
+    UPDATE public.staff_invitations x SET token_hash = p_new_hash, status = 'pending', last_sent_at = pg_catalog.now(), expires_at = p_expires_at, resend_count = x.resend_count + 1
+     WHERE x.invitation_id = p_invitation;
+    PERFORM public._platform_audit(i.org_id, a.operator_id, 'PlatformOperator', 'invitation_resent', 'staff_invitation', p_invitation::text, 'success',
+                                   pg_catalog.jsonb_build_object('actor_kind', 'platform_operator', 'invitation_id', p_invitation, 'purpose', 'initial_administrator',
+                                                                 'expires_at', p_expires_at), NULL);
+    RETURN p_expires_at;
+END;
+$$;
+
+-- ── 8. TENANT FUNCTIONS (EXECUTE: clinical_web). Gate: the bound principal is a staff Administrator of the bound organisation (_tenant_admin, 0023) ──
+
+-- invite a member of staff. Returns the invitation id. ttl NULL = 72 hours; at most 14 days. The address must not be a user and must hold no pending invitation.
+CREATE FUNCTION public.tenant_invitation_create(p_email TEXT, p_token_hash BYTEA, p_roles TEXT[], p_basis TEXT, p_ttl INTERVAL) RETURNS UUID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    a RECORD; v_email TEXT := pg_catalog.btrim(p_email); v_roles TEXT[] := COALESCE(p_roles, '{}'::text[]); v_ttl INTERVAL := COALESCE(p_ttl, INTERVAL '72 hours');
+    v_basis TEXT := NULLIF(pg_catalog.btrim(p_basis), ''); v_id UUID; v_status TEXT;
+BEGIN
+    SELECT * INTO a FROM public._tenant_admin();
+    IF p_token_hash IS NULL OR pg_catalog.octet_length(p_token_hash) <> 32 THEN
+        RAISE EXCEPTION 'invalid_token_hash: a 32-byte SHA-256 is required' USING ERRCODE = '22023';
+    END IF;
+    IF v_ttl <= INTERVAL '0' OR v_ttl > INTERVAL '14 days' THEN
+        RAISE EXCEPTION 'invalid_expiry: the invitation must expire within 14 days' USING ERRCODE = '22023';
+    END IF;
+    IF v_email IS NULL OR v_email !~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$' OR pg_catalog.char_length(v_email) > 320 THEN
+        RAISE EXCEPTION 'invalid_email' USING ERRCODE = '22023';
+    END IF;
+    IF NOT (v_roles <@ ARRAY['Orderer', 'Lab technician', 'Interpreter', 'Approver', 'Administrator', 'Auditor', 'Legal and Privacy']::text[]) THEN
+        RAISE EXCEPTION 'invalid_role: a role is not assignable to a person' USING ERRCODE = '22023';
+    END IF;
+    IF 'Approver' = ANY (v_roles) AND v_basis IS NULL THEN
+        RAISE EXCEPTION 'approver_basis_required' USING ERRCODE = '22023';
+    END IF;
+    IF NOT ('Approver' = ANY (v_roles)) AND v_basis IS NOT NULL THEN
+        RAISE EXCEPTION 'approver_basis_not_applicable' USING ERRCODE = '22023';
+    END IF;
+    SELECT o.status INTO v_status FROM public.organisations o WHERE o.org_id = a.org_id;
+    IF v_status IS DISTINCT FROM 'active' THEN
+        RAISE EXCEPTION 'organisation_not_active' USING ERRCODE = '55000';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.users u WHERE u.org_id = a.org_id AND pg_catalog.lower(u.email) = pg_catalog.lower(v_email)) THEN
+        RAISE EXCEPTION 'user_email_in_use' USING ERRCODE = '23505';
+    END IF;
+    PERFORM public._invitation_expire_stale(a.org_id, pg_catalog.lower(v_email));
+    IF EXISTS (SELECT 1 FROM public.staff_invitations i WHERE i.org_id = a.org_id AND i.email_key = pg_catalog.lower(v_email) AND i.status = 'pending') THEN
+        RAISE EXCEPTION 'invitation_already_pending' USING ERRCODE = '23505';
+    END IF;
+    INSERT INTO public.staff_invitations (org_id, email, purpose, proposed_roles, approver_basis, token_hash, created_by_user, expires_at)
+    VALUES (a.org_id, v_email, 'staff_member', v_roles, v_basis, p_token_hash, a.actor_id, pg_catalog.now() + v_ttl)
+    RETURNING invitation_id INTO v_id;
+    PERFORM public._platform_audit(a.org_id, a.actor_id, 'Administrator', 'staff_invited', 'staff_invitation', v_id::text, 'success',
+                                   pg_catalog.jsonb_build_object('invitation_id', v_id, 'purpose', 'staff_member', 'email', v_email, 'roles', pg_catalog.to_jsonb(v_roles),
+                                                                 'expires_at', pg_catalog.now() + v_ttl), NULL);
+    RETURN v_id;
+END;
+$$;
+
+CREATE FUNCTION public.tenant_invitation_revoke(p_invitation UUID) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; i RECORD;
+BEGIN
+    SELECT * INTO a FROM public._tenant_admin();
+    SELECT x.status, x.purpose INTO i FROM public.staff_invitations x
+     WHERE x.invitation_id = p_invitation AND x.org_id = a.org_id AND x.purpose <> 'initial_administrator' FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'no such invitation' USING ERRCODE = 'P0002';
+    END IF;
+    IF i.status <> 'pending' THEN
+        RETURN FALSE;
+    END IF;
+    UPDATE public.staff_invitations x SET status = 'revoked', revoked_at = pg_catalog.now(), revoked_by_user = a.actor_id WHERE x.invitation_id = p_invitation;
+    PERFORM public._platform_audit(a.org_id, a.actor_id, 'Administrator', 'invitation_revoked', 'staff_invitation', p_invitation::text, 'success',
+                                   pg_catalog.jsonb_build_object('invitation_id', p_invitation, 'purpose', i.purpose), NULL);
+    RETURN TRUE;
+END;
+$$;
+
+CREATE FUNCTION public.tenant_invitation_rotate(p_invitation UUID, p_new_hash BYTEA, p_ttl INTERVAL) RETURNS TIMESTAMPTZ
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; i RECORD; v_ttl INTERVAL := COALESCE(p_ttl, INTERVAL '72 hours'); v_expires TIMESTAMPTZ; v_status TEXT;
+BEGIN
+    SELECT * INTO a FROM public._tenant_admin();
+    IF p_new_hash IS NULL OR pg_catalog.octet_length(p_new_hash) <> 32 THEN
+        RAISE EXCEPTION 'invalid_token_hash: a 32-byte SHA-256 is required' USING ERRCODE = '22023';
+    END IF;
+    IF v_ttl <= INTERVAL '0' OR v_ttl > INTERVAL '14 days' THEN
+        RAISE EXCEPTION 'invalid_expiry: the invitation must expire within 14 days' USING ERRCODE = '22023';
+    END IF;
+    SELECT x.status, x.purpose, x.email_key INTO i FROM public.staff_invitations x
+     WHERE x.invitation_id = p_invitation AND x.org_id = a.org_id AND x.purpose <> 'initial_administrator' FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'no such invitation' USING ERRCODE = 'P0002';
+    END IF;
+    IF i.status NOT IN ('pending', 'expired') THEN
+        RAISE EXCEPTION 'invitation_not_open' USING ERRCODE = '55000';
+    END IF;
+    SELECT o.status INTO v_status FROM public.organisations o WHERE o.org_id = a.org_id;
+    IF v_status IS DISTINCT FROM 'active' THEN
+        RAISE EXCEPTION 'organisation_not_active' USING ERRCODE = '55000';
+    END IF;
+    IF i.status = 'expired' AND EXISTS (SELECT 1 FROM public.staff_invitations y WHERE y.org_id = a.org_id AND y.email_key = i.email_key AND y.status = 'pending') THEN
+        RAISE EXCEPTION 'invitation_already_pending' USING ERRCODE = '23505';
+    END IF;
+    v_expires := pg_catalog.now() + v_ttl;
+    UPDATE public.staff_invitations x SET token_hash = p_new_hash, status = 'pending', last_sent_at = pg_catalog.now(), expires_at = v_expires, resend_count = x.resend_count + 1
+     WHERE x.invitation_id = p_invitation;
+    PERFORM public._platform_audit(a.org_id, a.actor_id, 'Administrator', 'invitation_resent', 'staff_invitation', p_invitation::text, 'success',
+                                   pg_catalog.jsonb_build_object('invitation_id', p_invitation, 'purpose', i.purpose, 'expires_at', v_expires), NULL);
+    RETURN v_expires;
+END;
+$$;
+
+-- password-reset initiation WITHOUT the Administrator knowing the new password: an invitation for an existing user (not a system account, not the caller)
+CREATE FUNCTION public.tenant_password_reset_invite(p_user UUID, p_token_hash BYTEA, p_ttl INTERVAL) RETURNS UUID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; u RECORD; v_ttl INTERVAL := COALESCE(p_ttl, INTERVAL '72 hours'); v_id UUID; v_status TEXT;
+BEGIN
+    SELECT * INTO a FROM public._tenant_admin();
+    IF p_token_hash IS NULL OR pg_catalog.octet_length(p_token_hash) <> 32 THEN
+        RAISE EXCEPTION 'invalid_token_hash: a 32-byte SHA-256 is required' USING ERRCODE = '22023';
+    END IF;
+    IF v_ttl <= INTERVAL '0' OR v_ttl > INTERVAL '14 days' THEN
+        RAISE EXCEPTION 'invalid_expiry: the invitation must expire within 14 days' USING ERRCODE = '22023';
+    END IF;
+    SELECT x.email, x.disabled, x.is_system_account INTO u FROM public.users x WHERE x.user_id = p_user AND x.org_id = a.org_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'no such user' USING ERRCODE = 'P0002';
+    END IF;
+    IF u.is_system_account OR u.disabled OR p_user = a.actor_id THEN
+        RAISE EXCEPTION 'user_not_resettable' USING ERRCODE = '55000';
+    END IF;
+    SELECT o.status INTO v_status FROM public.organisations o WHERE o.org_id = a.org_id;
+    IF v_status IS DISTINCT FROM 'active' THEN
+        RAISE EXCEPTION 'organisation_not_active' USING ERRCODE = '55000';
+    END IF;
+    PERFORM public._invitation_expire_stale(a.org_id, pg_catalog.lower(u.email));
+    IF EXISTS (SELECT 1 FROM public.staff_invitations i WHERE i.org_id = a.org_id AND i.email_key = pg_catalog.lower(u.email) AND i.status = 'pending') THEN
+        RAISE EXCEPTION 'invitation_already_pending' USING ERRCODE = '23505';
+    END IF;
+    INSERT INTO public.staff_invitations (org_id, email, purpose, target_user_id, token_hash, created_by_user, expires_at)
+    VALUES (a.org_id, u.email, 'password_reset', p_user, p_token_hash, a.actor_id, pg_catalog.now() + v_ttl)
+    RETURNING invitation_id INTO v_id;
+    PERFORM public._platform_audit(a.org_id, a.actor_id, 'Administrator', 'password_reset_invited', 'staff_invitation', v_id::text, 'success',
+                                   pg_catalog.jsonb_build_object('invitation_id', v_id, 'purpose', 'password_reset', 'target_user_id', p_user,
+                                                                 'expires_at', pg_catalog.now() + v_ttl), NULL);
+    RETURN v_id;
+END;
+$$;
+
+-- the Administrator edits their OWN organisation's profile: an allow-list of columns IN SQL (address, phone, general e-mail, external reference). Anything
+-- else (name, org_code, status, authorised contact, deployment metadata, org_id) is refused. Returns {"changes": {...}, "updated_at": ...}.
+CREATE FUNCTION public.tenant_organisation_update_profile(p_patch JSONB) RETURNS JSONB
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; r JSONB; v_status TEXT;
+BEGIN
+    SELECT * INTO a FROM public._tenant_admin();
+    SELECT o.status INTO v_status FROM public.organisations o WHERE o.org_id = a.org_id;
+    IF v_status IS DISTINCT FROM 'active' THEN
+        RAISE EXCEPTION 'organisation_not_active' USING ERRCODE = '55000';
+    END IF;
+    r := public._organisation_apply_patch(a.org_id, p_patch,
+        ARRAY['address_line1', 'address_line2', 'city', 'region', 'postal_code', 'country', 'phone', 'general_email', 'external_reference'],
+        'administrator', a.actor_id, NULL);
+    IF r -> 'changes' <> '{}'::jsonb THEN
+        PERFORM public._platform_audit(a.org_id, a.actor_id, 'Administrator', 'organisation_profile_updated', 'organisation', a.org_id::text, 'success',
+                                       pg_catalog.jsonb_build_object('updated_by_kind', 'administrator', 'changes', r -> 'changes'), NULL);
+    END IF;
+    RETURN r;
+END;
+$$;
+
+-- ── 9. AUTHENTICATOR FUNCTIONS (EXECUTE: clinical_auth). Not tenant-bound: the invitation token IS the credential ──────────────────────
+
+-- read-only: one PENDING, UNEXPIRED invitation of an organisation that is not suspended, by the SHA-256 of its token; zero rows otherwise (one answer for
+-- unknown, used, revoked, expired and suspended: no reason is disclosed)
+CREATE FUNCTION public.auth_invitation_lookup(p_hash BYTEA)
+RETURNS TABLE (invitation_id UUID, org_id UUID, org_name TEXT, email TEXT, purpose TEXT, proposed_roles TEXT[], expires_at TIMESTAMPTZ, target_user_id UUID)
+LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+#variable_conflict use_column
+BEGIN
+    IF p_hash IS NULL OR pg_catalog.octet_length(p_hash) <> 32 THEN
+        RETURN;
+    END IF;
+    RETURN QUERY
+    SELECT i.invitation_id, i.org_id, o.name, i.email, i.purpose, i.proposed_roles, i.expires_at, i.target_user_id
+      FROM public.staff_invitations i JOIN public.organisations o ON o.org_id = i.org_id
+     WHERE i.token_hash = p_hash AND i.status = 'pending' AND i.expires_at > pg_catalog.now() AND o.status IN ('pending', 'active');
+END;
+$$;
+
+-- ACTIVATE (initial_administrator or staff_member). ONE transaction, SINGLE USE: the user is created with the password hash and enrolled second factor the
+-- invitee chose (the caller verified the first authenticator code and passes its step), the roles come from THE INVITATION ROW (never from the caller), the
+-- invitation is consumed, an initial administrator's organisation goes pending -> active, and the audit rows are written. Every refusal is the same
+-- SQLSTATE 28000 and message. Returns the new user and organisation; the caller then opens a session through the existing verification-mark + mint_session path.
+CREATE FUNCTION public.auth_invitation_activate(
+    p_hash BYTEA, p_password_hash TEXT, p_totp_secret TEXT, p_totp_step BIGINT, p_backup_hashes TEXT[], p_full_name TEXT, p_ip INET
+) RETURNS TABLE (user_id UUID, org_id UUID)
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+#variable_conflict use_column
+DECLARE
+    i RECORD; v_org_status TEXT; v_user UUID := pg_catalog.gen_random_uuid(); v_role TEXT; v_assigner UUID; v_name TEXT := NULLIF(pg_catalog.btrim(p_full_name), '');
+BEGIN
+    IF p_hash IS NULL OR pg_catalog.octet_length(p_hash) <> 32 THEN
+        RAISE EXCEPTION 'auth_invitation_activate: invalid or expired invitation' USING ERRCODE = '28000';
+    END IF;
+    IF p_password_hash IS NULL OR p_totp_secret IS NULL OR p_backup_hashes IS NULL OR pg_catalog.cardinality(p_backup_hashes) < 1
+       OR (v_name IS NOT NULL AND pg_catalog.char_length(v_name) > 200) THEN
+        RAISE EXCEPTION 'auth_invitation_activate: password hash, second factor and backup codes are required' USING ERRCODE = '22023';
+    END IF;
+    SELECT x.invitation_id, x.org_id, x.email, x.purpose, x.proposed_roles, x.approver_basis, x.created_by_user INTO i
+      FROM public.staff_invitations x
+     WHERE x.token_hash = p_hash AND x.status = 'pending' AND x.expires_at > pg_catalog.now() AND x.purpose IN ('initial_administrator', 'staff_member') FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'auth_invitation_activate: invalid or expired invitation' USING ERRCODE = '28000';
+    END IF;
+    SELECT o.status INTO v_org_status FROM public.organisations o WHERE o.org_id = i.org_id FOR UPDATE;
+    IF v_org_status NOT IN ('pending', 'active') OR (i.purpose = 'initial_administrator' AND v_org_status = 'active' AND EXISTS (
+           SELECT 1 FROM public.role_assignments r JOIN public.users u ON u.user_id = r.user_id AND u.org_id = r.org_id
+            WHERE r.org_id = i.org_id AND r.role = 'Administrator' AND r.revoked_at IS NULL AND NOT u.disabled)) THEN
+        RAISE EXCEPTION 'auth_invitation_activate: invalid or expired invitation' USING ERRCODE = '28000';
+    END IF;
+    IF i.purpose = 'staff_member' AND NOT EXISTS (
+           SELECT 1 FROM public.role_assignments r JOIN public.users u ON u.user_id = r.user_id AND u.org_id = r.org_id
+            WHERE r.user_id = i.created_by_user AND r.org_id = i.org_id AND r.role = 'Administrator' AND r.revoked_at IS NULL AND NOT u.disabled) THEN
+        RAISE EXCEPTION 'auth_invitation_activate: invalid or expired invitation' USING ERRCODE = '28000';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.users u WHERE u.org_id = i.org_id AND pg_catalog.lower(u.email) = pg_catalog.lower(i.email)) THEN
+        RAISE EXCEPTION 'user_email_in_use' USING ERRCODE = '23505';
+    END IF;
+    INSERT INTO public.users (user_id, org_id, email, full_name, password_hash, password_changed_at, password_reset_required, totp_secret, totp_enrolled_at,
+                              totp_last_used_step, created_at, updated_at)
+    VALUES (v_user, i.org_id, i.email, v_name, p_password_hash, pg_catalog.now(), FALSE, p_totp_secret, pg_catalog.now(), p_totp_step, pg_catalog.now(), pg_catalog.now());
+    INSERT INTO public.totp_backup_codes (code_id, user_id, org_id, code_hash, created_at)
+    SELECT pg_catalog.gen_random_uuid(), v_user, i.org_id, h, pg_catalog.now() FROM pg_catalog.unnest(p_backup_hashes) AS h;
+    v_assigner := CASE WHEN i.purpose = 'initial_administrator' THEN v_user ELSE i.created_by_user END;
+    FOREACH v_role IN ARRAY i.proposed_roles LOOP
+        INSERT INTO public.role_assignments (user_id, org_id, role, assigned_by, assigned_at, basis)
+        VALUES (v_user, i.org_id, v_role, v_assigner, pg_catalog.now(), CASE WHEN v_role = 'Approver' THEN i.approver_basis ELSE NULL END);
+        PERFORM public._platform_audit(i.org_id, v_assigner, 'Administrator', 'role_assigned', 'role_assignment', v_user::text, 'success',
+                                       pg_catalog.jsonb_build_object('target_user_id', v_user, 'role', v_role, 'source', 'invitation', 'invitation_id', i.invitation_id), p_ip);
+    END LOOP;
+    UPDATE public.staff_invitations x SET status = 'accepted', accepted_at = pg_catalog.now(), accepted_user_id = v_user WHERE x.invitation_id = i.invitation_id;
+    IF i.purpose = 'initial_administrator' AND v_org_status = 'pending' THEN
+        UPDATE public.organisations o SET status = 'active', updated_by_kind = 'system', updated_by = v_user WHERE o.org_id = i.org_id;
+    END IF;
+    PERFORM public._platform_audit(i.org_id, v_user, NULL, 'invitation_accepted', 'staff_invitation', i.invitation_id::text, 'success',
+                                   pg_catalog.jsonb_build_object('invitation_id', i.invitation_id, 'purpose', i.purpose, 'roles', pg_catalog.to_jsonb(i.proposed_roles)), p_ip);
+    PERFORM public._platform_audit(i.org_id, v_user, NULL, 'user_activated', 'user', v_user::text, 'success',
+                                   pg_catalog.jsonb_build_object('invitation_id', i.invitation_id, 'purpose', i.purpose), p_ip);
+    PERFORM public._platform_audit(i.org_id, v_user, NULL, 'second_factor_enrolled', 'user', v_user::text, 'success',
+                                   '{"source": "invitation_activation"}'::jsonb, p_ip);
+    RETURN QUERY SELECT v_user, i.org_id;
+END;
+$$;
+
+-- COMPLETE A PASSWORD RESET: the person sets their own new password with the one-time token. Their factor is untouched; every session of theirs ends.
+CREATE FUNCTION public.auth_password_reset_complete(p_hash BYTEA, p_password_hash TEXT, p_ip INET) RETURNS TABLE (user_id UUID, org_id UUID)
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+#variable_conflict use_column
+DECLARE i RECORD; v_org_status TEXT; v_dead BOOLEAN; n INTEGER;
+BEGIN
+    IF p_hash IS NULL OR pg_catalog.octet_length(p_hash) <> 32 THEN
+        RAISE EXCEPTION 'auth_password_reset_complete: invalid or expired invitation' USING ERRCODE = '28000';
+    END IF;
+    IF p_password_hash IS NULL THEN
+        RAISE EXCEPTION 'auth_password_reset_complete: a password hash is required' USING ERRCODE = '22023';
+    END IF;
+    SELECT x.invitation_id, x.org_id, x.target_user_id INTO i FROM public.staff_invitations x
+     WHERE x.token_hash = p_hash AND x.status = 'pending' AND x.expires_at > pg_catalog.now() AND x.purpose = 'password_reset' FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'auth_password_reset_complete: invalid or expired invitation' USING ERRCODE = '28000';
+    END IF;
+    SELECT o.status INTO v_org_status FROM public.organisations o WHERE o.org_id = i.org_id;
+    SELECT (u.disabled OR u.is_system_account) INTO v_dead FROM public.users u WHERE u.user_id = i.target_user_id AND u.org_id = i.org_id FOR UPDATE;
+    IF v_org_status IS DISTINCT FROM 'active' OR v_dead IS NULL OR v_dead THEN
+        RAISE EXCEPTION 'auth_password_reset_complete: invalid or expired invitation' USING ERRCODE = '28000';
+    END IF;
+    UPDATE public.users u SET password_hash = p_password_hash, password_changed_at = pg_catalog.now(), password_reset_required = FALSE, failed_login_attempts = 0,
+           locked_until = NULL, updated_at = pg_catalog.now()
+     WHERE u.user_id = i.target_user_id AND u.org_id = i.org_id;
+    UPDATE public.sessions s SET terminated_at = pg_catalog.now(), terminated_by = i.target_user_id WHERE s.user_id = i.target_user_id AND s.org_id = i.org_id AND s.terminated_at IS NULL;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    UPDATE public.staff_invitations x SET status = 'accepted', accepted_at = pg_catalog.now(), accepted_user_id = i.target_user_id WHERE x.invitation_id = i.invitation_id;
+    PERFORM public._platform_audit(i.org_id, i.target_user_id, NULL, 'password_reset_completed', 'user', i.target_user_id::text, 'success',
+                                   pg_catalog.jsonb_build_object('invitation_id', i.invitation_id, 'sessions_terminated', n), p_ip);
+    RETURN QUERY SELECT i.target_user_id, i.org_id;
+END;
+$$;
+
+-- ── 10. EXECUTE: revoked from PUBLIC, granted per role exactly ───────────────────────────────────────────────────────────────────
+
+REVOKE ALL ON FUNCTION public.organisations_maintain()                    FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.sessions_require_active_organisation()      FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.role_assignments_no_self_approver()         FROM PUBLIC;
+REVOKE ALL ON FUNCTION public._operator_bind(UUID, UUID)                  FROM PUBLIC;
+REVOKE ALL ON FUNCTION public._platform_operator()                        FROM PUBLIC;
+REVOKE ALL ON FUNCTION public._platform_operator_admin()                  FROM PUBLIC;
+REVOKE ALL ON FUNCTION public._platform_audit(UUID, UUID, TEXT, TEXT, TEXT, TEXT, TEXT, JSONB, INET) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public._invitation_expire_stale(UUID, TEXT)        FROM PUBLIC;
+REVOKE ALL ON FUNCTION public._organisation_apply_patch(UUID, JSONB, TEXT[], TEXT, UUID, TIMESTAMPTZ) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.purge_operator_binding()                    FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_operator_is_bound()                FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_bind_session(BYTEA)                FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_session_touch(BYTEA)               FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_session_end(BYTEA)                 FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_mint_session(UUID, BYTEA, INTERVAL, INTEGER, INET, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_audit_login_failure(UUID, TEXT, INET) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_bootstrap_create_operator(TEXT, TEXT, TEXT, TIMESTAMPTZ, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_operator_activate(UUID, TEXT, TEXT, BIGINT, TEXT[], INET) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_operator_change_password(TEXT, UUID) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_operator_propose(TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_operator_approve(UUID)             FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_operator_issue_activation(UUID, TEXT, TIMESTAMPTZ) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_operator_set_disabled(UUID, BOOLEAN, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_operator_recovery_request(UUID, TEXT, TEXT, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_operator_recovery_approve(UUID, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_register_organisation(TEXT, TEXT, JSONB) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_update_organisation(UUID, JSONB, TIMESTAMPTZ) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_organisation_request_reactivation(UUID, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_set_organisation_status(UUID, TEXT, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_invite_initial_administrator(UUID, TEXT, BYTEA, TIMESTAMPTZ) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_revoke_invitation(UUID)            FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_rotate_invitation(UUID, BYTEA, TIMESTAMPTZ) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.tenant_invitation_create(TEXT, BYTEA, TEXT[], TEXT, INTERVAL) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.tenant_invitation_revoke(UUID)              FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.tenant_invitation_rotate(UUID, BYTEA, INTERVAL) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.tenant_password_reset_invite(UUID, BYTEA, INTERVAL) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.tenant_organisation_update_profile(JSONB)   FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.auth_invitation_lookup(BYTEA)               FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.auth_invitation_activate(BYTEA, TEXT, TEXT, BIGINT, TEXT[], TEXT, INET) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.auth_password_reset_complete(BYTEA, TEXT, INET) FROM PUBLIC;
+
+GRANT EXECUTE ON FUNCTION public.platform_operator_is_bound()                TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_bind_session(BYTEA)                TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_session_touch(BYTEA)               TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_session_end(BYTEA)                 TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_mint_session(UUID, BYTEA, INTERVAL, INTEGER, INET, TEXT) TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_audit_login_failure(UUID, TEXT, INET) TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_bootstrap_create_operator(TEXT, TEXT, TEXT, TIMESTAMPTZ, TEXT) TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_operator_activate(UUID, TEXT, TEXT, BIGINT, TEXT[], INET) TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_operator_change_password(TEXT, UUID) TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_operator_propose(TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ) TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_operator_approve(UUID)             TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_operator_issue_activation(UUID, TEXT, TIMESTAMPTZ) TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_operator_set_disabled(UUID, BOOLEAN, TEXT) TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_operator_recovery_request(UUID, TEXT, TEXT, TEXT) TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_operator_recovery_approve(UUID, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ) TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_register_organisation(TEXT, TEXT, JSONB) TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_update_organisation(UUID, JSONB, TIMESTAMPTZ) TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_organisation_request_reactivation(UUID, TEXT) TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_set_organisation_status(UUID, TEXT, TEXT) TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_invite_initial_administrator(UUID, TEXT, BYTEA, TIMESTAMPTZ) TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_revoke_invitation(UUID)            TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.platform_rotate_invitation(UUID, BYTEA, TIMESTAMPTZ) TO clinical_platform;
+GRANT EXECUTE ON FUNCTION public.tenant_invitation_create(TEXT, BYTEA, TEXT[], TEXT, INTERVAL) TO clinical_web;
+GRANT EXECUTE ON FUNCTION public.tenant_invitation_revoke(UUID)              TO clinical_web;
+GRANT EXECUTE ON FUNCTION public.tenant_invitation_rotate(UUID, BYTEA, INTERVAL) TO clinical_web;
+GRANT EXECUTE ON FUNCTION public.tenant_password_reset_invite(UUID, BYTEA, INTERVAL) TO clinical_web;
+GRANT EXECUTE ON FUNCTION public.tenant_organisation_update_profile(JSONB)   TO clinical_web;
+GRANT EXECUTE ON FUNCTION public.auth_invitation_lookup(BYTEA)               TO clinical_auth;
+GRANT EXECUTE ON FUNCTION public.auth_invitation_activate(BYTEA, TEXT, TEXT, BIGINT, TEXT[], TEXT, INET) TO clinical_auth;
+GRANT EXECUTE ON FUNCTION public.auth_password_reset_complete(BYTEA, TEXT, INET) TO clinical_auth;
+
+-- ── 11. TABLE PRIVILEGES AND ROW-LEVEL SECURITY ────────────────────────────────────────────────────────────────────────────────
+
+-- organisations: the request and background roles lose the table-wide INSERT/UPDATE they inherited from clinical_app (0022) and keep SELECT on the columns
+-- that are not operator-only; clinical_web keeps UPDATE (disabled) -- the one write the application makes. The authenticator also reads `status`.
+REVOKE ALL ON organisations FROM clinical_web, clinical_worker;
+GRANT SELECT (org_id, name, created_at, disabled, org_code, status, address_line1, address_line2, city, region, postal_code, country, phone, general_email,
+              authorised_contact_name, authorised_contact_email, authorised_contact_phone, external_reference, registration_channel, updated_at,
+              updated_by_kind, updated_by, status_changed_at)
+    ON organisations TO clinical_web, clinical_worker;
+GRANT UPDATE (disabled) ON organisations TO clinical_web;
+GRANT SELECT (status) ON organisations TO clinical_auth;
+
+-- clinical_platform: every organisations column (none is a secret), the audit rows operators wrote, the initial-administrator invitations without the token
+-- hash, and the operator tables as the platform service needs them (it verifies operator credentials: the accepted single-role residual)
+GRANT SELECT (org_id, name, created_at, disabled, org_code, status, address_line1, address_line2, city, region, postal_code, country, phone, general_email,
+              authorised_contact_name, authorised_contact_email, authorised_contact_phone, external_reference, deployment_label, deployment_notes,
+              registration_channel, created_by_operator, updated_at, updated_by_kind, updated_by, status_changed_at, status_changed_by_operator, status_reason,
+              reactivation_requested_by, reactivation_requested_at, reactivation_reason)
+    ON organisations TO clinical_platform;
+GRANT SELECT (log_id, org_id, user_id, "timestamp", actor_role, action, resource_type, resource_id, outcome, details, ip_address) ON audit_log TO clinical_platform;
+GRANT SELECT (invitation_id, org_id, email, email_key, purpose, proposed_roles, status, created_at, created_by_operator, expires_at, last_sent_at, resend_count,
+              accepted_at, accepted_user_id, revoked_at, revoked_by_operator)
+    ON staff_invitations TO clinical_platform;
+GRANT SELECT ON platform_operators TO clinical_platform;
+GRANT UPDATE (failed_login_attempts, locked_until, auth_verified_at, totp_last_used_step, updated_at) ON platform_operators TO clinical_platform;
+GRANT SELECT (code_id, operator_id, code_hash, created_at, used_at) ON platform_operator_backup_codes TO clinical_platform;
+GRANT UPDATE (used_at) ON platform_operator_backup_codes TO clinical_platform;
+
+-- staff_invitations: the request role reads it without the token hash; nobody writes it except the definer functions
+GRANT SELECT (invitation_id, org_id, email, email_key, purpose, target_user_id, proposed_roles, approver_basis, status, created_at, created_by_user,
+              created_by_operator, expires_at, last_sent_at, resend_count, accepted_at, accepted_user_id, revoked_at, revoked_by_user, revoked_by_operator)
+    ON staff_invitations TO clinical_web;
+
+ALTER TABLE staff_invitations ENABLE ROW LEVEL SECURITY;
+CREATE POLICY tenant_bound ON staff_invitations FOR ALL TO clinical_web, clinical_worker
+    USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY auth_all ON staff_invitations FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
+CREATE POLICY tenant_bound_retention ON staff_invitations FOR ALL TO clinical_retention
+    USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+-- WP1b: the platform role's READ reach is tied to the operator binding exactly like its mutations. The three policies below hold only inside a transaction
+-- bound to an active operator (`platform_operator_is_bound()`); an unbound SELECT as clinical_platform returns zero rows. `(SELECT ...)` makes it one
+-- evaluation per statement, the shape of the tenant policies.
+CREATE POLICY platform_initial_administrator ON staff_invitations FOR SELECT TO clinical_platform
+    USING (purpose = 'initial_administrator' AND (SELECT public.platform_operator_is_bound()));
+
+-- the platform's read reach on two EXISTING organisation-scoped tables, as row policies (RLS stays deny-by-default for every other table)
+CREATE POLICY platform_read ON organisations FOR SELECT TO clinical_platform USING ((SELECT public.platform_operator_is_bound()));
+CREATE POLICY platform_read ON audit_log FOR SELECT TO clinical_platform
+    USING (actor_role IN ('PlatformOperator', 'PlatformBootstrap') AND (SELECT public.platform_operator_is_bound()));
+
+ALTER TABLE platform_operators             ENABLE ROW LEVEL SECURITY;
+ALTER TABLE platform_operator_backup_codes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE platform_sessions              ENABLE ROW LEVEL SECURITY;
+-- The operator tables keep `true` ON PURPOSE (WP1b, decided and documented): the platform service verifies credentials itself, so login, activation and the
+-- failure counters read and update `platform_operators` / `platform_operator_backup_codes` BEFORE any session exists, i.e. before anything can be bound.
+-- Tying these two to the binding would make login impossible; moving the whole credential check into definer functions would not remove the exposure
+-- (the process holds the second-factor key and verifies the hash itself). The reach is column-limited by GRANT (UPDATE of five counters / `used_at` only).
+CREATE POLICY platform_all ON platform_operators             FOR ALL TO clinical_platform USING (true) WITH CHECK (true);
+CREATE POLICY platform_all ON platform_operator_backup_codes FOR ALL TO clinical_platform USING (true) WITH CHECK (true);
+-- platform_sessions: no policy and no privilege for any role; only the definer functions read and write it
+
+-- readiness: the platform service reads the applied history for its own /readyz (0023 section 5 grants the same to the other roles; schema.sql
+-- creates the table after this block on a fresh install and grants the same there)
+DO $$
+BEGIN
+    IF to_regclass('public.schema_migrations') IS NOT NULL THEN
+        GRANT SELECT ON public.schema_migrations TO clinical_platform;
+    END IF;
+END
+$$;
+
 -- ─── schema_migrations ───────────────────────────────────────────────────────
 --
 -- THE ONE OBJECT THIS FILE GAINS FOR THE MIGRATION MECHANISM (w126m), and the
@@ -3053,6 +6163,10 @@ CREATE TABLE schema_migrations (
 REVOKE ALL                    ON schema_migrations FROM PUBLIC;
 GRANT  SELECT                 ON schema_migrations TO clinical_app;
 REVOKE INSERT, UPDATE, DELETE ON schema_migrations FROM clinical_app;
+-- DATA-11 cutover (0023 section 5 grants the same on an upgraded database): the roles that now serve requests read the applied history for /readyz.
+GRANT  SELECT                 ON schema_migrations TO clinical_web, clinical_worker, clinical_auth;
+-- 0024 (onboarding): the platform role reads the applied history for its own /readyz (0024 grants the same on an upgraded database)
+GRANT  SELECT                 ON schema_migrations TO clinical_platform;
 
 -- A FRESH DATABASE IS ALREADY AT THE LATEST VERSION, AND SAYS SO.
 --
@@ -3087,4 +6201,17 @@ INSERT INTO schema_migrations (version, name, checksum) VALUES
     (8, 'active_test_name_unique', '0b8f520d74afc140175dfcd6218f8c441a1b5b80c35fe5c03cc292acf33546a1'),
     (9, 'portal_release_once', '4110a7fe900eeac745be879280387fd6e74b96b41221d70258740e651a2aae15'),
     (10, 'call_sets', '99ea97ec440ea04ffa254f172f2be1dc6aef3b223fc4b3d7d8b2ba6bce07fc71'),
-    (11, 'consents_patient_scope_latest', '4921f8b7ead841fcc074a1d70415d13909220be55c5f541e621504d7e4b72d35');
+    (11, 'consents_patient_scope_latest', '4921f8b7ead841fcc074a1d70415d13909220be55c5f541e621504d7e4b72d35'),
+    (12, 'report_chain_uniqueness', '4a82f7e997232ea1f3ee6babe87bc5c12a82b674b045d774641a01554d1c492a'),
+    (13, 'actor_integrity_and_list_indexes', '7c05d4e7ce6048b9fe529c83dd4da8be6c70ae1d39fd80e8745731749e22232b'),
+    (14, 'report_review_workflow', '9cba23cfba2b21f865889fa4bcad0fbf62de133fa0caff1734a3fb1565b8377b'),
+    (15, 'retraction_notification_worklist', 'b0dfc437b09b7e472cbbcd866dcb331ecd0a7bdeddb3318b31dab93f60c0c88f'),
+    (16, 'report_presented_artifacts', '059c78e3a86c7b5ae97ae8227f31177f242b96e72d284d8327e2ea0f31bdaba5'),
+    (17, 'least_privilege_grants', 'b8f124bac6801a2fae4ed1fe9cc5e5d0d3b30e9adfc6c58c240b5d5f1dd98a49'),
+    (18, 'retraction_clinical_review', '566b5faf3984481f19d4f4d1df4f1f6f0a022f14ab41fe1080a51a53310e62e7'),
+    (19, 'report_final_artifacts', '335798d95585cf465ab3a1e46ab6e64a1313d79d02209689a6e7e3c72f869d55'),
+    (20, 'legal_hold_workflow', '0137de2ab40a01fbaf13164a7b35738ba77e90673a9b9c002c4e6ee7796370f1'),
+    (21, 'tenant_isolation_and_least_privilege', '41fc498e6968be5454c180e7730ecde90f8efc4e91aaad836b67bfa87e26fd89'),
+    (22, 'database_authenticated_tenant_isolation', 'b4f4e9266160229ad5bd7c3c44e7d6b3c3fc53e3ec832fdaf05ca2609e10ac2f'),
+    (23, 'application_cutover_legacy_role_retirement', 'c922d8f58f3554698e4abfb7abbdde7838d42aea513855ab9307ea0fb7b9e1fd'),
+    (24, 'platform_operators_and_onboarding', '9b72fbb9ba80aebdc88f719213416b32c456965f58fd6a1885ba413ecb23d242');

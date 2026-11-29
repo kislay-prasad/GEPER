@@ -13,10 +13,18 @@ from typing import Any, Dict, List, Optional
 
 from utils.logger import get_logger
 from report.clinical_report_builder import RESEARCH_USE_DISCLAIMER, build_clinical_report, normalize_report_revision
+from pipeline.models import checkpoint_integrity
 from pipeline.provenance import get_stale_fallbacks
 from pipeline.stage_schemas import build_raw_evidence_bundle, validate_interpretation_result_for_report
 
 logger = get_logger(__name__)
+
+
+def _unanalysed_caveat(summary: Optional[Dict[str, Any]]) -> List[str]:
+    from report.clinical_report_builder import unanalysed_records_caveat_text
+
+    text = unanalysed_records_caveat_text({"vcf_records_not_analysed": summary})
+    return [text] if text else []
 
 
 class JSONResultBuilder:
@@ -35,8 +43,15 @@ class JSONResultBuilder:
         qc_metrics: Optional[Dict[str, Any]] = None,
         service_health_registry: Any = None,
         report_revision: Optional[Dict[str, Any]] = None,
+        run_fingerprint: Optional[Dict[str, Any]] = None,
+        vcf_records_not_analysed: Optional[Dict[str, Any]] = None,
     ):
         self.input_vcf_path = input_vcf_path
+        # Identity of the input this document was produced from (pipeline/resume_guard.py): resume reuses a document only if
+        # this matches the current run (PIPE-01). None for callers that do not supply one.
+        self.run_fingerprint = run_fingerprint
+        # PIPE-04: records the VCF parser could not analyse (summary from VCFParser.unanalysed_summary()); None = none skipped.
+        self.vcf_records_not_analysed = vcf_records_not_analysed
         # Genome reference build resolved by the orchestrator's assembly
         # preflight (`validate_assembly`, from the VCF header and/or
         # --assembly) -- previously computed and used internally for
@@ -113,6 +128,10 @@ class JSONResultBuilder:
         # enrich a dict this builder no longer shares -- silently, at
         # construction time, before the mutation even runs.
         self.run_complete = False
+        # PIPE-13: whether the run that wrote this document was complete or DEGRADED, and why (stable reason codes; see
+        # `pipeline/run_status.py`). Set by the orchestrator before the final write; None on a checkpoint and on any
+        # document from before this key, which a consumer must read as "not stated", never as "complete".
+        self.run_status: Optional[Dict[str, Any]] = None
         # DPDP Act 2023 consent metadata (minimal, capture-only -- see
         # report/summary.py::_parse_consent's docstring for exactly
         # what this is and, more importantly, is NOT: no storage
@@ -235,6 +254,12 @@ class JSONResultBuilder:
         )
 
     def build(self) -> Dict[str, Any]:
+        # WRK-13: a non-finite float is not valid JSON and is refused by the clinical database's JSONB, so it is
+        # nulled here (shown as unavailable) rather than carried to a write that would fail every retry.
+        document, _nulled = null_non_finite(self._build_document())
+        return document
+
+    def _build_document(self) -> Dict[str, Any]:
         return {
             "geper_version": "1.0.0",
             "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -267,6 +292,7 @@ class JSONResultBuilder:
             "carried_forward_provenance": self.carried_forward_provenance,
             # Round 17 -- see this class's own `self.run_complete` comment.
             "run_complete": self.run_complete,
+            "run_status": self.run_status,
             # Governance control (round 30, part 2): review/sign-off state.
             # Always written as "draft" here -- the ONLY writer of any
             # other value is `review/signoff.py` (`approve()` -> "reviewed",
@@ -288,6 +314,7 @@ class JSONResultBuilder:
             "service_health": (
                 self.service_health_registry.snapshot() if self.service_health_registry is not None else []
             ),
+            "run_fingerprint": self.run_fingerprint,
             "review_status": "draft",
             "reviewed_by": None,
             "reviewed_at": None,
@@ -322,7 +349,8 @@ class JSONResultBuilder:
             # are queued to join it. Appending to a list is additive for
             # every existing consumer; widening a string to a list later
             # would be a breaking type change.
-            "caveats": [RESEARCH_USE_DISCLAIMER],
+            "caveats": [RESEARCH_USE_DISCLAIMER] + _unanalysed_caveat(self.vcf_records_not_analysed),
+            "vcf_records_not_analysed": self.vcf_records_not_analysed,
             # Run-level sequencing/alignment QC -- see this class's own
             # `self.qc_metrics` comment for why it belongs in the
             # document and not only in a renderer argument. `None` when
@@ -359,14 +387,75 @@ class JSONResultBuilder:
             # prints (card HUMAN-CLINICAL-report-revision-traceability-...).
             # `null` when no revision facts were supplied -- see __init__.
             "report_revision": self.report_revision,
+            # PIPE-12 (W4 closure, item 5): WHICH verified artefacts produced this result. The identity of the pinned-reference manifest
+            # (SHA-256 of its exact bytes, schema, counts) and every artefact this process verified against it -- id, digest, size, time,
+            # the manifest's evidence class and immutable reference -- via `pipeline/models/checkpoint_integrity.py::run_stamp`.
+            # A top-level key of its own, NOT inside `model_checkpoints` (whose entries other code reads field by field) and NOT part of
+            # the clinical content hash: `report/models.py::_extract_clinical_content` reads a fixed list of fields, so adding this key
+            # does not change `content_hash` for any `content_hash_version` (proved by
+            # tests/test_pipe12_w4_run_stamp.py). It does change the bytes of a NEWLY WRITTEN geper_results.json, hence the
+            # sign-off manifest's `results_json_sha256` for new runs only; documents written before this key existed are untouched.
+            # It states what GEPER verified against its own manifest, never publisher authenticity.
+            "artifact_integrity": checkpoint_integrity.run_stamp(),
         }
 
     def write(self, output_path: str) -> str:
         document = self.build()
-        with open(output_path, "w", encoding="utf-8") as fh:
-            json.dump(document, fh, indent=2, default=_json_default)
+        text = json.dumps(document, indent=2, default=_json_default)
+        # WRK-13, second line: values that only became floats through `_json_default` (numpy scalars, tensors) are
+        # invisible to the walk in build(); re-read what was actually serialised and null any NaN/Infinity literal, so the
+        # file is always strict JSON.
+        try:
+            json.dumps(document, default=_json_default, allow_nan=False)
+        except ValueError:
+            counter = {"n": 0}
+
+            def _null(_constant: str) -> None:
+                counter["n"] += 1
+                return None
+
+            document = json.loads(text, parse_constant=_null)
+            text = json.dumps(document, indent=2, default=_json_default, allow_nan=False)
+            logger.warning(
+                f"{counter['n']} non-finite number(s) (NaN/Infinity) in the results were written as null "
+                "(unavailable): they are not valid JSON and the clinical record cannot store them."
+            )
+        # PIPE-03: temp file + fsync + atomic rename. The previous `open(path, "w")` truncated the checkpoint first, so a
+        # crash or a full disk mid-write left unreadable JSON and the next resume silently started from nothing.
+        from pipeline.resume_guard import atomic_write_text
+
+        atomic_write_text(output_path, text)
         logger.info(f"Wrote JSON output to '{output_path}'.")
         return output_path
+
+
+def null_non_finite(value: Any) -> tuple:
+    """
+    WRK-13: `(copy_with_every_non_finite_float_set_to_None, how_many_were_replaced)`. Walks dicts, lists and tuples;
+    leaves everything else as it is. A NaN or Infinity cannot be stored as JSON (JSONB refuses it), and a NaN score must
+    read as UNAVAILABLE, never as a value, so None is the only honest replacement.
+    """
+    count = 0
+
+    def walk(node: Any) -> Any:
+        nonlocal count
+        if isinstance(node, float):
+            if node != node or node in (float("inf"), float("-inf")):
+                count += 1
+                return None
+            return node
+        if isinstance(node, dict):
+            return {key: walk(item) for key, item in node.items()}
+        if isinstance(node, (list, tuple)):
+            return [walk(item) for item in node]
+        return node
+
+    result = walk(value)
+    if count:
+        logger.warning(
+            f"{count} non-finite number(s) (NaN/Infinity) in the results were replaced by null (unavailable)."
+        )
+    return result, count
 
 
 def _json_default(obj: Any) -> Any:

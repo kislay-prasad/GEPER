@@ -122,6 +122,11 @@ def _admin_session(dao, conn, org_id, email):
             "VALUES (%s, %s, 'Lab technician', %s, %s)",
             (user_id, org_id, user_id, datetime.datetime(2026, 9, 1, tzinfo=timezone.utc)),
         )
+        cur.execute(
+            "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
+            "VALUES (%s, %s, 'Interpreter', %s, %s)",
+            (user_id, org_id, user_id, datetime.datetime(2026, 9, 1, tzinfo=timezone.utc)),
+        )
     conn.commit()
     return dao.login(email, org_id, "password")
 

@@ -3,7 +3,8 @@ clinical/endpoints.py
 ─────────────────────
 Clinical platform exception workflow public API.
 
-Three endpoints for exception management:
+Exception management endpoints (IDN-21: this module now also holds the session router, `GET /auth/me` and its
+siblings; the three below are the exception routes):
 1. GET /orders/{id}/exceptions — list all exceptions for an order (open + resolved)
 2. GET /exceptions/worklist — worklist of open exceptions by owner
 3. PATCH /exceptions/{id} — resolve an exception
@@ -14,14 +15,15 @@ Exception workflow vocabulary is immutable after create time:
 - owner: orderer | lab_operator (determined by reason_code)
 - status: open | resolved
 
-NOTE: These endpoints assume a SessionMiddleware or equivalent has injected
-an authenticated session into the request context. The session is used to
-enforce organisation isolation (org-scoped queries).
+NOTE: These endpoints authenticate through the `_get_session` dependency in this module (IDN-21: there is no
+SessionMiddleware): it validates the presented opaque session id through `DataAccess.session_valid`. The session is
+used to enforce organisation isolation (org-scoped queries).
 """
 
 from __future__ import annotations
 
 import os
+import threading
 import uuid
 from typing import Iterator, Optional
 
@@ -29,9 +31,11 @@ from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Response,
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from clinical import password_policy as _password_policy
 from clinical.data_access import (
     GENERIC_AUTH_ERROR,
     AuthenticationError,
+    AuthorizationError,
     DataAccess,
     IncompleteClinicianIdentityError,
     NotFoundError,
@@ -152,6 +156,110 @@ _DSN_ENV = "CLINICAL_DSN"
 _REQUEST_CONNECT_TIMEOUT_SECONDS = 5
 
 
+# AUTH-12. THE BOUND THAT WAS MISSING: AT MOST N REQUEST CONNECTIONS OPEN AT ONCE PER ROLE, PER PROCESS.
+#
+# The paragraph above records that the connect timeout bounds how LONG one anonymous request can hold a slot but not HOW MANY
+# can hold one at once: a few dozen concurrent requests, each carrying a well-formed but unknown session token, each opened its
+# own PostgreSQL connection (measured: 13.3 ms and one real connection per anonymous `GET /auth/me`), up to the framework's
+# 40-thread pool. A real pool (`psycopg_pool`) is the usual answer and is NOT used here: it is a new dependency, and a pooled
+# connection would be shared between requests, which the `transactional` decorator's per-instance state and the per-transaction
+# tenant binding were written never to see (see `_get_data_access`). This is the smaller change that gives the same guarantee the
+# register asks for -- "N anonymous requests keep PG connections <= the bound" -- and keeps ONE connection and ONE DataAccess per
+# request exactly as before: a counting gate in front of `psycopg.connect`.
+#
+# WHAT A REQUEST THAT CANNOT GET A SLOT RECEIVES: 503 with `Retry-After`, after waiting at most
+# `_REQUEST_CONNECTION_WAIT_SECONDS` (not the generic 401). The 401 is the refusal for "you have not proved who you are"; a
+# saturated process says nothing about the caller, and answering 401 would tell an honest client with a valid session to log in
+# again. The 503 discloses one fact -- this process is busy -- which depends on nothing in the database and on no account.
+#
+# THE LIMITS ARE PER PROCESS, like the login throttle: N workers multiply them by N, and the database's own `max_connections`
+# must cover (workers x (web + auth bound)) plus the worker, retention and operator connections. They are configured, never
+# guessed: unset means the defaults below, a value that is not a positive whole number refuses to start (naming the variable).
+_WEB_CONNECTIONS_ENV = "CLINICAL_MAX_WEB_CONNECTIONS"
+_AUTH_CONNECTIONS_ENV = "CLINICAL_MAX_AUTH_CONNECTIONS"
+_CONNECTION_WAIT_ENV = "CLINICAL_CONNECTION_WAIT_SECONDS"
+# 32 of the framework's 40 request threads can hold a web connection at once, which leaves threads free for the probes and the
+# login routes; 16 for the authenticator, whose work is bcrypt-bound anyway.
+_DEFAULT_MAX_WEB_CONNECTIONS = 32
+_DEFAULT_MAX_AUTH_CONNECTIONS = 16
+_REQUEST_CONNECTION_WAIT_SECONDS = 2.0
+
+
+def _positive_int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(
+            f"{name}={raw!r} is not a whole number; set a positive integer or unset it to use {default}."
+        ) from None
+    if value <= 0:
+        raise ValueError(f"{name}={value} must be a positive integer; set one or unset it to use {default}.")
+    return value
+
+
+class _ConnectionGate:
+    """A counting gate: at most `size` holders at once. `acquire` waits up to `wait_seconds`, then reports failure."""
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+        self._slots = threading.BoundedSemaphore(size)
+
+    def acquire(self, wait_seconds: float) -> bool:
+        return self._slots.acquire(timeout=wait_seconds)
+
+    def release(self) -> None:
+        self._slots.release()
+
+
+_GATES: dict[str, _ConnectionGate] = {}
+_GATES_LOCK = threading.Lock()
+
+
+def _connection_gate(role: str) -> _ConnectionGate:
+    """The process-wide gate for `role`, created on first use at the size the environment then says (so a test can set the size
+    and call `_reset_connection_gates`; a deployment sets it once, before start)."""
+    with _GATES_LOCK:
+        gate = _GATES.get(role)
+        if gate is None:
+            if role == "auth":
+                size = _positive_int_env(_AUTH_CONNECTIONS_ENV, _DEFAULT_MAX_AUTH_CONNECTIONS)
+            else:
+                size = _positive_int_env(_WEB_CONNECTIONS_ENV, _DEFAULT_MAX_WEB_CONNECTIONS)
+            gate = _GATES[role] = _ConnectionGate(size)
+        return gate
+
+
+def _reset_connection_gates() -> None:
+    """For tests: forget the gates so the next request builds them from the current environment. Nothing in a request path calls
+    this. A request that still holds a slot of an old gate releases it to that old gate, which nobody else uses."""
+    with _GATES_LOCK:
+        _GATES.clear()
+
+
+def _connection_wait_seconds() -> float:
+    raw = os.environ.get(_CONNECTION_WAIT_ENV, "").strip()
+    if not raw:
+        return _REQUEST_CONNECTION_WAIT_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{_CONNECTION_WAIT_ENV}={raw!r} is not a number of seconds.") from None
+    if not (0 <= value <= 30):
+        raise ValueError(f"{_CONNECTION_WAIT_ENV}={value} must be between 0 and 30 seconds.")
+    return value
+
+
+def _busy_refusal() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="The service is busy. Try again shortly.",
+        headers={"Retry-After": "1"},
+    )
+
+
 def _anonymous_refusal() -> HTTPException:
     """
     THE ONE REFUSAL. w132 fix B.
@@ -196,7 +304,11 @@ def _anonymous_refusal() -> HTTPException:
 
 def _get_data_access() -> Iterator[DataAccess]:
     """
-    FastAPI dependency: a DataAccess for the lifetime of ONE request.
+    FastAPI dependency: a DataAccess for the lifetime of ONE request, connected as the REQUEST role (`clinical_web`).
+
+    DATA-11 CUTOVER: the connection's tenant is bound by the database from the session token on every transaction
+    (`DataAccess(tenant_mode="web")`); this dependency never names an organisation. The credential-checking routes use
+    `_get_auth_data_access` instead, a different role on a different DSN.
 
     REQUEST-SCOPED, AND THAT IS A RULING, NOT A DEFAULT. This function used to
     raise NotImplementedError under a docstring saying "initialize DataAccess
@@ -223,7 +335,23 @@ def _get_data_access() -> Iterator[DataAccess]:
     `pool.connection()` per request -- so nothing here forecloses one. What
     must not come back is a shared, cached instance.
     """
-    dsn = os.environ.get(_DSN_ENV)
+    yield from _request_scoped_data_access("web")
+
+
+def _get_auth_data_access() -> Iterator[DataAccess]:
+    """
+    FastAPI dependency for the two LOGIN routes only: a DataAccess connected as the AUTHENTICATOR role (`clinical_auth`), the one
+    role that can verify a credential and mint a session. It is a separate dependency, on a separate DSN, so that the request-handling
+    connection can never do either (DATA-11 cutover).
+    """
+    yield from _request_scoped_data_access("auth")
+
+
+def _request_scoped_data_access(role: str) -> Iterator[DataAccess]:
+    """One connection and one DataAccess for one request, as `role` ('web' | 'auth'). See `_get_data_access`."""
+    from clinical import tenancy
+
+    dsn = tenancy.dsn_for(role)
     if not dsn:
         # w132 fix B. This used to be a 503 whose detail named CLINICAL_DSN.
         # It was a good operator error and a bad answer to an anonymous
@@ -238,6 +366,11 @@ def _get_data_access() -> Iterator[DataAccess]:
         # being told to a stranger.
         raise _anonymous_refusal()
 
+    # AUTH-12: a slot BEFORE the connection, released AFTER it is closed (or when it could not be opened).
+    gate = _connection_gate(role)
+    if not gate.acquire(_connection_wait_seconds()):
+        raise _busy_refusal()
+
     try:
         import psycopg
 
@@ -247,6 +380,7 @@ def _get_data_access() -> Iterator[DataAccess]:
             connect_timeout=_REQUEST_CONNECT_TIMEOUT_SECONDS,
         )
     except Exception:  # noqa: BLE001
+        gate.release()
         # w132 fix B, the second half. `psycopg.connect` was not wrapped, and
         # COUNTED at 9d5261b the clinical app registers no exception handler of
         # any kind — so an unreachable database reached the caller as FastAPI's
@@ -261,15 +395,40 @@ def _get_data_access() -> Iterator[DataAccess]:
         raise _anonymous_refusal()
 
     try:
-        yield DataAccess(connection)
+        yield DataAccess(connection, tenant_mode=tenancy.data_access_mode(role))
     finally:
-        connection.close()
+        try:
+            connection.close()
+        finally:
+            gate.release()
+
+
+def _credential(raw: str):
+    """
+    DATA-11 cutover: the shape check every presented session credential passes before ANY database round trip. Under the bound
+    architecture a credential is a 256-bit token (`clinical.session_tokens`); only in the explicit legacy mode is it a UUID. A
+    value of the wrong shape -- including a legacy UUID presented to a bound deployment -- is the anonymous refusal.
+    """
+    from clinical import tenancy
+
+    if tenancy.legacy_requested():
+        try:
+            return uuid.UUID(raw)
+        except ValueError:
+            raise _anonymous_refusal()
+    from clinical.session_tokens import MalformedToken, parse_token
+
+    try:
+        parse_token(raw)
+    except MalformedToken:
+        raise _anonymous_refusal()
+    return raw
 
 
 def _presented_session_id(
     authorization: str = Header(default=""),
     clinical_session: str = Cookie(default="", alias=_SESSION_COOKIE),
-) -> uuid.UUID:
+):
     """
     The opaque session id the caller presented, or 401 — AND NOTHING ELSE
     HAPPENS HERE. w132 fix B.
@@ -295,43 +454,64 @@ def _presented_session_id(
         raw = authorization[len("bearer ") :].strip()
     if not raw:
         raise _anonymous_refusal()
-
-    try:
-        return uuid.UUID(raw)
-    except ValueError:
-        raise _anonymous_refusal()
+    return _credential(raw)
 
 
-def _get_session(
-    session_id: uuid.UUID = Depends(_presented_session_id),
+PASSWORD_CHANGE_REQUIRED = "password_change_required"
+
+
+def _get_session_password_change_allowed(
+    session_id=Depends(_presented_session_id),
     dao: DataAccess = Depends(_get_data_access),
 ) -> Session:
     """
-    FastAPI dependency: the authenticated session, or 401.
+    FastAPI dependency: the authenticated session, or 401 -- and NOTHING ELSE. It does not look at `password_reset_required`.
 
-    The opaque session id is read and shape-checked by
-    `_presented_session_id`, which is declared FIRST and touches nothing --
-    see its docstring, and w132 fix B. What is left here is the half that
-    genuinely requires the database: validating the id through
-    `DataAccess.session_valid`, which refreshes the idle window and raises for
-    a session that is terminated, past its absolute cap, or idle too long.
+    AUTH-14 (founder decision): a session whose account was handed a password by an Administrator may do nothing but change that
+    password and log out. `_get_session` (below) is the dependency every other route uses and refuses such a session with a fixed 403;
+    THIS one is used by exactly two routes -- `POST /auth/password` (change-own-password) and `POST /auth/logout` -- which must stay
+    reachable, and by `_get_session` itself. A structural test pins the two names. `/auth/me` is deliberately NOT one of them: the
+    403 body already tells the client to show the change form, so no identity read is needed before the password is replaced.
 
-    EVERY FAILURE RETURNS THE SAME MESSAGE. A malformed id, an unknown id, an
-    expired one and a terminated one are indistinguishable to the caller --
-    `data_access.GENERIC_AUTH_ERROR`, which that module already uses for
-    exactly this reason. Distinguishing them would tell an unauthenticated
-    caller which session ids exist. Since w132 the same object also answers an
-    unconfigured and an unreachable database, so the STATUS does not
-    discriminate either.
+    The opaque session id is read and shape-checked by `_presented_session_id`, which is declared FIRST and touches nothing -- see its
+    docstring, and w132 fix B. What is left here is the half that genuinely requires the database: validating the id through
+    `DataAccess.session_valid`, which refreshes the idle window and raises for a session that is terminated, past its absolute cap,
+    or idle too long.
 
-    Depends on `_get_data_access`, so within one request the session lookup
-    and the endpoint body share one connection and one transaction: FastAPI
-    caches a dependency's result per request, so this does not open a second.
+    EVERY FAILURE RETURNS THE SAME MESSAGE. A malformed id, an unknown id, an expired one and a terminated one are indistinguishable to
+    the caller -- `data_access.GENERIC_AUTH_ERROR`. Distinguishing them would tell an unauthenticated caller which session ids exist.
+    Since w132 the same object also answers an unconfigured and an unreachable database, so the STATUS does not discriminate either.
+
+    Depends on `_get_data_access`, so within one request the session lookup and the endpoint body share one connection and one
+    transaction: FastAPI caches a dependency's result per request, so this does not open a second.
     """
     try:
         return dao.session_valid(session_id)
     except AuthenticationError:
         raise _anonymous_refusal()
+
+
+def _get_session(
+    session: Session = Depends(_get_session_password_change_allowed),
+    dao: DataAccess = Depends(_get_data_access),
+) -> Session:
+    """
+    FastAPI dependency: the authenticated session whose account may use the service normally, or 401, or 403 `password_change_required`.
+
+    The 401 half is `_get_session_password_change_allowed` (the whole of the old `_get_session`, see there). The 403 half is AUTH-14's
+    ENFORCED PASSWORD RESET BEFORE NORMAL ACCESS, in the one place every route's session passes through: when the account's
+    `password_reset_required` is set, the answer is 403 with the FIXED body `{"detail": "password_change_required"}` and the route body
+    never runs, in the legacy and the bound (web) mode alike (the request role can read the flag, nothing else about the credential).
+    The check is a no-op while the policy pin is off (the older suites; production default ON, `password_policy`).
+    """
+    if _password_policy.PASSWORD_POLICY_ENFORCED:
+        try:
+            required = dao.password_change_required(session)
+        except AuthenticationError:
+            raise _anonymous_refusal()
+        if required:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=PASSWORD_CHANGE_REQUIRED)
+    return session
 
 
 def _clear_session_cookie(response: Response, name: str, path: str) -> None:
@@ -398,7 +578,7 @@ INCOMPLETE_IDENTITY = "incomplete_clinician_identity"
     summary="The authenticated STAFF caller's own user and organisation",
     responses={401: {"model": ErrorResponse, "description": "Not authenticated"}},
 )
-async def staff_me(session: Session = Depends(_get_session)) -> CallerIdentity:
+def staff_me(session: Session = Depends(_get_session)) -> CallerIdentity:
     """Answers from the session alone. A tool that has just logged in over HTTP learns its own
     `user_id` here (the login response has no body). There is no parameter, so it cannot be pointed
     at anybody else."""
@@ -414,7 +594,7 @@ async def staff_me(session: Session = Depends(_get_session)) -> CallerIdentity:
         409: {"model": IncompleteIdentityResponse, "description": "The user record lacks a printed-identity field"},
     },
 )
-async def staff_signing_identity(
+def staff_signing_identity(
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
 ):
@@ -444,8 +624,8 @@ async def staff_signing_identity(
         401: {"model": ErrorResponse, "description": "Not authenticated"},
     },
 )
-async def staff_logout(
-    session: Session = Depends(_get_session),
+def staff_logout(
+    session: Session = Depends(_get_session_password_change_allowed),  # AUTH-14: a session that must change its password may still log out
     dao: DataAccess = Depends(_get_data_access),
 ) -> Response:
     """
@@ -488,7 +668,7 @@ async def staff_logout(
         500: {"model": ErrorResponse, "description": "Server error"},
     },
 )
-async def get_exceptions_for_order(
+def get_exceptions_for_order(
     order_id: str,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -567,6 +747,11 @@ async def get_exceptions_for_order(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Order not found",
         )
+    except AuthorizationError:
+        # AUTH-01: the role gate lives in the DAO and runs before any row is read, so this says nothing about the target.
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="You do not have permission to perform this action."
+        )
     except HTTPException:
         raise
     except Exception as e:
@@ -586,7 +771,7 @@ async def get_exceptions_for_order(
         500: {"model": ErrorResponse, "description": "Server error"},
     },
 )
-async def get_exceptions_worklist(
+def get_exceptions_worklist(
     owner: str,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -651,8 +836,16 @@ async def get_exceptions_worklist(
 
         return result
 
+    except AuthorizationError:
+        # AUTH-01: the role gate lives in the DAO and runs before any row is read, so this says nothing about the target.
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="You do not have permission to perform this action."
+        )
     except HTTPException:
         raise
+    except ValueError as e:
+        # AUTH-09 follow-up: a value the database cannot take (NUL byte, over-long owner) is the caller's, not a server fault.
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -671,7 +864,7 @@ async def get_exceptions_worklist(
         500: {"model": ErrorResponse, "description": "Server error"},
     },
 )
-async def resolve_exception(
+def resolve_exception(
     exception_id: str,
     body: ResolutionRequest,
     session: Session = Depends(_get_session),
@@ -715,6 +908,14 @@ async def resolve_exception(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="resolution_note is required",
+        )
+
+    from clinical.models.exception import ResolutionAction
+
+    if body.resolution_action not in {a.value for a in ResolutionAction}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"resolution_action must be one of {sorted(a.value for a in ResolutionAction)}",
         )
 
     try:
@@ -774,11 +975,20 @@ async def resolve_exception(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Exception {exception_id} not found",
         )
+    except AuthorizationError:
+        # AUTH-01: the role gate lives in the DAO and runs before any row is read, so this says nothing about the target.
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="You do not have permission to perform this action."
+        )
     except HTTPException:
         # Do not re-wrap. Wrapping turned the handler's own 404 and its own 500
         # into "Error resolving exception: 500: ...", which is how one half of
         # the existence oracle got its distinctive wording.
         raise
+    except ValueError as e:
+        # AUTH-09 follow-up: an unknown action, an over-long or NUL note: fixed-text messages that never echo the value, raised
+        # by the DAO after its role gate. (The 404/403 branches above already answered anything about the TARGET.)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
         # w129 GAP-2, second half. THE TYPE, NEVER THE TEXT.
         #

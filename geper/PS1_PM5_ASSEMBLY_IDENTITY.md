@@ -155,17 +155,78 @@ shown. Changing this would alter existing hashes or require a new hash version, 
 (`test_known_limitation_a_not_evaluated_criterions_exclusion_note_is_not_in_the_hash`); the separate task must update
 that test together with its hash-version decision.
 
-## GRCh37 full-engine validation: still open
+## GRCh37 full-engine validation (BRCA1 codon 24, real recorded data)
 
-The tests use real ClinVar records (frozen esummary entries with ClinVar's own GRCh37 and GRCh38 placements) and the real
-`ClinVarClient`, `InterpretationEngine`, report and hash chain, but the engine's query-context step
-(`ACMGRuleEngine._ps1_pm5_query_context`) is stubbed on GRCh37 because the repository holds **no GRCh37 transcript
-structure**: the transcript fixtures (`ps1_pm5_transcript.json`, `pvs1_transcripts.json`, the Ensembl cache record) are
-GRCh38, the local Ensembl cache is GRCh38-only, and `testdata/known_variants_grch37.vcf` carries three variants but no
-transcript or protein consequence. A full GRCh37 run needs a frozen, provenance-recorded GRCh37 Ensembl transcript
-(exon/CDS coordinates and CDS sequence for a gene with ClinVar records in the fixtures, e.g. TP53 NM_000546) plus the
-GRCh37 reference alleles at the query coordinates; they cannot be derived by liftover. Until that fixture exists this
-remains an explicit unresolved validation item, and nothing here claims full-engine GRCh37 validation.
+`tests/test_c3_grch37_full_engine.py` runs the real engine class (`GeperPipeline`, `assembly="GRCh37"`) from a GRCh37 VCF
+to the Markdown/PDF/JSON reports, sign-off with content hash, and LIMS JSON/CSV, with `_ps1_pm5_query_context` **not**
+stubbed. Every HTTP response is a recorded real response (or a lossless slice of one) from
+`tests/fixtures/c3_grch37_brca1_capture/` (provenance, hashes, the minimisation of the ClinVar efetch XML and licensing notes in its `PROVENANCE.md`; the submitter free text of the original response is not shipped); an unrecorded
+request aborts the run. Four real ClinVar missense variants at BRCA1 p.Cys24, with ClinVar's own GRCh37 placements
+(never converted) and the REF allele checked against recorded GRCh37 sequence:
+
+| Query | GRCh37 17:pos REF>ALT | Own ClinVar record | PS1 | PM5 |
+|---|---|---|---|---|
+| c.70T>A p.Cys24Ser | 41276044 A>T | VCV000638952 | not triggered | triggered |
+| c.71G>A p.Cys24Tyr | 41276043 C>T | VCV000055678 | not triggered | triggered |
+| c.71G>C p.Cys24Ser | 41276043 C>G | VCV000868780 | triggered (anchor VCV000638952) | triggered |
+| c.70T>C p.Cys24Arg | 41276044 A>G | VCV000055674 | not triggered | triggered |
+
+For every query the own record is excluded from PS1, is in no PS1/PM5 anchor list, and is cited as an anchor in no report
+format (the production `geper_report.md`, a render of the signed document, both PDFs, LIMS JSON/CSV). A GRCh38 control (same
+queries) gives the same PS1/PM5 outcomes and classifications.
+
+**Which identity path this validates.** `identify_record` first excludes a record whose ClinVar UID the variant-level lookup
+confirmed for this variant (`own_record_confirmed_by_variant_level_lookup`), and only then compares coordinates in the run's
+build (`own_record_same_position_and_alleles`). In the default run all four own records are caught by the UID path, so that
+run alone would not detect a regression in the GRCh37 coordinate comparison. The coordinate path is validated separately on
+the same recorded data: offline, by `identify_record` on the real recorded codon-24 matches with no UID shortcut (own record
+by its GRCh37 placement only; GRCh38 coordinates on a GRCh37 run never match), and end to end, by a second GRCh37 run in which
+`ACMGRuleEngine._own_clinvar_uids` is patched to return nothing (a test-only patch, `--bypass-own-uid-shortcut`). Re-introducing
+the pre-C3 comparison (GRCh38 SPDI position on a GRCh37 run) makes both fail; the unit tests in
+`tests/test_ps1_pm5_assembly_identity.py` also cover it.
+
+**Pre-C3 comparison (manual, outside the automated tests).** The pre-C3 code (`26864ae`, exported with `git archive` to a
+scratch directory, with these test files copied in) run on the same GRCh37 recordings cites the query's own record as the PS1
+anchor for V1, V2 and V4 (V3's own record has one star and is below the anchor threshold). This was observed once during the
+review; it is not part of the test suite.
+
+**What is mocked, disabled or different** (full list in the test module's docstring):
+- Unrelated evidence stages are off through the existing flags; ClinGen runs offline; `GENE=BRCA1` is supplied in the VCF
+  because the GRCh37 gene-overlap fallback is a separate finding (the unhinted GRCh37 gene path is not validated).
+- BLAST is off (`ai_only=True`), as are the BLAST disk cache and the BLAST, MMSplice and Ensembl batch sequence prefetches;
+  AI-model weights are not loaded; the Ensembl release provenance call is stubbed; the sequence flank is 200 bp.
+- dbSNP is stubbed (not found). This reaches PS1/PM5's inputs: with no rsID the engine's ClinVar lookup by rsID never runs,
+  so the variant-level records, and the own-record UIDs PS1/PM5 receive, come from the positional search alone.
+- Caches: a fresh `GEPER_CACHE_DIR` per run, every `*_CACHE_DISK_PATH` empty (in-memory caches only); asserted per run.
+- Network: the driver runs without proxy variables and refuses every connection and name lookup outside the replay;
+  asserted per run (no unrecorded request, no network access attempt).
+- GRCh38 control: the transcript comes from a local Ensembl dataset built from the repository's GRCh38 GTF/CDS fixtures
+  (ENST00000357654, source `ensembl_gtf_cache`) rather than the Ensembl API path of the GRCh37 run (ENST00000471181); the
+  ClinVar `esearch` is derived from frozen records (SNVs only) and the ClinVar records are the frozen c2 fixture (6 codon-24
+  records, not the 9 of the GRCh37 capture). It shows build consistency at codon 24, not a like-for-like network path.
+
+Not validated here: the unhinted GRCh37 gene-resolution path, the rsID route into ClinVar, the batch sequence prefetch, the
+`ref_mismatch`/`unverified` identity outcomes on real GRCh37 data (unit-tested only), codons from 1453 on, other consumers of
+the assembly string, and clinical validity.
+
+**Observed, not changed (production behaviour):**
+- The reports state nothing about the own-record exclusion: it is recorded only in `geper_results.json`
+  (`details.excluded_records`, `caveats_checked`); the Markdown, PDFs and LIMS outputs simply do not cite the record. The
+  tests require the JSON record and do not assert either way about the reports' wording.
+- `review.signoff.approve` rewrites `geper_results.json` and regenerates both PDFs but does not re-render
+  `geper_report.md`, so after sign-off that file still carries the draft banner.
+
+### Transcript-scope finding (documented, not fixed)
+
+On GRCh37 the engine selects the canonical transcript **ENST00000471181** (1884 aa; Ensembl RefSeq cross-reference
+NM_007300.3), whereas ClinVar numbers codons on **NM_007294.4** (ENST00000357654, 1863 aa; the GRCh38 MANE Select). The two
+recorded CDS translate to proteins that are identical for residues 1-1452 and differ from residue 1453 (21 additional
+residues in ENST00000471181), so codon numbers can differ from 1453 onward. That the engine's consequence equals ClinVar's
+protein change was verified only at codons 24, 372 and 411, and nothing is inferred beyond those. By code reading, PS1/PM5
+compare the records found at the codon's genomic positions by amino acid, not by codon number, so beyond 1453 the
+difference would mainly affect reported codon numbers and HGVS; this is not tested. The engine reports HGVS c. on the ENST
+accession (for example `ENST00000471181:c.71G>A`). This is a separate audit item (transcript selection and HGVS generation
+are out of scope for C3).
 
 ## Not part of this change
 

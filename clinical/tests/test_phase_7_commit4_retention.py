@@ -129,6 +129,11 @@ def _admin_session(dao, conn, org_id, email):
             "VALUES (%s, %s, 'Lab technician', %s, %s)",
             (user_id, org_id, user_id, datetime.datetime(2026, 9, 1, tzinfo=timezone.utc)),
         )
+        cur.execute(
+            "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
+            "VALUES (%s, %s, 'Interpreter', %s, %s)",
+            (user_id, org_id, user_id, datetime.datetime(2026, 9, 1, tzinfo=timezone.utc)),
+        )
         # w129 phase B: create_amendment now requires Approver, the way
         # _approve_report always has. This file's subject is RETENTION and
         # tombstone cascade, not authority: it needs an amendment and its
@@ -696,6 +701,10 @@ class TestPurgeSkipsRowsWithNoResolvedRetentionDays:
         _release(conn, session_a, chain["report_id"], NOW - timedelta(days=3650))
 
         with conn.cursor() as cur:
+            # Legacy-data simulation. Migration 0017 (DATA-09/DATA-11) makes retention_days write-once for every role, so
+            # a row that carries NULL can now only exist from before that migration. The test connection is the
+            # superuser; disabling user triggers for this one transaction recreates that legacy row.
+            cur.execute("SET LOCAL session_replication_role = replica")
             cur.execute("UPDATE reports SET retention_days = NULL WHERE id = %s", (chain["report_id"],))
         conn.commit()
 

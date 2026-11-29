@@ -40,10 +40,15 @@ from typing import Any, Dict, List, Optional
 import os
 
 from component_identity import COMPONENT_NAME, SHORT_NAME
+from review import manifest_signing as _signing
+from review import revocation as _revocation
 from review.signoff import ClinicalCredentials
 from review.signoff import approve as _approve
+from review.signoff import finalise as _finalise
 from review.signoff import list_pending as _list_pending
 from review.signoff import override as _override
+from review.signoff import prepare as _prepare
+from review.signoff import record_presented_artifacts as _record_presented_artifacts
 from review.signoff import refresh_revision as _refresh_revision
 from review.signoff import withdraw as _withdraw
 from review.signoff_status import format_text as format_status
@@ -199,12 +204,49 @@ def build_arg_parser() -> argparse.ArgumentParser:
     approve_parser.add_argument("--hospital", help='Hospital/lab name, e.g. "AIIMS Delhi".')
     approve_parser.add_argument(
         "--reason",
-        help="The signatory's stated grounds for concurring. REQUIRED for a run linked to a "
-        "clinical record (one carrying clinical_link.json), where it is recorded as the "
-        "'sole_signatory' claim's reason. Ignored for an unlinked run.",
+        help="No longer used by approve: on a run linked to a clinical record the stated grounds are recorded by "
+        "`prepare --reason` (the Interpreter), and a DIFFERENT person approves. Accepted and ignored.",
     )
     _add_clinical_arguments(approve_parser)
     _add_clinical_url_argument(approve_parser)
+
+    prepare_parser = subparsers.add_parser(
+        "prepare",
+        help="Mandatory two-person approval, step 1 (an Interpreter): record your concurrence and submit the linked "
+        "clinical report for review. A DIFFERENT person who holds the Approver role then runs `approve`.",
+    )
+    prepare_parser.add_argument(
+        "--output-dir", required=True, help=f"A {SHORT_NAME} --output-dir linked to a clinical record."
+    )
+    prepare_parser.add_argument(
+        "--reason",
+        required=True,
+        help="Your stated grounds for concurring with the interpretation (recorded on the claim).",
+    )
+    _add_clinical_arguments(prepare_parser)
+    _add_clinical_url_argument(prepare_parser)
+
+    finalise_parser = subparsers.add_parser(
+        "finalise",
+        help="RPT-01 recovery: for a linked run whose clinical report you already approved, fetch the final signed report "
+        "the clinical service generated and stored, verify it byte for byte and publish it here.",
+    )
+    finalise_parser.add_argument(
+        "--output-dir", required=True, help=f"A {SHORT_NAME} --output-dir linked to an approved clinical record."
+    )
+    _add_clinical_arguments(finalise_parser)
+    _add_clinical_url_argument(finalise_parser)
+
+    record_parser = subparsers.add_parser(
+        "record-artifacts",
+        help="RPT-01, after `approve`: record the hashes of the signed results JSON and both PDFs that were presented, on the "
+        "linked clinical report. Run by the Approver who signed.",
+    )
+    record_parser.add_argument(
+        "--output-dir", required=True, help=f"A signed {SHORT_NAME} --output-dir linked to a clinical record."
+    )
+    _add_clinical_arguments(record_parser)
+    _add_clinical_url_argument(record_parser)
 
     override_parser = subparsers.add_parser(
         "override",
@@ -234,6 +276,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     list_parser.add_argument(
         "--all", action="store_true", dest="show_all", help="Also list REVIEWED runs (default: DRAFT only)."
     )
+    # RPT-13: a retraction is held only by the clinical service; the signed files on disk cannot show it. With
+    # --clinical-email each listed linked run's retraction is read from the service now; without it the `retraction`
+    # column says "unknown" for a linked run (or "retracted" when the run's own last refresh recorded one).
+    _add_clinical_arguments(list_parser)
+    _add_clinical_url_argument(list_parser)
 
     withdraw_parser = subparsers.add_parser(
         "withdraw",
@@ -286,11 +333,116 @@ def build_arg_parser() -> argparse.ArgumentParser:
     status_parser.add_argument("--json", action="store_true", dest="as_json", help="Print the classification as JSON.")
     _add_clinical_arguments(status_parser)
     _add_clinical_url_argument(status_parser)
+
+    # RPT-22 (founder decision): digitally signed local run manifests. The signing key lives OUTSIDE the run directory
+    # ($SIGNOFF_SIGNING_KEY_DIR or --key-dir). See review/manifest_signing.py for the rules and their limits.
+    signing_parser = subparsers.add_parser(
+        "signing",
+        help="Manage the keys that sign sign-off manifests (RPT-22): generate-key, rotate, revoke, list, verify-run. The key "
+        "directory is kept OUTSIDE every run directory; there is no switch that turns signing or verification off.",
+    )
+    signing_sub = signing_parser.add_subparsers(dest="signing_command", required=True)
+
+    def _key_dir_argument(sub: argparse.ArgumentParser) -> None:
+        sub.add_argument(
+            "--key-dir",
+            default=None,
+            help=f"The key directory (default: the environment variable {_signing.KEY_DIR_ENV}). Must NOT be inside, or contain, a "
+            "run directory; the private key file must be mode 0600.",
+        )
+
+    gen = signing_sub.add_parser("generate-key", help="Create the key directory, the first ACTIVE key and the trusted-keys registry.")
+    _key_dir_argument(gen)
+    rot = signing_sub.add_parser(
+        "rotate",
+        help="Make a NEW key active and RETIRE the old one (it still verifies what it signed before; it never signs again).",
+    )
+    _key_dir_argument(rot)
+    rev = signing_sub.add_parser(
+        "revoke",
+        help="Revoke a key: manifests it signed AT OR AFTER now are refused; earlier ones still verify (with a warning) unless "
+        "--compromised, which refuses everything it ever signed.",
+    )
+    rev.add_argument("key_id")
+    rev.add_argument("--reason", required=True, help="Why the key is revoked (recorded in the registry).")
+    rev.add_argument(
+        "--compromised",
+        action="store_true",
+        help="The key was lost or stolen: nothing signed by it is trusted, whatever its signing time says (a thief can back-date).",
+    )
+    _key_dir_argument(rev)
+    lst = signing_sub.add_parser("list", help="List the keys in the trusted-keys registry (no private material is printed).")
+    _key_dir_argument(lst)
+    ver = signing_sub.add_parser(
+        "verify-run",
+        help="Verify one run directory: the manifest's signature and key status, the files against the manifest, and any "
+        "revocation notice. Read-only. Exit 0 = all good, 20 = refused.",
+    )
+    ver.add_argument("run_dir", help=f"An existing {SHORT_NAME} run directory.")
+    _key_dir_argument(ver)
     return parser
 
 
+def _run_signing_command(args: argparse.Namespace) -> int:
+    """RPT-22: the `signing` subcommands. Raises `SignoffError` (via `ManifestSignatureError`) on a refusal; the caller maps it to 1."""
+    import json as _json
+
+    key_dir = getattr(args, "key_dir", None) or _signing.configured_key_dir()
+    if not key_dir:
+        raise SignoffError(f"No key directory: pass --key-dir or set {_signing.KEY_DIR_ENV}. Nothing has been changed.")
+    command = args.signing_command
+    if command == "generate-key":
+        key_id = _signing.generate_key(key_dir)
+        print(f"Created the first active signing key {key_id} in '{key_dir}'. Back the directory up OFF the run machines; "
+              "never place it inside a run directory.")
+    elif command == "rotate":
+        new, old = _signing.rotate_key(key_dir)
+        print(f"Rotated: new active key {new}; retired key {old or '(none)'} (it still verifies what it signed, never signs again).")
+    elif command == "revoke":
+        _signing.revoke_key(key_dir, args.key_id, reason=args.reason, compromised=args.compromised)
+        print(
+            f"Revoked key {args.key_id}"
+            + (" as COMPROMISED: nothing it signed is trusted." if args.compromised else ": manifests it signed from now on are refused.")
+            + " If it was the active key there is no active key until `rotate` or `generate-key`."
+        )
+    elif command == "list":
+        for entry in _signing.load_registry(key_dir)["keys"]:
+            print(
+                f"{entry.get('key_id')}  {entry.get('status'):8}  valid_from={entry.get('valid_from')}  "
+                f"retired_at={entry.get('retired_at')}  revoked_at={entry.get('revoked_at')}  compromised={entry.get('compromised')}"
+            )
+    elif command == "verify-run":
+        from review.signoff import _load_document, _publication_problems, _require_results
+
+        report: Dict[str, Any] = {"run_dir": args.run_dir}
+        revoked = _revocation.revocation_state(args.run_dir)
+        report["revocation"] = revoked
+        try:
+            check = _signing.verify_manifest_file(args.run_dir)
+            report["manifest_signature"] = {
+                "verified": True,
+                "key_id": check.key_id,
+                "key_status": check.key_status,
+                "signed_at": check.signed_at,
+                "warnings": list(check.warnings),
+            }
+        except _signing.ManifestSignatureError as exc:
+            report["manifest_signature"] = {"verified": False, "reason_code": exc.code, "message": str(exc)}
+        problems: List[str] = []
+        try:
+            problems = _publication_problems(args.run_dir, _load_document(_require_results(args.run_dir)))
+        except SignoffError as exc:
+            problems = [f"run_unreadable: {exc}"]
+        report["publication_problems"] = problems
+        ok = report["manifest_signature"]["verified"] and not problems and not revoked["revoked"]
+        report["result"] = "OK" if ok else "REFUSED"
+        print(_json.dumps(report, indent=2, sort_keys=True, default=str))
+        return 0 if ok else 20
+    return 0
+
+
 def _print_pending_table(rows: List[Dict[str, Any]]) -> None:
-    headers = ("output_dir", "report_date", "num_variants", "has_conflicting_evidence", "status")
+    headers = ("output_dir", "report_date", "num_variants", "has_conflicting_evidence", "status", "retraction")
     if not rows:
         print("No matching runs found.")
         return
@@ -300,6 +452,12 @@ def _print_pending_table(rows: List[Dict[str, Any]]) -> None:
     print("-+-".join("-" * widths[h] for h in headers))
     for row in rows:
         print(" | ".join(str(row.get(h, "")).ljust(widths[h]) for h in headers))
+    if any(row.get("retraction") == "unknown" for row in rows):
+        print(
+            "\nretraction 'unknown': the run is linked to a clinical record and a retraction is held only by the clinical "
+            "service; the signed files on disk cannot show one. Pass --clinical-email (password in the environment variable "
+            "named by --clinical-password-env) to read it now, or run `status` on the run."
+        )
 
 
 def _require_typed_identity_when_unlinked(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -365,6 +523,28 @@ def main(argv: Optional[List[str]] = None) -> int:
                 clinical_url=args.clinical_url,
             )
             print(f"Approved. Manifest: {manifest}")
+        elif args.command == "prepare":
+            record = _prepare(
+                output_dir=args.output_dir,
+                clinical_credentials=_clinical_credentials(args),
+                clinical_reason=args.reason,
+                clinical_url=args.clinical_url,
+            )
+            print(f"Prepared and submitted for review: {record}")
+        elif args.command == "finalise":
+            manifest = _finalise(
+                output_dir=args.output_dir,
+                clinical_credentials=_clinical_credentials(args),
+                clinical_url=args.clinical_url,
+            )
+            print(f"Final signed report published. Manifest: {manifest}")
+        elif args.command == "record-artifacts":
+            record = _record_presented_artifacts(
+                output_dir=args.output_dir,
+                clinical_credentials=_clinical_credentials(args),
+                clinical_url=args.clinical_url,
+            )
+            print(f"Presented artefacts recorded: {record}")
         elif args.command == "override":
             record = _override(
                 output_dir=args.output_dir,
@@ -377,7 +557,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
             print(f"Override applied: {record}")
         elif args.command == "list-pending":
-            rows = _list_pending(search_root=args.search_root, show_all=args.show_all)
+            rows = _list_pending(
+                search_root=args.search_root,
+                show_all=args.show_all,
+                clinical_credentials=_clinical_credentials(args),
+                clinical_url=args.clinical_url,
+            )
             _print_pending_table(rows)
         elif args.command == "withdraw":
             result = _withdraw(
@@ -395,6 +580,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 clinical_url=args.clinical_url,
             )
             print(f"Current-status copy written (signed originals untouched): {result}")
+        elif args.command == "signing":
+            return _run_signing_command(args)
         elif args.command == "status":
             result = _run_status(
                 args.run_dir,

@@ -1,0 +1,33 @@
+{
+  "_comment": "The expected configuration of the final-artefact bucket. Read by `scripts/run_artifact_store_contract.py doctor` and mirrored in README.md. Status values the doctor can give each item: PASS, FAIL, WARN, UNKNOWN (the caller lacked the s3 read action; the action is named). Nothing here is applied by GEPER: the infrastructure owner creates the bucket.",
+  "created_with_object_lock_enabled": {"expected": true, "why": "Object Lock can only be enabled at bucket creation (or by AWS Support on an existing versioned bucket); the doctor checks the result, not the history.", "severity": "FAIL"},
+  "versioning": {"expected": "Enabled", "why": "the database pins a VERSION ID per object; without versioning there is none and S3ObjectStore refuses to write.", "severity": "FAIL"},
+  "object_lock": {
+    "enabled": true,
+    "default_retention": {
+      "recommended": true,
+      "mode_must_equal_CLINICAL_ARTIFACT_LOCK_MODE": true,
+      "days_at_least_CLINICAL_ARTIFACT_STAGING_RETENTION_DAYS": true,
+      "why": "the application always writes an explicit per-object retention; a default retention is a net under any other write path. NOT recommended on the throw-away contract-test bucket in COMPLIANCE mode (undeletable).",
+      "severity_when_absent": "WARN",
+      "severity_when_mismatched": "FAIL"
+    },
+    "severity": "FAIL"
+  },
+  "public_access_block": {"BlockPublicAcls": true, "IgnorePublicAcls": true, "BlockPublicPolicy": true, "RestrictPublicBuckets": true, "severity": "FAIL", "note": "also set at ACCOUNT level; the doctor can see the bucket level only"},
+  "ownership_controls": {"ObjectOwnership": "BucketOwnerEnforced", "why": "ACLs are disabled; the bucket policy and IAM are the only access control", "severity": "WARN"},
+  "encryption": {"SSEAlgorithm": "aws:kms", "kms_master_key_id_required": true, "BucketKeyEnabled": true, "severity": "FAIL", "note": "GEPER sends no SSE parameters and relies on this default; the KMS key policy is in kms_key_policy.json"},
+  "bucket_policy": {
+    "must_deny_insecure_transport": true,
+    "must_deny_delete_and_bypass_for_everyone_but_break_glass": true,
+    "must_not_allow_any_principal_outside_the_account": true,
+    "severity": "FAIL"
+  },
+  "lifecycle": {
+    "no_expiration_rule_enabled": true,
+    "why": "a lifecycle rule cannot expire a version while it is locked, but it adds delete markers on current versions and removes non-current versions the moment their lock lapses; the erasure policy (DBP-18/21) is undecided, so none may exist. AbortIncompleteMultipartUpload is allowed and recommended (7 days).",
+    "severity": "FAIL"
+  },
+  "logging": {"server_access_logging_or_cloudtrail_data_events": true, "severity": "WARN", "note": "the doctor can see only server access logging; CloudTrail S3 data events (PutObjectRetention, PutObjectLegalHold, DeleteObjectVersion attempts) must be confirmed by the infrastructure owner"},
+  "replication": {"informational": true, "note": "if replication or AWS Backup copies this bucket, whether VERSION IDS survive is UNVERIFIED (S3_OBJECT_LOCK_VERIFICATION_PLAN.md item R-7); the database pins them. scripts/dr_verify_artifacts.py remap covers the case where they do not."}
+}

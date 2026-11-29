@@ -44,6 +44,12 @@ the file rather than decoration:
      permanent and re-runnable instead of a one-off observation by whoever
      wrote it.
 
+DATA-11 CUTOVER (migration 0023). The application role under test is now `clinical_web` -- the role that serves requests -- bound to a
+tenant exactly as the application binds it (a real session token through `bind_tenant`, one transaction per statement), and
+`clinical_retention` is bound with `bind_retention_tenant`. The legacy `clinical_app` login is exercised in
+test_stab_data11_application_cutover.py, which asserts it can read and change nothing. Variable and fixture names (`app_conn`) keep
+their old spelling so that the privilege assertions below are unchanged: a refusal is still a refusal, a permitted write still lands.
+
 THIS FILE TESTS THE GRANT BLOCK. IT DOES NOT ADJUST IT. If an assertion here
 fails, the finding is that the privilege boundary is not what the schema claims
 -- which is a finding to report, not a test to soften.
@@ -68,7 +74,8 @@ SCHEMA_PATH = __import__("pathlib").Path(__file__).parent.parent / "schema.sql"
 # for a real one if it is ever read out of context.
 _LOCAL_TEST_PASSWORD = "not-a-secret-local-test-only"
 
-_ROLES = ("clinical_app", "clinical_retention")
+# MIGRATION 0024 (hospital onboarding): the sixth role, the operator plane (5 -> 6 roles). It is created with a LOGIN and a scratch password like the others.
+_ROLES = ("clinical_app", "clinical_retention", "clinical_web", "clinical_worker", "clinical_auth", "clinical_platform")
 
 # The append-only tables. clinical_app may SELECT and INSERT; UPDATE and
 # DELETE are revoked from it and from PUBLIC.
@@ -159,8 +166,35 @@ DELETE_REVOKED = (
 # exclusions mean different things and a reader must not have to guess which.
 COLUMN_SCOPED_FOR_APP = ("reports",)
 
-UPDATE_STILL_PERMITTED = tuple(t for t in DELETE_REVOKED if t not in INSERT_ONLY_FOR_APP + COLUMN_SCOPED_FOR_APP)
-assert len(UPDATE_STILL_PERMITTED) == 16, UPDATE_STILL_PERMITTED
+# DATA-09 / DATA-11 (migration 0017, founder-approved least privilege). Three more tables left the blanket probe:
+#   * consents and orders: clinical_app's UPDATE is now column-scoped to exactly the columns the application writes
+#     (consents: withdrawn_at, withdrawn_by, superseded_by; orders: state, placed_at, cancelled_at);
+#   * exception_events: append-only, UPDATE revoked outright.
+# Their permitted and refused directions are asserted per column in TestNothingDeletes (the 0017 cases), which is stronger
+# than the `SET first_column = first_column` probe this list feeds.
+NARROWED_BY_0017_COLUMN_SCOPED = ("consents", "orders")
+NARROWED_BY_0017_APPEND_ONLY = ("exception_events",)
+
+# DATA-11 follow-up (migration 0021): users, samples and exceptions are column-scoped too (and row-level-security bound; see
+# test_stab_data11_tenant_isolation.py for the per-column and per-tenant assertions).
+NARROWED_BY_0021_COLUMN_SCOPED = ("users", "samples", "exceptions")
+
+# DATA-11 (migration 0022): the request-handling role holds NO privilege on the session and second-factor tables at all; sessions are
+# minted and ended only through definer functions. Asserted as refusals in TestNothingDeletes below and in the cutover suite.
+CREDENTIAL_TABLES_WITHDRAWN_BY_0022 = ("sessions", "totp_backup_codes")
+
+UPDATE_STILL_PERMITTED = tuple(
+    t
+    for t in DELETE_REVOKED
+    if t
+    not in CREDENTIAL_TABLES_WITHDRAWN_BY_0022
+    + INSERT_ONLY_FOR_APP
+    + COLUMN_SCOPED_FOR_APP
+    + NARROWED_BY_0017_COLUMN_SCOPED
+    + NARROWED_BY_0017_APPEND_ONLY
+    + NARROWED_BY_0021_COLUMN_SCOPED
+)
+assert len(UPDATE_STILL_PERMITTED) == 8, UPDATE_STILL_PERMITTED
 assert len(DELETE_REVOKED) == 19, DELETE_REVOKED
 assert set(INSERT_ONLY_FOR_APP) <= set(DELETE_REVOKED), INSERT_ONLY_FOR_APP
 assert set(COLUMN_SCOPED_FOR_APP) <= set(DELETE_REVOKED), COLUMN_SCOPED_FOR_APP
@@ -181,8 +215,27 @@ def _connect_as(role: str):
     return psycopg.connect(DSN, user=role, password=_LOCAL_TEST_PASSWORD, autocommit=True)
 
 
+ROLLBACK_0023 = (
+    __import__("pathlib").Path(__file__).parent.parent
+    / "migrations_rollback"
+    / "0023_application_cutover_legacy_role_retirement.rollback.sql"
+)
+# MIGRATION 0024 (hospital onboarding) sits on top of 0023: the pre-cutover state is reached by rolling back 0024 first, then 0023 (reverse order)
+ROLLBACK_0024 = (
+    __import__("pathlib").Path(__file__).parent.parent
+    / "migrations_rollback"
+    / "0024_platform_operators_and_onboarding.rollback.sql"
+)
+
+
+def precutover(request) -> bool:
+    """A module opts into the state BEFORE the cutover migration (0022 applied, 0023 not) with `PRECUTOVER_STATE = True`: the legacy
+    roles then still hold what they held, which is what the 0021/0022 evidence tests exercise. Everything else runs on the final schema."""
+    return bool(getattr(request.module, "PRECUTOVER_STATE", False))
+
+
 @pytest.fixture()
-def conn():
+def conn(request):
     """Superuser connection: builds the schema and owns the roles."""
     psycopg = pytest.importorskip("psycopg", reason="psycopg not installed")
     if not DSN:
@@ -202,21 +255,77 @@ def conn():
             # defined above with no quote characters in it.
             cur.execute(f"ALTER ROLE {role} LOGIN PASSWORD '{_LOCAL_TEST_PASSWORD}'")
         cur.execute(SCHEMA_PATH.read_text(encoding="utf-8"))
+        if precutover(request):
+            cur.execute(ROLLBACK_0024.read_text(encoding="utf-8"))
+            cur.execute(ROLLBACK_0023.read_text(encoding="utf-8"))
     connection.commit()
     yield connection
     connection.close()
 
 
+class _BoundConnection:
+    """
+    A REAL LOGIN that runs every statement in its own transaction, bound first -- which is how the application uses these roles
+    (the binding is transaction-scoped, so an autocommit connection would lose it between statements). Refusals still arrive as the
+    driver's own exception; results are read from the cursor the statement returned.
+    """
+
+    def __init__(self, raw, bind_sql: str, bind_params: tuple) -> None:
+        self._raw = raw
+        self._bind_sql = bind_sql
+        self._bind_params = bind_params
+
+    def execute(self, sql, params=None):
+        with self._raw.transaction():
+            self._raw.execute(self._bind_sql, self._bind_params).fetchall()
+            return self._raw.execute(sql, params)
+
+    def cursor(self):
+        return self._raw.cursor()
+
+    def close(self):
+        self._raw.close()
+
+
 @pytest.fixture()
-def app_conn(conn):
-    c = _connect_as("clinical_app")
+def tenant(dao, conn):
+    """The organisation the application role is bound to, one staff user, and a live session whose token binds it."""
+    import hashlib
+    from clinical.session_tokens import new_token
+
+    org_id = dao.create_organisation("Priv Org")
+    user_id = dao.create_user(org_id, "priv@org.test", "password")
+    raw = new_token()
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO sessions (user_id, org_id, created_at, expires_at, last_activity_at, idle_timeout_minutes, token_hash) "
+            "VALUES (%s, %s, now(), now() + interval '8 hours', now(), 30, %s)",
+            (user_id, org_id, hashlib.sha256(raw).digest()),
+        )
+    conn.commit()
+    return {"org_id": org_id, "user_id": user_id, "token": raw}
+
+
+@pytest.fixture()
+def app_conn(request, conn, tenant):
+    if precutover(request):
+        c = _connect_as("clinical_app")
+        yield c
+        c.close()
+        return
+    c = _BoundConnection(_connect_as("clinical_web"), "SELECT * FROM public.bind_tenant(%s)", (tenant["token"],))
     yield c
     c.close()
 
 
 @pytest.fixture()
-def retention_conn(conn):
-    c = _connect_as("clinical_retention")
+def retention_conn(request, conn, tenant):
+    if precutover(request):
+        c = _connect_as("clinical_retention")
+        yield c
+        c.close()
+        return
+    c = _BoundConnection(_connect_as("clinical_retention"), "SELECT public.bind_retention_tenant(%s)", (tenant["org_id"],))
     yield c
     c.close()
 
@@ -227,7 +336,7 @@ def dao(conn):
 
 
 @pytest.fixture()
-def seeded(dao, conn):
+def seeded(dao, conn, tenant):
     """
     A real row in each of vcfs, interpretations and reports, plus the session
     that owns them.
@@ -238,8 +347,7 @@ def seeded(dao, conn):
     whether the write can actually land. The refusal tests do not need rows --
     permission is checked before any row is examined.
     """
-    org_id = dao.create_organisation("Priv Org")
-    user_id = dao.create_user(org_id, "priv@org.test", "password")
+    org_id, user_id = tenant["org_id"], tenant["user_id"]
     now = datetime.datetime(2026, 8, 1, 12, 0, 0, tzinfo=timezone.utc)
     with conn.cursor() as cur:
         cur.execute(
@@ -260,6 +368,11 @@ def seeded(dao, conn):
         cur.execute(
             "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
             "VALUES (%s, %s, 'Lab technician', %s, %s)",
+            (user_id, org_id, user_id, now),
+        )
+        cur.execute(
+            "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
+            "VALUES (%s, %s, 'Interpreter', %s, %s)",
             (user_id, org_id, user_id, now),
         )
     conn.commit()
@@ -328,8 +441,8 @@ class TestTheConnectionsAreRealAndWorking:
     privilege it DOES hold -- on the same tables it is about to be refused on.
     """
 
-    def test_app_connection_is_really_clinical_app(self, app_conn):
-        assert app_conn.execute("SELECT current_user").fetchone()[0] == "clinical_app"
+    def test_app_connection_is_really_the_web_role(self, app_conn):
+        assert app_conn.execute("SELECT current_user").fetchone()[0] == "clinical_web"
 
     def test_retention_connection_is_really_clinical_retention(self, retention_conn):
         assert retention_conn.execute("SELECT current_user").fetchone()[0] == "clinical_retention"
@@ -350,7 +463,7 @@ class TestTheConnectionsAreRealAndWorking:
         # refusal test here would pass for the wrong reason.
         app_conn.execute(
             'INSERT INTO audit_log (org_id, user_id, "timestamp", action, details) '
-            "VALUES (NULL, NULL, now(), 'privilege_boundary_probe', '{}'::jsonb)"
+            "VALUES ((SELECT public.bound_tenant()), NULL, now(), 'privilege_boundary_probe', '{}'::jsonb)"
         )
         assert (
             app_conn.execute("SELECT count(*) FROM audit_log WHERE action = 'privilege_boundary_probe'").fetchone()[0]
@@ -469,11 +582,50 @@ class TestNothingDeletes:
         # that catches an over-broad revoke. If UPDATE had gone with DELETE,
         # test_delete_is_refused would pass just as happily.
         col = _self_assignable_column(conn, table)
+        if table == "organisations":
+            # MIGRATION 0024 (hospital onboarding): the request role no longer holds the table-wide UPDATE it inherited from clinical_app (it would cover every
+            # profile column the migration adds); its UPDATE on `organisations` is COLUMN-level, `disabled` alone -- the one write the application makes. The
+            # permitted direction is therefore probed on that column, and the refused columns are asserted in the next test.
+            col = "disabled"
         app_conn.execute(f"UPDATE {table} SET {col} = {col}")
 
-    @pytest.mark.parametrize("table", DELETE_REVOKED)
+    @pytest.mark.parametrize("column", ["org_id", "name", "created_at", "org_code", "status", "address_line1", "deployment_notes"])
+    def test_update_on_organisations_is_the_disabled_flag_alone_since_0024(self, app_conn, column):
+        # the companion that keeps the re-derivation above honest: UPDATE did not widen or vanish, it narrowed to exactly one column
+        with pytest.raises(_insufficient_privilege()):
+            app_conn.execute(f"UPDATE organisations SET {column} = {column}")
+
+    @pytest.mark.parametrize("table", NARROWED_BY_0017_APPEND_ONLY)
+    def test_update_is_refused_on_what_0017_made_append_only(self, app_conn, table):
+        with pytest.raises(_insufficient_privilege()):
+            app_conn.execute(f"UPDATE {table} SET org_id = org_id")
+
+    @pytest.mark.parametrize(
+        "table,column",
+        [
+            ("consents", "withdrawn_at"),
+            ("consents", "withdrawn_by"),
+            ("orders", "state"),
+            ("users", "failed_login_attempts"),
+            ("samples", "qc_status"),
+            ("exceptions", "status"),
+        ],
+    )
+    def test_update_is_still_permitted_on_the_granted_columns_of_what_0017_scoped(self, app_conn, table, column):
+        app_conn.execute(f"UPDATE {table} SET {column} = {column}")
+
+    @pytest.mark.parametrize("table", [t for t in DELETE_REVOKED if t not in CREDENTIAL_TABLES_WITHDRAWN_BY_0022])
     def test_select_is_still_permitted(self, app_conn, table):
         app_conn.execute(f"SELECT count(*) FROM {table}").fetchone()
+
+    @pytest.mark.parametrize("table", CREDENTIAL_TABLES_WITHDRAWN_BY_0022)
+    @pytest.mark.parametrize(
+        "statement", ["SELECT count(*) FROM {t}", "UPDATE {t} SET org_id = org_id", "INSERT INTO {t} DEFAULT VALUES"]
+    )
+    def test_the_credential_tables_are_closed_to_the_request_role_entirely(self, app_conn, table, statement):
+        with pytest.raises(_insufficient_privilege()) as caught:
+            app_conn.execute(statement.format(t=table))
+        assert "permission denied for table" in str(caught.value)
 
 
 # ─── D0b, the free win: interpretations and vcfs are INSERT-only ─────────────
@@ -525,8 +677,11 @@ class TestInterpretationsAndVcfsAreInsertOnlyForTheApplication:
         psycopg = pytest.importorskip("psycopg", reason="psycopg not installed")
         with pytest.raises(psycopg.Error) as caught:
             app_conn.execute(f"INSERT INTO {table} DEFAULT VALUES")
-        assert not isinstance(caught.value, _insufficient_privilege()), (
-            f"clinical_app has lost INSERT on {table} -- the revoke was over-broad"
+        # Under row-level security the invalid row can also be refused by the tenant policy ("new row violates row-level security
+        # policy"). That is evaluated AFTER the privilege check, so it still proves the grant is present; only "permission denied
+        # for table" means the grant is gone.
+        assert "permission denied for table" not in str(caught.value), (
+            f"clinical_web has lost INSERT on {table} -- the revoke was over-broad"
         )
 
     @pytest.mark.parametrize("table", INSERT_ONLY_FOR_APP)
@@ -561,12 +716,12 @@ class TestInterpretationsAndVcfsAreInsertOnlyForTheApplication:
             app_conn.execute("UPDATE interpretations SET run_document = run_document")
 
         with conn.cursor() as cur:
-            cur.execute("GRANT UPDATE ON interpretations TO clinical_app")
+            cur.execute("GRANT UPDATE ON interpretations TO clinical_web")
         conn.commit()
         app_conn.execute("UPDATE interpretations SET run_document = run_document")
 
         with conn.cursor() as cur:
-            cur.execute("REVOKE UPDATE ON interpretations FROM clinical_app")
+            cur.execute("REVOKE UPDATE ON interpretations FROM clinical_web")
         conn.commit()
         with pytest.raises(_insufficient_privilege()):
             app_conn.execute("UPDATE interpretations SET run_document = run_document")
@@ -602,7 +757,7 @@ class TestTheRefusalAssertionCanItselfFail:
         # 2. widen the grant -- the statement must now be ALLOWED. This is the
         #    step that proves step 1 was measuring the privilege system.
         with conn.cursor() as cur:
-            cur.execute(f"GRANT UPDATE ON {table} TO clinical_app")
+            cur.execute(f"GRANT UPDATE ON {table} TO clinical_web")
         conn.commit()
         try:
             app_conn.execute(f"UPDATE {table} SET org_id = org_id")
@@ -614,7 +769,7 @@ class TestTheRefusalAssertionCanItselfFail:
         finally:
             # 3. restore before asserting anything else
             with conn.cursor() as cur:
-                cur.execute(f"REVOKE UPDATE ON {table} FROM clinical_app")
+                cur.execute(f"REVOKE UPDATE ON {table} FROM clinical_web")
             conn.commit()
 
         # 4. and the refusal returns
@@ -636,7 +791,7 @@ class TestTheRefusalAssertionCanItselfFail:
             app_conn.execute(f"DELETE FROM {table}")
 
         with conn.cursor() as cur:
-            cur.execute(f"GRANT DELETE ON {table} TO clinical_app")
+            cur.execute(f"GRANT DELETE ON {table} TO clinical_web")
         conn.commit()
         try:
             app_conn.execute(f"DELETE FROM {table}")
@@ -647,7 +802,7 @@ class TestTheRefusalAssertionCanItselfFail:
             )
         finally:
             with conn.cursor() as cur:
-                cur.execute(f"REVOKE DELETE ON {table} FROM clinical_app")
+                cur.execute(f"REVOKE DELETE ON {table} FROM clinical_web")
             conn.commit()
 
         with pytest.raises(_insufficient_privilege()):
@@ -887,10 +1042,11 @@ class TestAnApprovedReportAdmitsOnlyReleaseAndTombstone:
         assert caught.value.sqlstate == "P0001"
 
     def test_retention_cannot_rewrite_a_run_document(self, retention_conn, seeded):
-        # clinical_retention holds table-level UPDATE on interpretations, so the
-        # grant does NOT stop it here and only the trigger does. This is the case
-        # that would have been open under a privilege-only design.
-        with pytest.raises(_raise_exception()):
+        # Originally clinical_retention held table-level UPDATE on interpretations, so only the trigger stopped it. Since
+        # migration 0017 (DATA-09/DATA-11) its UPDATE is column-scoped to the tombstone columns, so the PRIVILEGE refuses
+        # first. Either layer refusing is the contract; the trigger layer is asserted on its own in
+        # test_stab_migrations_0014_0017.py, so this accepts either failure and still fails if the write succeeds.
+        with pytest.raises((_raise_exception(), _insufficient_privilege())):
             retention_conn.execute(
                 "UPDATE interpretations SET run_document = %s WHERE id = %s",
                 ('{"tampered": true}', seeded["interpretations"]),

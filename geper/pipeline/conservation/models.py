@@ -31,6 +31,10 @@ class ConservationAnnotation:
     phastcons_score: Optional[float] = None
     gerp_score: Optional[float] = None
     error: Optional[str] = None
+    # EVD-26(a): set when at least one score type failed although another answered. `error` keeps its meaning (the
+    # whole lookup failed, nothing was found), so no consumer's treatment of a found result changes; this only makes
+    # the missing score type visible instead of dropping its failure.
+    partial_error: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -45,6 +49,7 @@ class ConservationAnnotation:
             "phastcons_score": self.phastcons_score,
             "gerp_score": self.gerp_score,
             "error": self.error,
+            "partial_error": self.partial_error,
         }
 
     @classmethod

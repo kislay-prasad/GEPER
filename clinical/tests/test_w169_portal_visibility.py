@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import datetime as dt
 import pathlib
+import pytest
 
 from clinical.data_access import PORTAL_RELEASE_CONSUMER, DataAccess
 from clinical.tests import test_w136_trends_retraction as _w136
@@ -155,9 +156,12 @@ class TestTheAmendmentEdgeNeverNamesAnOriginalThePatientWasNotSent:
         assert series[0]["amends_report_id"] is None, series
         assert str(run["report_id"]) not in str(series), series
 
-        _release(dao, conn, org, run["report_id"], PORTAL_RELEASE_CONSUMER)
-        edge = {p["report_id"]: p["amends_report_id"] for p in _series(client, cookie)}
-        assert edge[str(amendment)] == str(run["report_id"]), edge
+        # FOUNDER DECISION (RPT-16): the superseded original can no longer be released to the portal AFTER the amendment
+        # exists, so the edge can no longer be drawn by a late release. It is refused, and the patient's series is unchanged.
+        with pytest.raises(ValueError, match="superseded"):
+            _release(dao, conn, org, run["report_id"], PORTAL_RELEASE_CONSUMER)
+        assert [p["report_id"] for p in _series(client, cookie)] == [str(amendment)]
+        # (The edge itself, with both reports portal-released in order, is pinned in test_w136_trends_retraction.)
 
 
 class TestTheConstantAndTheDatabaseAgree:

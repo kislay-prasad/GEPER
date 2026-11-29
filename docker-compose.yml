@@ -27,6 +27,15 @@ services:
     image: geper:latest
     container_name: geper
 
+    # OPS-N05: resource limits. UNMEASURED STARTING POINTS (the repository holds no measured peak of a real run; models are
+    # multi-GB): memory and swap are equal so an over-limit container is killed rather than swapping the host; the process limit
+    # counts threads (the model libraries start a pool per core). Size them to your host in .env (GEPER_MEM_LIMIT, GEPER_CPUS,
+    # GEPER_PIDS_LIMIT); Docker refuses a CPU limit above the host's CPU count.
+    mem_limit: ${GEPER_MEM_LIMIT:-24g}
+    memswap_limit: ${GEPER_MEM_LIMIT:-24g}
+    cpus: ${GEPER_CPUS:-2.0}
+    pids_limit: ${GEPER_PIDS_LIMIT:-2048}
+
     environment:
       # Read from a `.env` file in this same directory (Compose loads it
       # automatically; see DOCKER.md for the exact file to create) or from

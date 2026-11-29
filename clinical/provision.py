@@ -27,9 +27,9 @@ USAGE::
         --admin-email admin@example.org \\
         --operating-context "Initial onboarding, ticket OPS-123"
 
-It connects as ``clinical_app`` (``CLINICAL_DSN``), the least-privileged role
-that already holds INSERT on the three tables, and not as the administrative
-role. On success it prints the new ``org_id`` -- the value ``login`` needs --
+It connects as ``clinical_app`` (``CLINICAL_DSN``). Since migration 0023 that legacy role is RETIRED TO THIS ONE JOB: it holds INSERT -- and
+no SELECT, UPDATE or DELETE -- on exactly ``organisations``, ``users``, ``role_assignments`` and ``audit_log``, so a leaked provisioning
+credential can add rows but can read and change no tenant's data. (Requests use ``clinical_web``; this is not that role.) On success it prints the new ``org_id`` -- the value ``login`` needs --
 and nothing secret. A second run creates a SECOND organisation with its own
 administrator (spec 4.2 multi-organisation tenancy); it cannot address an
 existing one, so it is not a way to add an administrator to an organisation
@@ -46,6 +46,7 @@ import argparse
 import getpass
 import os
 import re
+import secrets
 import socket
 import sys
 from typing import List, Optional
@@ -53,8 +54,7 @@ from typing import List, Optional
 _DSN_ENV = "CLINICAL_DSN"
 _PASSWORD_ENV = "CLINICAL_FIRST_ADMIN_PASSWORD"
 
-MIN_PASSWORD_LENGTH = 12
-_MAX_PASSWORD_BYTES = 72  # bcrypt silently truncates beyond this
+MIN_PASSWORD_LENGTH = 12  # AUTH-14: the same minimum the service enforces (code points after NFKC; see clinical.password_policy)
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -62,13 +62,27 @@ class ProvisionError(Exception):
     """A refusal with a message that is safe to print (never contains a secret)."""
 
 
-def validate_password(password: str) -> None:
-    if len(password) < MIN_PASSWORD_LENGTH:
+def validate_password(password: str, *, email: Optional[str] = None, org_name: Optional[str] = None) -> None:
+    """
+    AUTH-14: the first Administrator's password follows the SAME policy as every other path (`clinical.password_policy`: 12 code points
+    after NFKC, local common/compromised-password blocklist, not the e-mail address or the organisation name, up to 1024 bytes; long
+    passphrases are stored under the versioned pre-hash). The operator-only rule that it must not begin or end with whitespace is kept
+    (a terminal paste artefact is far more likely than an intended space). Fixed texts; the password is never echoed.
+    """
+    from clinical import password_policy
+
+    if not isinstance(password, str) or password == "":
+        raise ProvisionError(password_policy.MESSAGE_EMPTY)
+    if len(password.encode("utf-8")) > password_policy.MAX_PASSWORD_BYTES:
+        raise ProvisionError(password_policy.MESSAGE_TOO_LONG)
+    if password_policy.code_point_count(password) < MIN_PASSWORD_LENGTH:  # unconditional here, as it always was for the CLI
         raise ProvisionError(f"password must be at least {MIN_PASSWORD_LENGTH} characters")
-    if len(password.encode("utf-8")) > _MAX_PASSWORD_BYTES:
-        raise ProvisionError(f"password must be at most {_MAX_PASSWORD_BYTES} bytes (bcrypt limit)")
     if password.strip() != password:
         raise ProvisionError("password must not begin or end with whitespace")
+    try:
+        password_policy.check_password(password, email=email, org_name=org_name)
+    except password_policy.InvalidPasswordError as exc:
+        raise ProvisionError(str(exc)) from None
 
 
 def validate_email(email: str) -> str:
@@ -113,17 +127,19 @@ def provision(
     registration_number: Optional[str] = None,
     hospital: Optional[str] = None,
     data_access=None,
+    enrolment_code: Optional[str] = None,
 ):
-    """Validate, then call the one audited domain method. Returns the org_id."""
+    """Validate, then call the one audited domain method. Returns the org_id. `enrolment_code` (AUTH-15) is the one-time code
+    the first Administrator needs to enrol their second factor; only its hash is stored."""
     if not org_name.strip():
         raise ProvisionError("--org-name must not be blank")
     email = validate_email(admin_email)
-    validate_password(admin_password)
+    validate_password(admin_password, email=email, org_name=org_name.strip())
 
     if data_access is None:
         from clinical.data_access import DataAccess
 
-        data_access = DataAccess(connection)
+        data_access = DataAccess(connection, tenant_mode="provision")  # DATA-11: INSERT-only role, nothing is bound
     return data_access.provision_organisation(
         name=org_name.strip(),
         admin_email=email,
@@ -132,6 +148,7 @@ def provision(
         full_name=full_name,
         registration_number=registration_number,
         hospital=hospital,
+        enrolment_code=enrolment_code,
     )
 
 
@@ -163,7 +180,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         context = operating_context(args.operating_context)
         email = validate_email(args.admin_email)
         password = read_password(interactive=interactive)
-        validate_password(password)
+        validate_password(password, email=email, org_name=args.org_name.strip())
 
         if not args.yes:
             if not interactive:
@@ -184,8 +201,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                 raise ProvisionError(
                     f"database is not at the expected schema version ({state.reason}); run clinical.migrate"
                 )
+            # AUTH-15: a second factor is mandatory, so the first Administrator needs a one-time enrolment code; it is printed ONCE below
+            enrolment_code = secrets.token_urlsafe(18)
             org_id = provision(
                 connection,
+                enrolment_code=enrolment_code,
                 org_name=args.org_name,
                 admin_email=email,
                 admin_password=password,
@@ -205,6 +225,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 3
 
     print(f"org_id={org_id}")
+    # a one-time SECRET, so it goes to stderr (stdout stays the machine-readable `org_id=...` line that scripts parse)
+    print(
+        f"enrolment_code={enrolment_code}  (shown once; valid 24 hours; hand it to the administrator out of band)",
+        file=sys.stderr,
+    )
     return 0
 
 

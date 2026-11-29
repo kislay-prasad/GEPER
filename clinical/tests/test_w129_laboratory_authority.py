@@ -145,6 +145,19 @@ def admin_b(dao, conn, org_b):
 def _role_session(dao, admin_session, org_id, email, *roles):
     user_id = dao.create_user(org_id, email, "password")
     for role in roles:
+        if role == "Administrator":
+            # WP9 (founder decision 2026-11-29): an Administrator grant needs a fresh second-factor confirmation, which this fixture has no factor for: the SETUP
+            # row is written by the owner connection (as `_admin_session` above does). The test asserts the gate of ANOTHER role.
+            import os
+
+            import psycopg
+
+            with psycopg.connect(os.environ["CLINICAL_TEST_DSN"], autocommit=True, connect_timeout=10) as owner:
+                owner.execute(
+                    "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) VALUES (%s, %s, 'Administrator', %s, now())",
+                    (user_id, org_id, user_id),
+                )
+            continue
         dao.assign_role(admin_session, user_id, role, basis=f"w129 test fixture: {role}")
     return dao.login(email, org_id, "password")
 

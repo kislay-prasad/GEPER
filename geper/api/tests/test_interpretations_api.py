@@ -207,12 +207,19 @@ class TestPostInterpretations:
         assert response1.status_code == 202
         id1 = response1.json()["id"]
 
-        response2 = client.post(
+        # JOB-05 (stabilisation sprint): this used to send a DIFFERENT vcf/sample/consent under the same key and expect a replay,
+        # i.e. it pinned the defect (new work silently discarded and attributed to the first sample). A replay is the SAME
+        # request; different work under a reused key is now 409 (see test_job05_job09_submission_key_idempotency.py).
+        response2 = client.post("/interpretations", json=_body(submission_key="key-3", vcf_path="one.vcf"))
+        assert response2.status_code == 200
+        assert response2.json()["id"] == id1
+
+        different = client.post(
             "/interpretations",
             json=_body(submission_key="key-3", vcf_path="two.vcf", sample_ref="sample-2", consent_ref="consent-2"),
         )
-        assert response2.status_code == 200
-        assert response2.json()["id"] == id1
+        assert different.status_code == 409
+        assert "differs in" in different.json()["detail"]
 
     def test_idempotency_is_per_organisation(self, client, client_b, store):
         """The same client key under two organisations is two submissions."""
@@ -223,9 +230,11 @@ class TestPostInterpretations:
 
     def test_post_idempotency_returns_existing_complete(self, client, store):
         """POST with same key as completed submission returns full response."""
-        sub = _stored(store, submission_key="key-4")
+        # JOB-05: the stored row must carry the same work as the replay. The API stores the RESOLVED vcf path, so the row is
+        # created through the API (it used to be seeded with a different path and still be treated as a replay -- the defect).
+        sub_id = client.post("/interpretations", json=_body(submission_key="key-4")).json()["id"]
         store.update_status(
-            sub.id,
+            sub_id,
             "complete",
             interpretation_id="interp-1",
             run_document_ref='{"doc": "ref"}',
@@ -235,7 +244,7 @@ class TestPostInterpretations:
 
         assert response.status_code == 200
         data = response.json()
-        assert data["id"] == sub.id
+        assert data["id"] == sub_id
         assert data["status"] == "complete"
         assert data["interpretation_id"] == "interp-1"
 
@@ -266,10 +275,8 @@ class TestReplayIsAnsweredWith200NotAnother202:
         """CONTROL: 200 must not mean "some other submission". The replay is
         the one that already exists -- same id, and the store holds one row."""
         first = client.post("/interpretations", json=_body(submission_key="replayed-key"))
-        second = client.post(
-            "/interpretations",
-            json=_body(submission_key="replayed-key", vcf_path="different.vcf"),
-        )
+        # JOB-05: identical request (it used to change vcf_path -- which is now a 409, not a replay).
+        second = client.post("/interpretations", json=_body(submission_key="replayed-key"))
 
         assert second.json()["id"] == first.json()["id"]
         assert set(second.json()) == set(first.json())

@@ -482,6 +482,7 @@ document with a clinical-use disclaimer at the top, including an
 | `GEPER_BLAST_DATABASE` | Path/prefix of a local BLAST database (default production backend). `GEPER_BLAST_LOCAL_DB` and the standard `BLASTDB` variable are still honored for backward compatibility | unset |
 | `GEPER_BLAST_REFERENCE_FASTA` | FASTA reference to auto-build a local BLAST database from via `makeblastdb` (only if no database already exists at `GEPER_BLAST_DATABASE`) | unset |
 | `GEPER_BLAST_DISK_CACHE` | Enable/disable the persistent, cross-run on-disk BLAST result cache | `true` |
+| `GEPER_BLAST_DISK_CACHE_MAX_AGE_DAYS` | Maximum age in days of a cached BLAST result the disk cache will still serve; an older row is a cache miss and the search is run again. `0` = no limit | `0` |
 | `GEPER_BLAST_ENABLE_PREFETCH` | Enable/disable up-front concurrent BLAST submission for distinct sequences | `true` |
 | `GEPER_BLAST_MAX_CONCURRENT_REMOTE` / `_LOCAL` | Max concurrent distinct-sequence BLAST submissions | `3` / CPU count |
 | `GEPER_LOG_DIR` | Log file directory | `./logs` |

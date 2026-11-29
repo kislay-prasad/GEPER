@@ -476,12 +476,14 @@ class TestListOpenExceptions:
             )
         conn.commit()
 
-        # Create and resolve another exception
+        # Create and resolve another exception. JOB-02: it uses a DIFFERENT reason code. A second failure with the SAME reason on an
+        # order whose exception is already ESCALATED now attaches to that escalated exception (so the retry cycle cannot restart),
+        # which would make this "another exception" the escalated one; the listing behaviour under test is unchanged.
         resolved_exc_id = dao.create_or_reopen_exception(
             session_admin_a,
             order_id,
-            REASON_CODE_TO_CATEGORY[ExceptionReasonCode.BIJ_AI_TIMEOUT].value,
-            ExceptionReasonCode.BIJ_AI_TIMEOUT.value,
+            REASON_CODE_TO_CATEGORY[ExceptionReasonCode.QC_PENDING].value,
+            ExceptionReasonCode.QC_PENDING.value,
             "Submission will be resolved",
             "lab_operator",
             "system",

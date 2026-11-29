@@ -127,6 +127,11 @@ def clinical(dao, clinical_conn):
             (admin_id, org_id, admin_id, now),
         )
         cur.execute(
+            "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
+            "VALUES (%s, %s, 'Interpreter', %s, %s)",
+            (admin_id, org_id, admin_id, now),
+        )
+        cur.execute(
             "INSERT INTO tests (test_id, org_id, name, assembly, status, created_at) VALUES (%s, %s, %s, %s, %s, %s)",
             (test_id, org_id, "Panel", "GRCh38", "active", now),
         )
@@ -167,7 +172,8 @@ def clinical(dao, clinical_conn):
             "INSERT INTO interpretations "
             "(org_id, id, vcf_id, run_document, submission_key, created_at, created_by) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            (org_id, interp_id, vcf_id, json.dumps({"variants": []}), "sub-" + str(interp_id), now, admin.user_id),
+            # RPT-01: the server's stored document must be the document the run directory holds, or the sign-off is refused.
+            (org_id, interp_id, vcf_id, json.dumps(_make_document()), "sub-" + str(interp_id), now, admin.user_id),
         )
     conn.commit()
     report_id = dao.create_report(admin, interp_id)
@@ -204,8 +210,8 @@ def run_dir(tmp_path):
 
 
 @pytest.fixture
-def linked_run_dir(run_dir, clinical):
-    """The same run, with the worker's clinical_link.json alongside it."""
+def draft_linked_run_dir(run_dir, clinical):
+    """The same run, with the worker's clinical_link.json alongside it. The clinical report is still a DRAFT."""
     with open(os.path.join(run_dir, s.CLINICAL_LINK_FILENAME), "w", encoding="utf-8") as fh:
         json.dump(
             {
@@ -225,7 +231,31 @@ def linked_run_dir(run_dir, clinical):
 
 @pytest.fixture
 def creds():
+    """The APPROVER's credentials: `signatory` holds Interpreter and Approver, but under mandatory two-person approval it is
+    the person who signs, and a DIFFERENT person (`preparer_creds`) prepares the report."""
     return s.ClinicalCredentials(email="signatory@org-a.test", password="password")
+
+
+@pytest.fixture
+def preparer_creds():
+    """The INTERPRETER who prepares the report (records the concurrence and submits it); never the approver."""
+    return s.ClinicalCredentials(email="interpreter@org-a.test", password="password")
+
+
+PREPARER_REASON = "Prepared: re-derived every call on this report myself."
+
+
+@pytest.fixture
+def linked_run_dir(draft_linked_run_dir, dao, preparer_creds):
+    """The linked run AFTER the Interpreter prepared it: concurrence recorded, report UNDER REVIEW, ready for a DIFFERENT
+    person to approve. (Mandatory two-person approval; the one-person flow was retired.)"""
+    s.prepare(
+        draft_linked_run_dir,
+        clinical_credentials=preparer_creds,
+        clinical_reason=PREPARER_REASON,
+        clinical_data_access=dao,
+    )
+    return draft_linked_run_dir
 
 
 def _document(output_dir):
@@ -412,8 +442,8 @@ class TestIdentityComesFromTheUserRecord:
                 clinical_data_access=dao,
             )
         assert _directory_state(linked_run_dir) == before
-        assert _report_row(clinical_conn, clinical["report_id"])[0] == "draft"
-        assert _claims(clinical_conn, clinical["report_id"]) == []
+        assert _report_row(clinical_conn, clinical["report_id"])[0] == "under_review"
+        assert len(_claims(clinical_conn, clinical["report_id"])) == 1  # the preparer's; the refused approve added none
 
     def test_an_identity_object_contradicting_the_record_is_refused(
         self, linked_run_dir, clinical, clinical_conn, dao, creds
@@ -430,7 +460,8 @@ class TestIdentityComesFromTheUserRecord:
                 clinical_data_access=dao,
             )
         assert _directory_state(linked_run_dir) == before
-        assert _claims(clinical_conn, clinical["report_id"]) == []
+        assert _report_row(clinical_conn, clinical["report_id"])[0] == "under_review"
+        assert len(_claims(clinical_conn, clinical["report_id"])) == 1
 
     def test_an_account_with_no_recorded_identity_cannot_sign_a_linked_run(
         self, linked_run_dir, clinical, clinical_conn, dao
@@ -451,11 +482,10 @@ class TestIdentityComesFromTheUserRecord:
             )
         assert "full_name" in str(exc.value) and "registration_number" in str(exc.value)
         assert _directory_state(linked_run_dir) == before
-        assert _report_row(clinical_conn, clinical["report_id"])[0] == "draft"
-        assert _claims(clinical_conn, clinical["report_id"]) == [], (
-            "the identity must be read BEFORE the sole_signatory claim -- an account that cannot be "
-            "printed must not leave a concurrence behind it"
+        assert _report_row(clinical_conn, clinical["report_id"])[0] == "under_review", (
+            "the identity must be read BEFORE the approval -- an account that cannot be printed must not approve"
         )
+        assert len(_claims(clinical_conn, clinical["report_id"])) == 1
 
     def test_an_unlinked_run_still_takes_the_typed_identity(self, run_dir, monkeypatch):
         """
@@ -495,12 +525,13 @@ class TestLinkedApprove:
         assert manifest["clinical"]["report_id"] == str(clinical["report_id"])
         assert manifest["clinical"]["approver_user_id"] == str(clinical["signatory"].user_id)
 
-    def test_the_concurrence_is_recorded_as_sole_signatory_not_accept(
+    def test_the_concurrence_is_the_preparers_and_is_recorded_as_sole_signatory_not_accept(
         self, linked_run_dir, clinical, clinical_conn, dao, creds
     ):
         """
-        THE RULING. 'accept' means an independent concurrence by a SECOND
-        clinician; one person signing alone must not write that row.
+        'accept' means an independent concurrence by a SECOND clinician. The preparer's own concurrence is still not that,
+        so it keeps the 'sole_signatory' kind (no migration); what changed is WHO writes it: the Interpreter, in `prepare`,
+        never the approver -- and the approval records no claim of its own.
         """
         s.approve(
             linked_run_dir,
@@ -508,7 +539,6 @@ class TestLinkedApprove:
             "MCI-12345",
             "ABC Diagnostics",
             clinical_credentials=creds,
-            clinical_reason="Sole signatory: re-derived every call on this report myself.",
             clinical_data_access=dao,
         )
         rows = _claims(clinical_conn, clinical["report_id"])
@@ -516,8 +546,9 @@ class TestLinkedApprove:
         claim_type, variant_key, classification, actor_id, reason = rows[0]
         assert claim_type == "sole_signatory"
         assert variant_key is None and classification is None
-        assert actor_id == clinical["signatory"].user_id
-        assert reason == "Sole signatory: re-derived every call on this report myself."
+        assert actor_id == clinical["interpreter_only"].user_id
+        assert actor_id != clinical["signatory"].user_id, "the approver is not the preparer"
+        assert reason == PREPARER_REASON
 
     def test_the_files_are_signed_too(self, linked_run_dir, dao, creds):
         """The file half is unchanged: this is an ADDITION to approve(), not a
@@ -538,6 +569,76 @@ class TestLinkedApprove:
         assert os.path.exists(os.path.join(linked_run_dir, s.FULL_PDF_FILENAME))
 
 
+class TestMandatoryTwoPersonApproval:
+    """Founder decision (aligned with D-05): an Interpreter PREPARES, a separate Approver reviews and signs. The tool's two
+    halves are `prepare` and `approve`; the server refuses an approval by the person who prepared or created the report."""
+
+    def test_approving_a_run_nobody_prepared_is_refused_and_says_what_to_do(
+        self, draft_linked_run_dir, clinical, clinical_conn, dao, creds
+    ):
+        before = _directory_state(draft_linked_run_dir)
+        with pytest.raises(SignoffError, match="PREPARE"):
+            s.approve(draft_linked_run_dir, clinical_credentials=creds, clinical_data_access=dao)
+        assert _directory_state(draft_linked_run_dir) == before
+        assert _report_row(clinical_conn, clinical["report_id"])[0] == "draft"
+        assert _claims(clinical_conn, clinical["report_id"]) == []
+
+    def test_the_person_who_prepared_cannot_approve_their_own_preparation_and_nothing_is_signed(
+        self, draft_linked_run_dir, clinical, clinical_conn, dao, creds
+    ):
+        s.prepare(draft_linked_run_dir, clinical_credentials=creds, clinical_reason="mine", clinical_data_access=dao)
+        before = _directory_state(draft_linked_run_dir)
+        with pytest.raises(AuthorizationError, match="prepared it"):
+            s.approve(draft_linked_run_dir, clinical_credentials=creds, clinical_data_access=dao)
+        assert _directory_state(draft_linked_run_dir) == before
+        assert _report_row(clinical_conn, clinical["report_id"])[0] == "under_review"
+        assert not os.path.exists(os.path.join(draft_linked_run_dir, s.MANIFEST_FILENAME))
+
+    def test_prepare_then_a_separate_approver_signs_and_the_record_names_two_different_people(
+        self, draft_linked_run_dir, clinical, clinical_conn, dao, creds, preparer_creds
+    ):
+        s.prepare(
+            draft_linked_run_dir,
+            clinical_credentials=preparer_creds,
+            clinical_reason=PREPARER_REASON,
+            clinical_data_access=dao,
+        )
+        manifest = s.approve(draft_linked_run_dir, clinical_credentials=creds, clinical_data_access=dao)
+        state, approver_id, _at, content_hash = _report_row(clinical_conn, clinical["report_id"])
+        assert state == "approved" and content_hash
+        (claim,) = _claims(clinical_conn, clinical["report_id"])
+        assert approver_id == clinical["signatory"].user_id
+        assert claim[3] == clinical["interpreter_only"].user_id != approver_id
+        assert manifest["clinical"]["approval_model"] == "two_person"
+
+    def test_prepare_is_refused_on_an_unlinked_run(self, run_dir, dao, preparer_creds):
+        with pytest.raises(SignoffError, match="not linked"):
+            s.prepare(run_dir, clinical_credentials=preparer_creds, clinical_reason="x", clinical_data_access=dao)
+
+    def test_preparing_twice_is_refused_and_adds_no_second_claim(
+        self, linked_run_dir, clinical, clinical_conn, dao, preparer_creds
+    ):
+        with pytest.raises(SignoffError, match="not a draft"):
+            s.prepare(
+                linked_run_dir, clinical_credentials=preparer_creds, clinical_reason="again", clinical_data_access=dao
+            )
+        assert len(_claims(clinical_conn, clinical["report_id"])) == 1
+
+    def test_prepare_needs_the_interpreter_role(self, draft_linked_run_dir, clinical, clinical_conn, dao):
+        _login_with_roles(
+            dao, clinical_conn, clinical["org_id"], clinical["admin"], "orderer2@org-a.test", ("Orderer",)
+        )
+        with pytest.raises(AuthorizationError):
+            s.prepare(
+                draft_linked_run_dir,
+                clinical_credentials=s.ClinicalCredentials("orderer2@org-a.test", "password"),
+                clinical_reason="x",
+                clinical_data_access=dao,
+            )
+        assert _report_row(clinical_conn, clinical["report_id"])[0] == "draft"
+        assert _claims(clinical_conn, clinical["report_id"]) == []
+
+
 class TestTheSignedPdfNeverLeadsTheClinicalRecord:
     """
     WRITE ORDER, AS A TEST. Every clinical refusal must leave the output
@@ -548,8 +649,9 @@ class TestTheSignedPdfNeverLeadsTheClinicalRecord:
 
     def _assert_nothing_happened(self, before, output_dir, conn, report_id):
         assert _directory_state(output_dir) == before, "a refused sign-off changed files on disk"
-        assert _report_row(conn, report_id)[0] == "draft"
-        assert _claims(conn, report_id) == []
+        # The report is as the Interpreter left it: still UNDER REVIEW, with only the preparer's one concurrence claim.
+        assert _report_row(conn, report_id)[0] == "under_review"
+        assert len(_claims(conn, report_id)) == 1
 
     def test_a_linked_run_without_credentials_is_refused(self, linked_run_dir, clinical, clinical_conn, dao):
         before = _directory_state(linked_run_dir)
@@ -565,21 +667,34 @@ class TestTheSignedPdfNeverLeadsTheClinicalRecord:
         self._assert_nothing_happened(before, linked_run_dir, clinical_conn, clinical["report_id"])
 
     @pytest.mark.parametrize("bad_reason", [None, "", "   "])
-    def test_a_linked_run_without_a_reason_is_refused(
-        self, linked_run_dir, clinical, clinical_conn, dao, creds, bad_reason
+    def test_preparing_a_linked_run_without_a_reason_is_refused(
+        self, draft_linked_run_dir, clinical, clinical_conn, dao, preparer_creds, bad_reason
     ):
-        before = _directory_state(linked_run_dir)
+        """The stated grounds are the PREPARER's (recorded on their concurrence claim), so a reason is demanded by
+        `prepare`, before anything is written. (`approve` records no claim any more and does not take one.)"""
+        before = _directory_state(draft_linked_run_dir)
         with pytest.raises(SignoffError, match="reason"):
-            s.approve(
-                linked_run_dir,
-                "Dr. A. Sharma, MD",
-                "MCI-12345",
-                "ABC Diagnostics",
-                clinical_credentials=creds,
+            s.prepare(
+                draft_linked_run_dir,
+                clinical_credentials=preparer_creds,
                 clinical_reason=bad_reason,
                 clinical_data_access=dao,
             )
-        self._assert_nothing_happened(before, linked_run_dir, clinical_conn, clinical["report_id"])
+        assert _directory_state(draft_linked_run_dir) == before
+        assert _report_row(clinical_conn, clinical["report_id"])[0] == "draft"
+        assert _claims(clinical_conn, clinical["report_id"]) == []
+
+    def test_approving_needs_no_reason_any_more(self, linked_run_dir, clinical, clinical_conn, dao, creds):
+        manifest = s.approve(
+            linked_run_dir,
+            "Dr. A. Sharma, MD",
+            "MCI-12345",
+            "ABC Diagnostics",
+            clinical_credentials=creds,
+            clinical_data_access=dao,
+        )
+        assert manifest["clinical"]["approval_model"] == "two_person"
+        assert _report_row(clinical_conn, clinical["report_id"])[0] == "approved"
 
     def test_a_wrong_password_is_refused(self, linked_run_dir, clinical, clinical_conn, dao):
         before = _directory_state(linked_run_dir)
@@ -590,6 +705,31 @@ class TestTheSignedPdfNeverLeadsTheClinicalRecord:
                 "MCI-12345",
                 "ABC Diagnostics",
                 clinical_credentials=s.ClinicalCredentials("signatory@org-a.test", "wrong-password"),
+                clinical_reason="Sole signatory concurrence.",
+                clinical_data_access=dao,
+            )
+        self._assert_nothing_happened(before, linked_run_dir, clinical_conn, clinical["report_id"])
+
+    def test_a_renderer_failure_is_found_before_anything_is_recorded_RPT08(
+        self, linked_run_dir, clinical, clinical_conn, dao, creds, monkeypatch
+    ):
+        """
+        RPT-08, as RPT-01 reshaped it. The final signed report is now generated by the SERVER after sign-off, so the tool asks
+        whether the server CAN render it BEFORE approving anything: if it cannot, the report stays a draft-to-be, no claim is
+        recorded, and the directory is untouched. (A failure that happens anyway, after approval, is recoverable with
+        `finalise`; see test_signoff_rpt01_server_final_report.py.)
+        """
+        from clinical import final_report
+
+        before = _directory_state(linked_run_dir)
+        monkeypatch.setattr(final_report, "renderer_available", lambda: False)
+        with pytest.raises(SignoffError, match="cannot generate the final signed report.*nothing has been approved"):
+            s.approve(
+                linked_run_dir,
+                "Dr. A. Sharma, MD",
+                "MCI-12345",
+                "ABC Diagnostics",
+                clinical_credentials=creds,
                 clinical_reason="Sole signatory concurrence.",
                 clinical_data_access=dao,
             )
@@ -663,10 +803,10 @@ class TestTheSignedPdfNeverLeadsTheClinicalRecord:
 
 class TestLinkedOverrideBeforeApproval:
     def test_it_records_a_disagreement_claim_by_the_same_person(
-        self, linked_run_dir, clinical, clinical_conn, dao, creds
+        self, draft_linked_run_dir, clinical, clinical_conn, dao, creds
     ):
         record = s.override(
-            linked_run_dir,
+            draft_linked_run_dir,
             "17:43106534:C>A",
             "Likely Pathogenic",
             "Segregation data in two affected relatives.",
@@ -717,18 +857,20 @@ class TestLinkedOverrideBeforeApproval:
         variant = s.find_variant(_document(linked_run_dir), "17", 43106534, "C", "A")
         assert variant["candidate_interpretation"]["acmg_classification"]["classification"] == "Pathogenic"
 
-    def test_without_credentials_it_is_refused_and_nothing_changes(self, linked_run_dir, clinical, clinical_conn, dao):
-        before = _directory_state(linked_run_dir)
+    def test_without_credentials_it_is_refused_and_nothing_changes(
+        self, draft_linked_run_dir, clinical, clinical_conn, dao
+    ):
+        before = _directory_state(draft_linked_run_dir)
         with pytest.raises(SignoffError, match="authenticated person"):
             s.override(
-                linked_run_dir,
+                draft_linked_run_dir,
                 "17:43106534:C>A",
                 "Likely Pathogenic",
                 "Segregation data.",
                 "signatory@org-a.test",
                 clinical_data_access=dao,
             )
-        assert _directory_state(linked_run_dir) == before
+        assert _directory_state(draft_linked_run_dir) == before
         assert _claims(clinical_conn, clinical["report_id"]) == []
 
 

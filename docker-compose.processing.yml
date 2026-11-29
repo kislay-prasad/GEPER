@@ -9,10 +9,21 @@
 #     docker compose -f docker-compose.processing.yml --env-file .env.processing up -d
 #
 # This file does NOT start the clinical database or the clinical service (docker-compose.clinical.yml does). Point
-# CLINICAL_DSN at a clinical database that is already provisioned. Only the two workers receive it.
+# the clinical_worker DSN at a clinical database that is already provisioned. Only the two workers receive it, and as a
+# FILE SECRET (OPS-N01): secrets/clinical_worker_dsn is mounted at /run/secrets/clinical_worker_dsn and the workers read it
+# through CLINICAL_WORKER_DSN_FILE. The DSN is therefore not in `docker inspect`, not in `docker compose config` output and not
+# in .env.processing; and the worker removes it (and every other clinical/platform credential) from the environment it gives
+# the engine subprocess (api/submission_worker.py::engine_environment).
 #
 # SINGLE HOST ONLY. The three services share one SQLite submission store on one volume; its processing claim is not safe
 # across hosts. Do not scale `processing-worker` beyond one container per store, and do not split them across machines.
+#
+# RESOURCE LIMITS (OPS-N05). Every service sets a memory limit (memory + swap equal: a container that exceeds it is killed, it
+# does not push the host into swap), a CPU limit and a process limit. THE DEFAULTS BELOW ARE UNMEASURED STARTING POINTS, not
+# capacity figures: the repository holds no measured peak memory of a real engine run. Size `processing-worker` to the measured
+# peak of your largest input plus headroom (docs/PROCESSING_DEPLOYMENT.md, "Resource limits") through GEPER_WORKER_MEM_LIMIT etc.
+# in .env.processing. Too low a memory limit turns a legitimate run into an out-of-memory kill, which is retried as a transient
+# failure (up to 6 times); too high lets one run take the host.
 #
 # Required values come from the environment (`${VAR:?message}` stops `up` with the message when one is missing); real
 # values live only in your own, untracked .env.processing. Nothing secret is written in this file.
@@ -21,19 +32,36 @@ x-processing-service: &processing-service
   image: ${GEPER_IMAGE:-geper:latest}
   working_dir: /app/geper
   restart: unless-stopped
+  # VF-16 / B9 part 4 (founder-approved Option A): every processing container runs as an UNPRIVILEGED user, on a READ-ONLY root
+  # filesystem, with NO capability and no way to gain one. Nothing is writable except what is mounted explicitly below: a small
+  # tmpfs at /tmp and the named volumes each service lists. The user is the image's `geper` (10002:10002); GEPER_UID / GEPER_GID
+  # (.env.processing) change it, and then the file secrets must be owned by that uid (Compose ignores a secret's uid/gid/mode):
+  # docs/PROCESSING_DEPLOYMENT.md, "Container user, filesystem and mounts". No capability is re-added: none is needed (nothing binds a
+  # port below 1024, changes ownership or opens a raw socket), and the tests in
+  # clinical/tests/test_ops_n05_n13_n14_deployment_files.py fail if one appears. No privileged mode, no host PID/network namespace,
+  # no device and no Docker socket.
+  user: "${GEPER_UID:-10002}:${GEPER_GID:-10002}"
+  read_only: true
   cap_drop:
     - ALL
   security_opt:
     - no-new-privileges:true
-  # Settings all three services share. CLINICAL_DSN is deliberately NOT here: only the two workers talk to the clinical
+  # Settings all three services share. CLINICAL_WORKER_DSN is deliberately NOT here: only the two workers talk to the clinical
   # database, and the API (the one network-facing service) has no use for its credential.
   environment: &processing-env
     GEPER_SUBMISSION_STORE_PATH: /data/state/submissions.db
     GEPER_VCF_ROOT: /data/vcf
     GEPER_SUBMISSION_OUTPUT_ROOT: /data/output
     PYTHONUNBUFFERED: "1"
+    # Read-only root: no .pyc is written, and HOME (where libraries look for ~/.cache and ~/.config) is the tmpfs /tmp, never a
+    # path that needs to exist in the image or survive a restart. Persistent caches have their own explicit volumes.
+    PYTHONDONTWRITEBYTECODE: "1"
+    HOME: /tmp
   volumes:
     - geper_state:/data/state
+    # The rotating log file of geper/utils/logger.py (GEPER_LOG_DIR, set per service below: one sub-directory each, so the three
+    # containers never rotate the same file). Its default, ./logs under the working directory, is on the read-only root.
+    - geper_logs:/data/logs
     # VCFs are read-only to every processing service. Whatever places a lab's files writes them from outside, into
     # /data/vcf/<organisation UUID>/ (docs/VCF_STORAGE.md). The API key holder cannot create files.
     - ${GEPER_VCF_HOST_DIR:?set GEPER_VCF_HOST_DIR to the host directory that holds the per-organisation VCF folders}:/data/vcf:ro
@@ -47,10 +75,23 @@ services:
   processing-api:
     <<: *processing-service
     command: ["python", "-m", "uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    mem_limit: ${GEPER_API_MEM_LIMIT:-2g}
+    memswap_limit: ${GEPER_API_MEM_LIMIT:-2g}
+    cpus: ${GEPER_API_CPUS:-1.0}
+    pids_limit: ${GEPER_API_PIDS_LIMIT:-512}
     environment:
       <<: *processing-env
       GEPER_API_KEYS: ${GEPER_API_KEYS:?set GEPER_API_KEYS as key:organisation-uuid,key2:organisation-uuid2}
       GEPER_CORS_ORIGINS: ${GEPER_CORS_ORIGINS:?set GEPER_CORS_ORIGINS to the origins allowed to call the API}
+      GEPER_LOG_DIR: /data/logs/api
+    # Writable: the submission store volume (inherited) and the tmpfs below, nothing else. The three read-only tmpfs entries mask the
+    # image's VOLUME declarations (anonymous, writable volumes Docker would otherwise create at those paths) with an empty,
+    # root-owned, non-writable directory.
+    tmpfs:
+      - /tmp:size=${GEPER_API_TMP_SIZE:-64m},mode=1777
+      - /app/geper/geper_output:size=1m,mode=0555
+      - /app/geper/model_cache:size=1m,mode=0555
+      - /root/.cache/huggingface:size=1m,mode=0555
     ports:
       # Loopback by default: put a TLS-terminating proxy in front of it rather than publishing it directly.
       - "127.0.0.1:${GEPER_API_PORT:-8100}:8000"
@@ -68,10 +109,21 @@ services:
   processing-worker:
     <<: *processing-service
     command: ["python", "-m", "api.submission_worker"]
+    # Runs torch/TensorFlow models for up to 1800 s per job. Unmeasured starting point: see the header.
+    mem_limit: ${GEPER_WORKER_MEM_LIMIT:-24g}
+    memswap_limit: ${GEPER_WORKER_MEM_LIMIT:-24g}
+    cpus: ${GEPER_WORKER_CPUS:-2.0}
+    # Threads count as processes: the model libraries start a thread pool per core, so this is far above the API's.
+    pids_limit: ${GEPER_WORKER_PIDS_LIMIT:-2048}
+    secrets:
+      - clinical_worker_dsn
     environment:
       <<: *processing-env
-      CLINICAL_DSN: ${CLINICAL_DSN:?set CLINICAL_DSN to the clinical database DSN (see .env.processing.example)}
+      # DATA-11 cutover: the workers connect as `clinical_worker`; the shared CLINICAL_DSN is not read and is not a fallback.
+      # OPS-N01: delivered as a file secret, never as a value (no `CLINICAL_WORKER_DSN:` key may appear in this file).
+      CLINICAL_WORKER_DSN_FILE: /run/secrets/clinical_worker_dsn
       GEPER_HEARTBEAT_FILE: /tmp/geper-submission_worker.heartbeat
+      GEPER_LOG_DIR: /data/logs/worker
       # Optional engine settings are passed straight through (see .env.processing.example).
       BIJ_AI_CLI_PATH: ${BIJ_AI_CLI_PATH:-/app/geper/main.py}
       # BLAST policy for the clinical workflow: AI-only, i.e. no BLAST at all (no NCBI submission, no local blastn). The
@@ -79,17 +131,29 @@ services:
       # .env.processing. With it off and no local BLAST database the engine submits remote NCBI BLAST, which has no
       # deadline of its own: the run then ends only at the worker's 30-minute kill, and that timeout is retried (up to 6x).
       GEPER_AI_ONLY: ${GEPER_AI_ONLY:-true}
+      # HuggingFace downloads go to the explicit cache volume (the default, $HOME/.cache/huggingface, would be the tmpfs).
+      HF_HOME: /data/hf_cache
       GEPER_NCBI_EMAIL: ${GEPER_NCBI_EMAIL:-}
       GEPER_NCBI_API_KEY: ${GEPER_NCBI_API_KEY:-}
       GEPER_BLAST_DATABASE: ${GEPER_BLAST_DATABASE:-}
       GEPER_ALPHAMISSENSE_HG38_LOCAL: ${GEPER_ALPHAMISSENSE_HG38_LOCAL:-}
       GEPER_ALPHAMISSENSE_HG19_LOCAL: ${GEPER_ALPHAMISSENSE_HG19_LOCAL:-}
+    # THE WRITABLE PATHS OF THE WORKER, all of them (VF-16): the submission store, the per-submission output root, the model/dataset
+    # cache (GEPER_CACHE_DIR) and the HuggingFace cache (HF_HOME, below), as named volumes, plus the tmpfs. The VCF root is read-only.
+    # The engine child inherits the same filesystem view; it can write nowhere else.
     volumes:
       - geper_state:/data/state
       - ${GEPER_VCF_HOST_DIR:?set GEPER_VCF_HOST_DIR to the host directory that holds the per-organisation VCF folders}:/data/vcf:ro
       - geper_output:/data/output
       - geper_model_cache:/app/geper/model_cache
-      - geper_hf_cache:/root/.cache/huggingface
+      - geper_hf_cache:/data/hf_cache
+      - geper_logs:/data/logs
+    # /tmp is a tmpfs and counts against the memory limit; the engine's scratch files go here. The two read-only entries mask the
+    # image's remaining VOLUME declarations (see processing-api).
+    tmpfs:
+      - /tmp:size=${GEPER_WORKER_TMP_SIZE:-4g},mode=1777
+      - /app/geper/geper_output:size=1m,mode=0555
+      - /root/.cache/huggingface:size=1m,mode=0555
     # A job in progress is finished on a stop request. The grace period is how long `docker compose stop` waits for it
     # before killing the container; a job still running then is left `running`, marked `interrupted` on the next start,
     # and completed only if its clinical record had already been written. Nothing partial is ever published.
@@ -106,11 +170,26 @@ services:
   processing-retry-worker:
     <<: *processing-service
     command: ["python", "-m", "api.exception_retry_worker"]
+    mem_limit: ${GEPER_RETRY_WORKER_MEM_LIMIT:-1g}
+    memswap_limit: ${GEPER_RETRY_WORKER_MEM_LIMIT:-1g}
+    cpus: ${GEPER_RETRY_WORKER_CPUS:-0.5}
+    pids_limit: ${GEPER_RETRY_WORKER_PIDS_LIMIT:-256}
+    secrets:
+      - clinical_worker_dsn
     environment:
       <<: *processing-env
-      CLINICAL_DSN: ${CLINICAL_DSN:?set CLINICAL_DSN to the clinical database DSN (see .env.processing.example)}
+      # DATA-11 cutover: the workers connect as `clinical_worker`; the shared CLINICAL_DSN is not read and is not a fallback.
+      # OPS-N01: delivered as a file secret, never as a value (no `CLINICAL_WORKER_DSN:` key may appear in this file).
+      CLINICAL_WORKER_DSN_FILE: /run/secrets/clinical_worker_dsn
       GEPER_HEARTBEAT_FILE: /tmp/geper-retry_worker.heartbeat
+      GEPER_LOG_DIR: /data/logs/retry-worker
       EXCEPTION_RETRY_POLL_INTERVAL: ${EXCEPTION_RETRY_POLL_INTERVAL:-30}
+    # Writable: the submission store (inherited) and the tmpfs. The retry worker never runs the engine and writes no output.
+    tmpfs:
+      - /tmp:size=${GEPER_RETRY_WORKER_TMP_SIZE:-64m},mode=1777
+      - /app/geper/geper_output:size=1m,mode=0555
+      - /app/geper/model_cache:size=1m,mode=0555
+      - /root/.cache/huggingface:size=1m,mode=0555
     stop_grace_period: 30s
     healthcheck:
       test: ["CMD", "python", "-m", "api.service_health", "heartbeat", "retry_worker"]
@@ -126,3 +205,11 @@ volumes:
   geper_output:
   geper_model_cache:
   geper_hf_cache:
+  # Rotating log files of the three services (one sub-directory each).
+  geper_logs:
+
+# File-based secret, created by scripts/clinical-secrets.sh (the same file the clinical stack's worker role uses).
+# CLINICAL_SECRETS_DIR moves the directory (keep it outside the repository, or git-ignored inside it).
+secrets:
+  clinical_worker_dsn:
+    file: ${CLINICAL_SECRETS_DIR:-./secrets}/clinical_worker_dsn

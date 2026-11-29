@@ -34,12 +34,25 @@ ENTRYPOINT = CLINICAL / "docker-entrypoint.sh"
 
 SECRET_VARIABLES = (
     "CLINICAL_DSN",
+    "CLINICAL_WEB_DSN",
+    "CLINICAL_AUTH_DSN",
+    "CLINICAL_WORKER_DSN",
     "CLINICAL_BOOTSTRAP_DSN",
     "CLINICAL_APP_PASSWORD",
     "CLINICAL_RETENTION_PASSWORD",
-    "CLINICAL_TOTP_SECRET_KEYS",
+    "CLINICAL_WEB_PASSWORD",
+    "CLINICAL_WORKER_PASSWORD",
+    "CLINICAL_AUTH_PASSWORD",
+    # D-09 (two distinct custodians for key access) REPLACED the entry "CLINICAL_TOTP_SECRET_KEYS" here: the TOTP key is no longer loaded
+    # into an environment variable from a file at all; it is two share files the service reads itself (KEY_SHARE_VARIABLES below).
     "CLINICAL_FIRST_ADMIN_PASSWORD",
+    # MIGRATION 0024 / WP2 (hospital onboarding, the platform plane): the operator plane's DSN (the platform service and its bootstrap job) and its role's
+    # LOGIN password (the init job). Both arrive as files like the other credentials; the entrypoint's refusal rules (both name and name_FILE set: 64;
+    # unreadable or empty file: 66) apply to them unchanged. RE-DERIVED, not relaxed: each name is listed.
+    "CLINICAL_PLATFORM_DSN",
+    "CLINICAL_PLATFORM_PASSWORD",
 )
+KEY_SHARE_VARIABLES = ("CLINICAL_TOTP_KEY_SHARE_A_FILE", "CLINICAL_TOTP_KEY_SHARE_B_FILE")
 
 
 def _instructions(path: pathlib.Path):
@@ -191,7 +204,15 @@ class TestTheBuildContextIsAnAllowList:
         allowed = [rule[1:] for rule in self._rules() if rule.startswith("!")]
         assert allowed, "nothing is allowed back in"
         for pattern in allowed:
-            assert pattern.startswith("clinical/"), pattern
+            # RPT-01 (founder decision "Option A"): the final-report renderer's geper files are admitted, but ONLY as exact file
+            # names (no wildcard can widen them) and never anything that is a test, an env file or a secret. The exact set is
+            # pinned in test_stab_slim_image_renderer.py against the Dockerfile and the renderer's real imports.
+            if pattern.startswith("geper/"):
+                assert "*" not in pattern and "?" not in pattern, (
+                    f"a wildcard would admit more than the renderer needs: {pattern}"
+                )
+            else:
+                assert pattern.startswith("clinical/"), pattern
             assert "tests" not in pattern and ".env" not in pattern and "secret" not in pattern, pattern
 
     def test_tests_and_bytecode_are_excluded_after_the_allow_rules(self):
@@ -207,7 +228,8 @@ class TestTheBuildContextIsAnAllowList:
 
 
 class TestDependenciesArePinned:
-    DIRECT = ("fastapi", "uvicorn", "psycopg", "bcrypt", "pyotp", "cryptography")
+    # the last three are the final-report renderer's (RPT-01, requirements.txt explains each)
+    DIRECT = ("fastapi", "uvicorn", "psycopg", "bcrypt", "pyotp", "cryptography", "reportlab", "pillow", "requests", "boto3")
 
     def test_the_runtime_requirements_are_exact_pins_of_exactly_the_service_needs(self):
         pins = _pins(_requirement_lines(CLINICAL / "requirements.txt"))
@@ -297,6 +319,13 @@ class TestTheEntrypointSource:
         block = re.search(r'SECRET_VARIABLES="\n(.*?)"', text, re.S).group(1).split()
         assert tuple(block) == SECRET_VARIABLES
 
+    def test_the_key_shares_are_paths_the_entrypoint_checks_and_never_values_it_loads(self):
+        text = ENTRYPOINT.read_text(encoding="utf-8")
+        block = re.search(r'KEY_SHARE_VARIABLES="\n(.*?)"', text, re.S).group(1).split()
+        assert tuple(block) == KEY_SHARE_VARIABLES
+        assert "CLINICAL_TOTP_SECRET_KEYS" not in SECRET_VARIABLES
+        assert 'export "$name=$value"' in text and "share_path" in text and "export share" not in text
+
     def test_it_fails_on_error_and_hands_over_to_the_command(self):
         lines = [line for line in ENTRYPOINT.read_text(encoding="utf-8").splitlines() if not line.startswith("#")]
         assert "set -eu" in lines and lines[-1] == 'exec "$@"'
@@ -368,3 +397,41 @@ class TestTheEntrypointBehaviour:
             command = ["sh", "-c", f'printf "%s" "${{{name}-UNSET}}"']
             result = self._run(tmp_path, {f"{name}_FILE": self._file(tmp_path, f"value-for-{name}\n", name)}, command)
             assert result.stdout == f"value-for-{name}", (name, result.stderr)
+
+    # ── D-09: the TOTP key is two shares in two files, checked here and combined by the service ─────────────────────────────────────
+
+    def _shares(self, tmp_path):
+        a, b = tmp_path / "share_a", tmp_path / "share_b"
+        a.write_text("GEPER-KEY-SHARE v1\nshare=A\n")
+        b.write_text("GEPER-KEY-SHARE v1\nshare=B\n")
+        return str(a).replace("\\", "/"), str(b).replace("\\", "/")
+
+    def test_both_shares_pass_through_as_paths_and_are_never_read_into_the_environment(self, tmp_path):
+        a, b = self._shares(tmp_path)
+        command = ["sh", "-c", 'printf "%s|%s|%s" "${CLINICAL_TOTP_KEY_SHARE_A_FILE-UNSET}" "${CLINICAL_TOTP_KEY_SHARE_B_FILE-UNSET}" "${CLINICAL_TOTP_KEY_SHARE_A-UNSET}"']
+        result = self._run(tmp_path, {"CLINICAL_TOTP_KEY_SHARE_A_FILE": a, "CLINICAL_TOTP_KEY_SHARE_B_FILE": b}, command)
+        assert result.returncode == 0 and result.stdout == f"{a}|{b}|UNSET", result.stderr
+
+    def test_one_share_alone_is_refused(self, tmp_path):
+        a, b = self._shares(tmp_path)
+        for env in ({"CLINICAL_TOTP_KEY_SHARE_A_FILE": a}, {"CLINICAL_TOTP_KEY_SHARE_B_FILE": b}):
+            result = self._run(tmp_path, env)
+            assert result.returncode == 64 and "both shares are required" in result.stderr, result.stderr
+
+    def test_a_missing_or_empty_share_file_is_refused_and_the_same_file_twice_is_refused(self, tmp_path):
+        a, b = self._shares(tmp_path)
+        gone = str(tmp_path / "nope").replace("\\", "/")
+        result = self._run(tmp_path, {"CLINICAL_TOTP_KEY_SHARE_A_FILE": a, "CLINICAL_TOTP_KEY_SHARE_B_FILE": gone})
+        assert result.returncode == 66 and "CLINICAL_TOTP_KEY_SHARE_B_FILE" in result.stderr
+        (tmp_path / "share_b").write_text("")
+        result = self._run(tmp_path, {"CLINICAL_TOTP_KEY_SHARE_A_FILE": a, "CLINICAL_TOTP_KEY_SHARE_B_FILE": b})
+        assert result.returncode == 66
+        result = self._run(tmp_path, {"CLINICAL_TOTP_KEY_SHARE_A_FILE": a, "CLINICAL_TOTP_KEY_SHARE_B_FILE": a})
+        assert result.returncode == 64 and "same file" in result.stderr
+
+    def test_the_old_single_key_form_is_refused_in_both_spellings_and_its_value_is_never_printed(self, tmp_path):
+        a, b = self._shares(tmp_path)
+        for name, value in (("CLINICAL_TOTP_SECRET_KEYS", self.SECRET), ("CLINICAL_TOTP_SECRET_KEYS_FILE", a)):
+            result = self._run(tmp_path, {name: value, "CLINICAL_TOTP_KEY_SHARE_A_FILE": a, "CLINICAL_TOTP_KEY_SHARE_B_FILE": b})
+            assert result.returncode == 64 and "no longer accepted" in result.stderr
+            assert self.SECRET not in result.stdout + result.stderr

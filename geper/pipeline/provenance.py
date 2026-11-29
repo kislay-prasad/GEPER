@@ -113,7 +113,7 @@ import os
 import re
 import subprocess
 from datetime import datetime, timezone
-from typing import Any, Dict, List, NoReturn, Optional
+from typing import Any, Dict, List, Mapping, NoReturn, Optional
 
 from pydantic import BaseModel, ConfigDict
 
@@ -717,7 +717,7 @@ def write_dataset_provenance_sidecar(
     dest_path: str,
     url: str,
     *,
-    response_headers: Optional[Dict[str, str]] = None,
+    response_headers: Optional[Mapping[str, str]] = None,
     release_date: Optional[str] = None,
     version: Optional[str] = None,
     content_hash: Optional[str] = None,
@@ -802,6 +802,35 @@ def read_dataset_provenance_sidecar(dest_path: str) -> Optional[Dict[str, Any]]:
         logger.warning(f"Provenance sidecar '{sidecar}' did not contain a JSON object; ignoring it.")
         return None
     return data
+
+
+def local_file_stamp(path: Optional[str]) -> str:
+    """
+    A cheap identity stamp for a large deployer-provisioned file (EVD-07): its path, size and modification time, plus
+    the size and modification time of a ``.tbi``/``.csi`` index beside it. This is NOT a content hash and must never
+    be presented as one -- a multi-gigabyte gnomAD VCF cannot be hashed on every run. It only lets a reader see
+    which file served the run and whether it changed. Never raises.
+    """
+    if not path:
+        return "no local file path is configured"
+    try:
+        st = os.stat(path)
+    except OSError as exc:
+        return f"'{path}' could not be inspected ({type(exc).__name__})"
+    parts = [f"file '{path}', {st.st_size} bytes, modified {_epoch_to_iso(st.st_mtime)}"]
+    for suffix in (".tbi", ".csi"):
+        try:
+            ist = os.stat(path + suffix)
+        except OSError:
+            continue
+        parts.append(
+            f"index '{os.path.basename(path)}{suffix}', {ist.st_size} bytes, modified {_epoch_to_iso(ist.st_mtime)}"
+        )
+    return "; ".join(parts)
+
+
+def _epoch_to_iso(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def local_file_provenance(source: str, path: Optional[str], *, endpoint: Optional[str] = None) -> DataSourceProvenance:

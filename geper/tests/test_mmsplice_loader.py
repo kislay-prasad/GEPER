@@ -241,6 +241,9 @@ class TestModelDirNeverTouchesTheNetwork(unittest.TestCase):
                     return_value=PackageCheckStatus.PRESENT,
                 ),
                 mock.patch("pipeline.models.mmsplice.loader._ensure_mmsplice_package_files_available") as mock_ensure,
+                # PIPE-12: this fixture's files are synthetic, so the pinned-digest gate is stood aside for it alone (the gate has
+                # its own tests in test_pipe12_checkpoint_integrity_wiring.py).
+                mock.patch("pipeline.models.mmsplice.loader.integrity.verify_file"),
                 mock.patch.dict(
                     sys.modules,
                     {

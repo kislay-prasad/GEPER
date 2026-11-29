@@ -154,6 +154,10 @@ class TestEndToEndBothCardsTogether(unittest.TestCase):
         # the PDF renders normally -- only qc_metrics is under test here.
         document["variants"] = _make_document()["variants"]
         document["variant_count"] = len(document["variants"])
+        # RPT-10: approve() refuses a run that is not a finished, complete engine result; this one stands for a finished run.
+        document["run_complete"] = True
+        document["assembly"] = "GRCh38"
+        document["vcf_samples"] = ["SAMPLE01"]
         document["review_status"] = "draft"
         document["reviewed_by"] = None
         document["reviewed_at"] = None

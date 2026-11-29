@@ -32,12 +32,16 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import pathlib
 import os
 import uuid
 
 import pytest
 
+from clinical.tests.second_approver import second_approver
+
 from clinical.data_access import (
+    ConsentOrOrderBlocksReportError,
     BcryptHasher,
     DataAccess,
     GenomeConsentWithheldError,
@@ -230,7 +234,7 @@ def _to_state(dao, org, vcf, upto):
     dao.submit_for_review(org["staff"], report_id)
     if upto == "under_review":
         return ctx
-    dao.approve_report(org["staff"], report_id)
+    dao.approve_report(second_approver(dao, org), report_id)  # two-person approval: not the preparer
     if upto == "approved":
         return ctx
     dao.release_report(org["staff"], report_id)
@@ -512,6 +516,9 @@ class TestTheSubmissionToResultWindowAtTheDataLayer:
         order_id, consent_id, sample_id = _to_qc_passed(dao, org)
         order = dao.get_order(dao._create_system_session(org["org_id"]), order_id)
         system = dao._create_system_session(org["org_id"])
+        # D-02: the VCF's one sample column is the platform sample's UUID
+        pathlib.Path(vcf[0]).write_text(VCF_TEXT.replace("sample1", str(sample_id)), encoding="utf-8")
+        vcf = (vcf[0], hashlib.sha256(pathlib.Path(vcf[0]).read_bytes()).hexdigest())
 
         passed, exception_id = dao.validate_order_for_submission(
             system, order_id, order["patient_id"], sample_id, vcf[0], "GRCh38", SCOPE, "system"
@@ -551,7 +558,9 @@ class TestTheSubmissionToResultWindowAtTheDataLayer:
 class TestReviewAndReleaseAfterWithdrawal:
     """CURRENT IMPLEMENTATION ONLY: the review and release verbs do not consult consent."""
 
-    def test_review_steps_after_withdrawal_are_currently_accepted(self, dao, conn, world, vcf):
+    def test_review_steps_after_withdrawal_are_accepted_but_APPROVAL_is_refused_RPT03(self, dao, conn, world, vcf):
+        """FOUNDER DECISION (RPT-03): the engine result is recorded as a draft and the review steps still run, but APPROVAL is
+        refused once consent is withdrawn. (This row used to assert that approval succeeded: the behaviour the decision removes.)"""
         org = world["a"]
         ctx = _to_state(dao, org, vcf, "draft")
         report_id = ctx["result"].report_id
@@ -565,18 +574,21 @@ class TestReviewAndReleaseAfterWithdrawal:
         )
         dao.submit_for_review(org["staff"], report_id)
         assert _report_state(conn, org, report_id) == "under_review"
-        dao.approve_report(org["staff"], report_id)
-        assert _report_state(conn, org, report_id) == "approved"
+        with pytest.raises(ConsentOrOrderBlocksReportError, match="withdrawn"):
+            dao.approve_report(second_approver(dao, org), report_id)
+        assert _report_state(conn, org, report_id) == "under_review"
 
-    def test_release_after_withdrawal_is_currently_accepted(self, dao, conn, world, vcf):
+    def test_release_after_withdrawal_is_refused_RPT03(self, dao, conn, world, vcf):
+        """FOUNDER DECISION (RPT-03): release is refused after withdrawal; the approved report stays approved."""
         org = world["a"]
         ctx = _to_state(dao, org, vcf, "approved")
         report_id = ctx["result"].report_id
         _withdraw(dao, org, ctx["consent_id"])
 
-        dao.release_report(org["staff"], report_id)
+        with pytest.raises(ConsentOrOrderBlocksReportError, match="withdrawn"):
+            dao.release_report(org["staff"], report_id)
 
-        assert _report_state(conn, org, report_id) == "released"
+        assert _report_state(conn, org, report_id) == "approved"
 
 
 class TestWhatEachSurfaceShowsAfterReleaseWithdrawalAndRetraction:
@@ -623,7 +635,9 @@ class TestWhatEachSurfaceShowsAfterReleaseWithdrawalAndRetraction:
 
         assert dao.list_my_genome_analyses(patient_session) == before
 
-    def test_after_retraction_the_portal_still_shows_the_report_flagged(self, client, dao, conn, world, vcf):
+    def test_after_retraction_the_portal_shows_the_withdrawal_notice_not_the_report(self, client, dao, conn, world, vcf):
+        # DATA-16 / RPT-19 (founder decisions): was `..._still_shows_the_report_flagged` and asserted `is_retracted is True`; that
+        # recorded the w148 state before the decision. A retracted report is now a withdrawal notice item with the id and dates.
         org = world["a"]
         ctx = _to_state(dao, org, vcf, "released")
         report_id = ctx["result"].report_id
@@ -633,7 +647,7 @@ class TestWhatEachSurfaceShowsAfterReleaseWithdrawalAndRetraction:
 
         _, listed, ids = _portal_reports(client, org)
         assert ids == [str(report_id)]
-        assert listed[0]["is_retracted"] is True
+        assert listed[0]["status"] == "withdrawn" and "is_retracted" not in listed[0]
         assert RETRACTION_REASON not in str(listed)
 
     def test_another_organisations_withdrawal_changes_nothing_here(self, client, dao, conn, world, vcf):

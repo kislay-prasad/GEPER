@@ -1,0 +1,98 @@
+=== 1. table privileges per login role on the tables that hold or reference patient-identifying data (scratch PostgreSQL 16, all 23 migrations as currently in the working tree)
+        table_name        |        role        | SIUDT 
+--------------------------+--------------------+-------
+ audit_log                | clinical_app       | -I---
+ audit_log                | clinical_auth      | -I---
+ audit_log                | clinical_retention | -I---
+ audit_log                | clinical_web       | SI---
+ audit_log                | clinical_worker    | SI---
+ consents                 | clinical_app       | -----
+ consents                 | clinical_auth      | -----
+ consents                 | clinical_retention | -----
+ consents                 | clinical_web       | SI---
+ consents                 | clinical_worker    | SI---
+ external_identifiers     | clinical_app       | -----
+ external_identifiers     | clinical_auth      | -----
+ external_identifiers     | clinical_retention | -----
+ external_identifiers     | clinical_web       | SIU--
+ external_identifiers     | clinical_worker    | SIU--
+ patient_logins           | clinical_app       | -----
+ patient_logins           | clinical_auth      | -----
+ patient_logins           | clinical_retention | -----
+ patient_logins           | clinical_web       | -I---
+ patient_logins           | clinical_worker    | -I---
+ patients                 | clinical_app       | -----
+ patients                 | clinical_auth      | -----
+ patients                 | clinical_retention | -----
+ patients                 | clinical_web       | SIU--
+ patients                 | clinical_worker    | SIU--
+ release_events           | clinical_app       | -----
+ release_events           | clinical_auth      | -----
+ release_events           | clinical_retention | S----
+ release_events           | clinical_web       | SI---
+ release_events           | clinical_worker    | SI---
+ report_final_artifacts   | clinical_app       | -----
+ report_final_artifacts   | clinical_auth      | -----
+ report_final_artifacts   | clinical_retention | S----
+ report_final_artifacts   | clinical_web       | SI---
+ report_final_artifacts   | clinical_worker    | SI---
+ report_legal_hold_events | clinical_app       | -----
+ report_legal_hold_events | clinical_auth      | -----
+ report_legal_hold_events | clinical_retention | S----
+ report_legal_hold_events | clinical_web       | SI---
+ report_legal_hold_events | clinical_worker    | SI---
+ reports                  | clinical_app       | -----
+ reports                  | clinical_auth      | -----
+ reports                  | clinical_retention | S----
+ reports                  | clinical_web       | SI---
+ reports                  | clinical_worker    | SI---
+ vcfs                     | clinical_app       | -----
+ vcfs                     | clinical_auth      | -----
+ vcfs                     | clinical_retention | S----
+ vcfs                     | clinical_web       | SI---
+ vcfs                     | clinical_worker    | SI---
+(50 rows)
+
+=== 2. column-level UPDATE on the identifying columns
+      role       | column_updatable_on_patients 
+-----------------+------------------------------
+ clinical_web    | disabled
+ clinical_web    | dob
+ clinical_web    | name
+ clinical_web    | sex
+ clinical_worker | disabled
+ clinical_worker | dob
+ clinical_worker | name
+ clinical_worker | sex
+(8 rows)
+
+=== 3. what the DATABASE OWNER / SUPERUSER can do to the append-only audit log (inside a transaction that is rolled back)
+                       ?column?                       | count 
+------------------------------------------------------+-------
+ superuser UPDATE of an audit_log row: rows changed = |     1
+(1 row)
+
+                     ?column?                      | count 
+---------------------------------------------------+-------
+ superuser DELETE of an audit_log row: rows left = |     0
+(1 row)
+
+=== 4. column-level UPDATE grants (where the role has no table-level UPDATE): which columns can be rewritten in place
+       table_name       |      grantee       |                                                                                     columns                                                                                      
+------------------------+--------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ consents               | clinical_web       | superseded_by,withdrawn_at,withdrawn_by
+ consents               | clinical_worker    | superseded_by,withdrawn_at,withdrawn_by
+ orders                 | clinical_web       | cancelled_at,placed_at,state
+ orders                 | clinical_worker    | cancelled_at,placed_at,state
+ patient_logins         | clinical_auth      | auth_verified_at,failed_login_attempts,locked_until,password_changed_at,password_hash,password_reset_required,updated_at
+ patient_logins         | clinical_web       | created_at,disabled,email,enrolled_by,failed_login_attempts,locked_until,org_id,password_changed_at,password_hash,password_reset_required,patient_id,patient_login_id,updated_at
+ patient_logins         | clinical_worker    | created_at,disabled,email,enrolled_by,failed_login_attempts,locked_until,org_id,password_changed_at,password_hash,password_reset_required,patient_id,patient_login_id,updated_at
+ report_final_artifacts | clinical_retention | tombstoned_at,tombstoned_by
+ reports                | clinical_retention | tombstoned_at,tombstoned_by
+ reports                | clinical_web       | approved_at,approver_id,content_hash,state
+ reports                | clinical_worker    | approved_at,approver_id,content_hash,state
+ samples                | clinical_web       | qc_reason,qc_recorded_at,qc_recorded_by,qc_status
+ samples                | clinical_worker    | qc_reason,qc_recorded_at,qc_recorded_by,qc_status
+ vcfs                   | clinical_retention | tombstoned_at,tombstoned_by
+(14 rows)
+

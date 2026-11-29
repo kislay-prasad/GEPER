@@ -169,6 +169,10 @@ THE SECURITY MODEL, IN THE ORDER A REQUEST MEETS IT
 WHAT THIS SURFACE DOES NOT CLAIM — READ THIS BEFORE BELIEVING ANY OF IT
 ──────────────────────────────────────────────────────────────────────────
 
+CORRECTION (IDN-21): the next paragraph records the state when it was written. The first-administrator deadlock it
+names was closed by `clinical/provision.py` (`python -m clinical.provision`: an organisation and its first Administrator
+through `DataAccess.provision_organisation`; w153/w165). These routes ARE reachable in a provisioned deployment.
+
 NO ROUTE IN THIS FILE IS REACHABLE BY A REAL DEPLOYMENT TODAY. Every one of
 them requires a session holding Administrator or Auditor, and `assign_role`
 is the only production writer of a human role assignment while itself
@@ -327,21 +331,33 @@ oversight. See `hive/agents/god/w152-decision-cards.md`.
 
 from __future__ import annotations
 
+import contextlib
 import uuid
-from typing import Any, List, Optional
+from datetime import datetime
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from clinical.data_access import (
     AuthorizationError,
+    ConfigurationError,
+    LastAdministratorError,
+    OnboardingConflictError,
+    OnboardingInputError,
+    SelfRoleGrantError,
     DataAccess,
+    InvalidPasswordError,
     NotFoundError,
     PatientAlreadyEnrolledError,
+    PatientLoginEmailInUseError,
     Session,
+    StepUpVerificationError,
+    role_grant_step_up_purpose,
     scrub_audit_details,
 )
-from clinical.endpoints import _get_data_access, _get_session
+from clinical.endpoints import _get_data_access, _get_session, _request_scoped_data_access
+from clinical.route_classes import NoEchoRoute
 
 # PREFIXED, so that every administrative path is visibly administrative in
 # the route census and in any access log, and so that a reverse proxy or a
@@ -417,6 +433,61 @@ def _target(raw: str) -> uuid.UUID:
         return uuid.uuid4()
 
 
+# ─── HOSPITAL ONBOARDING (migration 0024, WP4): THE D5 STEP-UP, OBTAINED IN THE SAME REQUEST AS THE ACT ─────────────────────────────
+#
+# An Approver grant, EVERY grant of the Administrator role (WP9), the revocation of the Administrator role, a password-reset invitation and its
+# resend (WP9) and a change of the organisation's contact details need a FRESH authenticator code of the Administrator's OWN (design D5). The check reads the second factor, which the request
+# role cannot, so it runs on the AUTHENTICATOR connection (`issue_admin_step_up`) and returns a sealed ticket that the act, on the request
+# connection, then takes. THE TICKET NEVER LEAVES THE SERVER: the handler obtains it and spends it inside one request; the browser sends a
+# `totp_code` and never sees a ticket.
+#
+# The authenticator connection is opened LAZILY, only for a request that carries a `totp_code`, so a role grant that needs no step-up costs
+# one connection exactly as before. Absent a code the ticket is None and the DATA LAYER refuses (it knows which acts need one): this module
+# holds no list of which roles or fields are sensitive, because a second copy of that rule is a second answer to maintain.
+
+STEP_UP_FAILED = "step_up_failed"
+
+
+def _step_up_failed() -> HTTPException:
+    """403. One fixed code for every way a step-up can fail (missing, wrong, replayed, expired, wrong target, no key configured)."""
+    return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=STEP_UP_FAILED)
+
+
+def _lazy_authenticator() -> Iterator[Callable[[], DataAccess]]:
+    """FastAPI dependency: a callable that opens (once) this request's AUTHENTICATOR `DataAccess`, closed when the request ends."""
+    stack = contextlib.ExitStack()
+
+    def open_authenticator() -> DataAccess:
+        return stack.enter_context(contextlib.contextmanager(_request_scoped_data_access)("auth"))
+
+    try:
+        yield open_authenticator
+    finally:
+        stack.close()
+
+
+def _issue_step_up(
+    open_authenticator: Callable[[], DataAccess], session: Session, totp_code: Optional[str], purpose: str, target: Optional[str]
+) -> Optional[str]:
+    """The sealed step-up ticket for `purpose` / `target`, or None when the request carried no code (the act then refuses by itself when it needs one)."""
+    if totp_code is None:
+        return None
+    try:
+        return open_authenticator().issue_admin_step_up(session, totp_code, purpose, target)
+    except StepUpVerificationError:
+        raise _step_up_failed()
+    except AuthorizationError:
+        raise _forbidden()  # not an Administrator: the same refusal every other administrative route gives
+    except (ConfigurationError, ValueError):
+        raise _step_up_failed()  # fail closed: no key, or a code / target the layer cannot use
+
+
+def _onboarding_conflict(exc: OnboardingConflictError) -> HTTPException:
+    """409 with the data layer's stable reason (429 when the database said rate-limited). Never database text."""
+    code = status.HTTP_429_TOO_MANY_REQUESTS if exc.sqlstate == "54000" else status.HTTP_409_CONFLICT
+    return HTTPException(status_code=code, detail=exc.reason)
+
+
 # ─── request and response models ─────────────────────────────────────────────
 #
 # `extra="forbid"` ON EVERY REQUEST MODEL. Pydantic's default is to ignore an
@@ -444,6 +515,20 @@ class RoleAssignmentRequest(BaseModel):
     # refuse the row without it. NOT re-validated here: that rule lives in the
     # domain method and a copy of it here is a second answer to maintain.
     basis: Optional[str] = None
+    # HOSPITAL ONBOARDING (0024, D5): the caller's OWN fresh authenticator code. REQUIRED BY THE DOMAIN METHOD (not by this model) when the role is
+    # Approver; ignored by it for every other role. Unconstrained here for the reason every other field of this surface is.
+    totp_code: Optional[str] = None
+
+
+class RoleRevocationRequest(BaseModel):
+    """
+    The optional body of `DELETE /admin/users/{user_id}/roles/{role}` (HOSPITAL ONBOARDING, D5): the caller's OWN fresh authenticator code, which
+    revoking the ADMINISTRATOR role requires (the domain method decides; no other role needs it). A DELETE without a body is as before.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    totp_code: Optional[str] = None
 
 
 class DisabledRequest(BaseModel):
@@ -624,18 +709,24 @@ class ErrorResponse(BaseModel):
         201: {"description": "The role is assigned"},
         400: {"model": ErrorResponse, "description": "Unknown, unassignable, or under-justified role"},
         401: {"model": ErrorResponse, "description": "Not authenticated"},
-        403: {"model": ErrorResponse, "description": "Not permitted"},
+        403: {"model": ErrorResponse, "description": "Not permitted, a self-grant of Approver, or `step_up_failed` (an Approver grant or an Administrator grant needs the caller's fresh `totp_code`)"},
         404: {"model": ErrorResponse, "description": "Not found"},
     },
 )
-async def assign_role(
+def assign_role(
     user_id: str,
     body: RoleAssignmentRequest,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
+    open_authenticator: Callable[[], DataAccess] = Depends(_lazy_authenticator),
 ) -> RoleAssignmentCreated:
     """
-    `DataAccess.assign_role`, and nothing else.
+    `DataAccess.assign_role_confirmed` (D5: `assign_role` with the step-up an APPROVER GRANT or, WP9, an ADMINISTRATOR GRANT needs), and nothing else.
+
+    WP4 / 0024: the step-up ticket, when the request carries a `totp_code`, is issued on the authenticator connection first
+    (`_issue_step_up`) and spent by the act in the same request. Granting Approver or Administrator without a fresh code of the caller's own is a 403
+    `step_up_failed` (raised by the domain method, which knows which role needs it); no other role needs a code. The ticket's purpose label comes from
+    `role_grant_step_up_purpose` (the data layer's: this module holds no list of which roles are sensitive).
 
     The Administrator check, the `ROLES` vocabulary check, the
     `HUMAN_ASSIGNABLE_ROLES` check that makes `'System'` ungrantable (w141),
@@ -651,8 +742,13 @@ async def assign_role(
     one. No identifier, no row and no other tenant appears in any of them.
     """
     target = _target(user_id)
+    ticket = _issue_step_up(open_authenticator, session, body.totp_code, role_grant_step_up_purpose(body.role), str(target))
     try:
-        assignment_id = dao.assign_role(session, target, body.role, body.basis)
+        assignment_id = dao.assign_role_confirmed(session, target, body.role, body.basis, ticket)
+    except SelfRoleGrantError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except StepUpVerificationError:
+        raise _step_up_failed()
     except AuthorizationError:
         raise _forbidden()
     except NotFoundError:
@@ -670,18 +766,24 @@ async def assign_role(
         200: {"description": "Every live assignment of that role is withdrawn; the count is returned"},
         400: {"model": ErrorResponse, "description": "Unknown or unrevocable role"},
         401: {"model": ErrorResponse, "description": "Not authenticated"},
-        403: {"model": ErrorResponse, "description": "Not permitted"},
+        403: {"model": ErrorResponse, "description": "Not permitted, or `step_up_failed` (revoking Administrator needs the caller's fresh `totp_code`)"},
         404: {"model": ErrorResponse, "description": "Not found"},
+        409: {"model": ErrorResponse, "description": "`last_administrator`: this would leave the organisation with no active Administrator (D6)"},
     },
 )
-async def revoke_role(
+def revoke_role(
     user_id: str,
     role: str,
+    body: Optional[RoleRevocationRequest] = None,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
+    open_authenticator: Callable[[], DataAccess] = Depends(_lazy_authenticator),
 ) -> RoleRevoked:
     """
-    `DataAccess.revoke_role`, and nothing else.
+    `DataAccess.revoke_role_confirmed` (D5: `revoke_role` with the step-up that REVOKING THE ADMINISTRATOR ROLE needs), and nothing else.
+
+    WP4 / 0024: D6 (never the last active Administrator) is the data layer's and answers 409 `last_administrator`. Revoking Administrator
+    without a fresh code of the caller's own (`{"totp_code": ...}` in the optional body) is a 403 `step_up_failed`.
 
     THE EXACT INVERSE OF THE ROUTE ABOVE, on the same collection. `POST
     /users/{id}/roles` grants; `DELETE /users/{id}/roles/{role}` withdraws.
@@ -710,8 +812,13 @@ async def revoke_role(
     also log them out of everything they are still entitled to do.
     """
     target = _target(user_id)
+    ticket = _issue_step_up(open_authenticator, session, body.totp_code if body else None, "administrator_revoke", str(target))
     try:
-        revoked = dao.revoke_role(session, target, role)
+        revoked = dao.revoke_role_confirmed(session, target, role, ticket)
+    except LastAdministratorError:  # BEFORE ValueError: it is one (D6; 0024 / WP3 hand-over note 2a)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=LastAdministratorError.reason)
+    except StepUpVerificationError:
+        raise _step_up_failed()
     except AuthorizationError:
         raise _forbidden()
     except NotFoundError:
@@ -730,9 +837,10 @@ async def revoke_role(
         401: {"model": ErrorResponse, "description": "Not authenticated"},
         403: {"model": ErrorResponse, "description": "Not permitted"},
         404: {"model": ErrorResponse, "description": "Not found"},
+        409: {"model": ErrorResponse, "description": "`last_administrator`: this would leave the organisation with no active Administrator (D6)"},
     },
 )
-async def set_user_disabled(
+def set_user_disabled(
     user_id: str,
     body: DisabledRequest,
     session: Session = Depends(_get_session),
@@ -756,6 +864,8 @@ async def set_user_disabled(
     target = _target(user_id)
     try:
         dao.set_user_disabled(session, target, body.disabled)
+    except LastAdministratorError:  # D6 (0024 / WP3): deactivating the last active Administrator; BEFORE the generic handlers
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=LastAdministratorError.reason)
     except AuthorizationError:
         raise _forbidden()
     except NotFoundError:
@@ -808,7 +918,7 @@ class TotpEnrolled(BaseModel):
         404: {"model": ErrorResponse, "description": "Not found"},
     },
 )
-async def enrol_totp(
+def enrol_totp(
     user_id: str,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -876,7 +986,7 @@ async def enrol_totp(
         409: {"model": ErrorResponse, "description": "This patient already holds a credential"},
     },
 )
-async def enrol_patient_login(
+def enrol_patient_login(
     patient_id: str,
     body: PatientLoginEnrolmentRequest,
     session: Session = Depends(_get_session),
@@ -940,6 +1050,16 @@ async def enrol_patient_login(
         raise _not_found()
     except PatientAlreadyEnrolledError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except PatientLoginEmailInUseError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except InvalidPasswordError as exc:
+        # IDN-03: a password the service cannot store is the caller's error, not a server fault. The message is fixed
+        # text and never contains the password.
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except (
+        ValueError
+    ) as exc:  # AUTH-09 follow-up: over-long / NUL e-mail or password (fixed text, never echoes the value)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     return PatientLoginEnrolled(patient_login_id=str(patient_login_id))
 
 
@@ -954,7 +1074,7 @@ async def enrol_patient_login(
         404: {"model": ErrorResponse, "description": "Not found"},
     },
 )
-async def set_patient_login_disabled(
+def set_patient_login_disabled(
     patient_login_id: str,
     body: DisabledRequest,
     session: Session = Depends(_get_session),
@@ -1013,14 +1133,21 @@ async def set_patient_login_disabled(
     response_model=List[AuditEntry],
     summary="Read the CALLER'S OWN organisation's audit trail (Auditor)",
     responses={
-        200: {"description": "Audit entries, oldest first"},
+        200: {"description": "Audit entries, oldest first unless order=desc"},
+        400: {"model": ErrorResponse, "description": "after_log_id and after_timestamp must be given together"},
         401: {"model": ErrorResponse, "description": "Not authenticated"},
         403: {"model": ErrorResponse, "description": "Not permitted"},
     },
 )
-async def read_audit(
+def read_audit(
     action: Optional[List[str]] = Query(default=None),
     limit: int = Query(default=100, ge=1, le=1000),
+    order: str = Query(default="asc", pattern="^(asc|desc)$"),
+    after_log_id: Optional[int] = Query(default=None, ge=0),
+    after_timestamp: Optional[datetime] = Query(default=None),
+    since: Optional[datetime] = Query(default=None),
+    until: Optional[datetime] = Query(default=None),
+    user_id: Optional[uuid.UUID] = Query(default=None),
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
 ) -> List[AuditEntry]:
@@ -1033,9 +1160,11 @@ async def read_audit(
     "audit access is not a resource action"); that is an existing decision and
     this route does not revisit it.
 
-    THERE IS NO ORGANISATION PARAMETER AND NO ACTOR PARAMETER. The only
-    filters are `action`, which is a vocabulary rather than an identifier, and
-    `limit`. A caller cannot ask for another organisation's trail because
+    THERE IS NO ORGANISATION PARAMETER. The filters are `action` (a vocabulary
+    rather than an identifier), `user_id` (narrowing to one user of the CALLER'S
+    organisation -- it cannot widen the read beyond it), `since`/`until`, and
+    `limit`; paging is by a cursor taken from the last row of the previous page
+    (IDN-06). A caller cannot ask for another organisation's trail because
     there is nowhere to put the request, and the method's own
     `WHERE org_id = %s` is bound from the session regardless.
 
@@ -1058,8 +1187,28 @@ async def read_audit(
     carry, so a login and its logout still match, and nothing that can be
     presented as a cookie leaves the service through this route.
     """
+    # IDN-06 -- EVERY ROW IS REACHABLE. To read past the first `limit` rows, pass the LAST row of the previous page as
+    # the cursor (`after_log_id` AND `after_timestamp`, together), or ask for `order=desc` to start from the newest.
+    # `since`/`until` bound the timestamp and `user_id` narrows to one user's entries. These are filters and a cursor on
+    # the caller's own organisation's rows; none of them can name another organisation, and the default (no new
+    # parameter) is exactly what this route returned before.
+    if (after_log_id is None) != (after_timestamp is None):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="after_log_id and after_timestamp are one cursor and must be given together.",
+        )
+    cursor = (after_timestamp, after_log_id) if after_log_id is not None else None
     try:
-        rows = dao.read_audit(session, action or None, limit)
+        rows = dao.read_audit(
+            session,
+            action or None,
+            limit,
+            after=cursor,
+            newest_first=(order == "desc"),
+            since=since,
+            until=until,
+            user_id=user_id,
+        )
     except AuthorizationError:
         raise _forbidden()
 
@@ -1093,7 +1242,7 @@ async def read_audit(
         404: {"model": ErrorResponse, "description": "Not found"},
     },
 )
-async def retract_report(
+def retract_report(
     report_id: str,
     body: RetractionRequest,
     session: Session = Depends(_get_session),
@@ -1180,7 +1329,7 @@ class TestCreated(BaseModel):
         403: {"model": ErrorResponse, "description": "Not permitted"},
     },
 )
-async def create_test(
+def create_test(
     body: TestCreateRequest,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -1206,7 +1355,7 @@ async def create_test(
         404: {"model": ErrorResponse, "description": "Not found, in another organisation, or already retired"},
     },
 )
-async def retire_test(
+def retire_test(
     test_id: str,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -1287,10 +1436,66 @@ class StaffUserProfile(BaseModel):
 
 
 class OrganisationProfile(BaseModel):
+    """
+    The CALLER'S OWN organisation, as an Administrator sees it (HOSPITAL ONBOARDING, migration 0024). The first four fields are the original
+    shape and are unchanged. `status` is `pending` / `active` / `suspended` (the operator's act, never the Administrator's); `editable` says,
+    per field, whether THIS role may change it, so a client cannot offer an edit the server will refuse. No deployment metadata, no operator
+    identity and no status reason are part of the model (the request role cannot read them).
+    """
+
     org_id: str
     name: str
     created_at: str
     disabled: bool
+    org_code: Optional[str] = None
+    status: Optional[str] = None
+    updated_at: Optional[str] = None
+    updated_by_kind: Optional[str] = None
+    status_changed_at: Optional[str] = None
+    registration_channel: Optional[str] = None
+    address_line1: Optional[str] = None
+    address_line2: Optional[str] = None
+    city: Optional[str] = None
+    region: Optional[str] = None
+    postal_code: Optional[str] = None
+    country: Optional[str] = None
+    phone: Optional[str] = None
+    general_email: Optional[str] = None
+    authorised_contact_name: Optional[str] = None
+    authorised_contact_email: Optional[str] = None
+    authorised_contact_phone: Optional[str] = None
+    external_reference: Optional[str] = None
+    editable: Dict[str, bool] = {}
+
+
+class OrganisationProfilePatch(BaseModel):
+    """
+    The body of `PATCH /admin/organisation`: THE ALLOW-LIST, as a closed set of fields (`extra="forbid"`). The name, the organisation code, the
+    status, the authorised contact, the deployment fields and any organisation id are NOT here, so a body that names one is a 422 before anything
+    runs; the database function enforces the same list (`field_not_editable`) whatever this model says. Only the fields SENT change; an explicit
+    `null` clears one. `totp_code` is the caller's own fresh authenticator code, which the domain method requires only when `phone` or
+    `general_email` changes (D5). Lengths are bounded (the data layer's ceiling is 500 characters).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    address_line1: Optional[str] = Field(default=None, max_length=500)
+    address_line2: Optional[str] = Field(default=None, max_length=500)
+    city: Optional[str] = Field(default=None, max_length=500)
+    region: Optional[str] = Field(default=None, max_length=500)
+    postal_code: Optional[str] = Field(default=None, max_length=500)
+    country: Optional[str] = Field(default=None, max_length=500)
+    phone: Optional[str] = Field(default=None, max_length=500)
+    general_email: Optional[str] = Field(default=None, max_length=500)
+    external_reference: Optional[str] = Field(default=None, max_length=500)
+    totp_code: Optional[str] = Field(default=None, max_length=64)
+
+
+class OrganisationProfileUpdated(BaseModel):
+    """What changed (`{field: {"old": ..., "new": ...}}`; empty when the patch changed nothing, in which case nothing was written) and when."""
+
+    changes: Dict[str, Dict[str, Optional[str]]]
+    updated_at: Optional[str] = None
 
 
 @router.get(
@@ -1303,7 +1508,7 @@ class OrganisationProfile(BaseModel):
         403: {"model": ErrorResponse, "description": "Not permitted"},
     },
 )
-async def list_staff_users(
+def list_staff_users(
     q: Optional[str] = None,
     role: Optional[str] = None,
     disabled: Optional[str] = None,
@@ -1357,7 +1562,7 @@ async def list_staff_users(
         },
     },
 )
-async def read_staff_user(
+def read_staff_user(
     user_id: str,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -1404,27 +1609,75 @@ async def read_staff_user(
 @router.get(
     "/organisation",
     response_model=OrganisationProfile,
-    summary="The CALLER'S OWN organisation (Administrator)",
+    summary="The CALLER'S OWN organisation: profile, status and which fields this role may edit (Administrator)",
     responses={
         401: {"model": ErrorResponse, "description": "Not authenticated"},
         403: {"model": ErrorResponse, "description": "Not permitted"},
         404: {"model": ErrorResponse, "description": "Not found"},
     },
 )
-async def read_own_organisation(
+def read_own_organisation(
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
 ) -> OrganisationProfile:
-    """`DataAccess.read_own_organisation`, and nothing else. It takes no identifier."""
+    """`DataAccess.read_organisation_profile` (WP4: the profile read; `read_own_organisation` is unchanged), and nothing else. It takes no identifier."""
     try:
-        row = dao.read_own_organisation(session)
+        row = dao.read_organisation_profile(session)
     except AuthorizationError:
         raise _forbidden()
     if row is None:
         raise _not_found()
-    return OrganisationProfile(
-        org_id=str(row["org_id"]),
-        name=row["name"],
-        created_at=row["created_at"].isoformat(),
-        disabled=bool(row["disabled"]),
+    fields: Dict[str, Any] = {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in row.items() if k != "editable"}
+    fields["org_id"] = str(row["org_id"])
+    return OrganisationProfile(**fields, editable=dict(row.get("editable") or {}))
+
+
+def update_own_organisation(
+    body: OrganisationProfilePatch,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+    open_authenticator: Callable[[], DataAccess] = Depends(_lazy_authenticator),
+) -> OrganisationProfileUpdated:
+    """
+    `DataAccess.update_organisation_profile`, and nothing else. The organisation is the session's, never the request's; the allow-list is
+    enforced three times (this model, the data layer, the database function) and the name, code, status, authorised contact and deployment fields
+    are the operator's, not the Administrator's.
+    """
+    changes = {name: getattr(body, name) for name in body.model_fields_set if name != "totp_code"}
+    ticket = _issue_step_up(open_authenticator, session, body.totp_code, "contact_change", "organisation")
+    try:
+        result = dao.update_organisation_profile(session, changes, ticket)
+    except StepUpVerificationError:
+        raise _step_up_failed()
+    except AuthorizationError:
+        raise _forbidden()
+    except OnboardingConflictError as exc:
+        raise _onboarding_conflict(exc)
+    except OnboardingInputError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=exc.reason)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid_input")
+    stamp = result.get("updated_at")
+    return OrganisationProfileUpdated(
+        changes={k: dict(v) for k, v in (result.get("changes") or {}).items()},
+        updated_at=None if stamp is None else (stamp.isoformat() if hasattr(stamp, "isoformat") else str(stamp)),
     )
+
+
+# The profile edit carries contact details and an authenticator code, so a malformed request to it is answered WITHOUT the pydantic `input` echo: it is registered with
+# the route class `clinical.route_classes.NoEchoRoute` (`route_class_override`), not by decorator, because the router's own class is the default one. The older routes of
+# this surface keep FastAPI's default 422.
+router.add_api_route(
+    "/organisation",
+    update_own_organisation,
+    methods=["PATCH"],
+    route_class_override=NoEchoRoute,
+    response_model=OrganisationProfileUpdated,
+    summary="Edit the CALLER'S OWN organisation's address, phone, general e-mail and reference (Administrator)",
+    responses={
+        401: {"model": ErrorResponse, "description": "Not authenticated"},
+        403: {"model": ErrorResponse, "description": "Not permitted, or `step_up_failed` (changing `phone` or `general_email` needs the caller's fresh `totp_code`)"},
+        409: {"model": ErrorResponse, "description": "`organisation_not_active`: a pending or suspended organisation cannot be edited"},
+        422: {"model": ErrorResponse, "description": "A field outside the allow-list, an empty patch, or a value the database refused"},
+    },
+)

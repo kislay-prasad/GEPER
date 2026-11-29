@@ -233,6 +233,13 @@ def _seed_exception(cur) -> tuple:
         (f"w161 {uuid.uuid4()}",),
     )
     org_id = cur.fetchone()[0]
+    # migration 0013: the actor columns below name a real user of the organisation
+    cur.execute(
+        "INSERT INTO users (org_id, email, password_hash, password_changed_at, created_at, updated_at) "
+        "VALUES (%s, %s, 'x', now(), now(), now()) RETURNING user_id",
+        (org_id, f"w161-{uuid.uuid4()}@example.test"),
+    )
+    actor_id = cur.fetchone()[0]
     cur.execute(
         "INSERT INTO patients (org_id, name, dob, sex, created_at) "
         "VALUES (%s, 'w161 Patient', DATE '1990-01-01', 'U', now()) RETURNING patient_id",
@@ -248,13 +255,13 @@ def _seed_exception(cur) -> tuple:
     cur.execute(
         "INSERT INTO consents (patient_id, org_id, scope, recorded_by, recorded_at) "
         "VALUES (%s, %s, 'testing', %s, now()) RETURNING consent_id",
-        (patient_id, org_id, uuid.uuid4()),
+        (patient_id, org_id, actor_id),
     )
     consent_id = cur.fetchone()[0]
     cur.execute(
         "INSERT INTO orders (patient_id, org_id, test_id, required_scope, ordered_by, consent_id) "
         "VALUES (%s, %s, %s, 'testing', %s, %s) RETURNING order_id",
-        (patient_id, org_id, test_id, uuid.uuid4(), consent_id),
+        (patient_id, org_id, test_id, actor_id, consent_id),
     )
     order_id = cur.fetchone()[0]
     cur.execute(
@@ -345,7 +352,27 @@ class TestTheMigrationIsOnDiskAndNothingFrozenMoved:
             body = "\n".join(line for line in migration.sql.splitlines() if not line.strip().startswith("--")).upper()
             if "DROP " in body:
                 dropping.add(migration.version)
-        assert dropping == {VOCABULARY_VERSION}, dropping
+        # D-07 (migration 0020) adds one role to the vocabulary, which CAN ONLY be done by replacing the CHECK constraint (the same
+        # mechanism 0005 used). It is admitted explicitly and fenced as narrowly as 0005's: exactly one DROP, of exactly that
+        # constraint, and never a table, column, index or function.
+        # DATA-11 cutover (0023) retires the legacy roles' row-level policies: it is admitted explicitly and fenced as narrowly as the
+        # two above -- every DROP in it is `DROP POLICY IF EXISTS` of a named legacy policy, never a table, column, index, function or
+        # constraint (checked below).
+        assert dropping == {VOCABULARY_VERSION, 20, 23}, dropping
+        body_0020 = "\n".join(
+            line
+            for line in next(m for m in migrate.discover() if m.version == 20).sql.splitlines()
+            if not line.strip().startswith("--")
+        ).upper()
+        assert body_0020.count("DROP ") == 1 and "DROP CONSTRAINT ROLE_ASSIGNMENTS_ROLE_KNOWN" in body_0020, body_0020
+        body_0023 = "\n".join(
+            line
+            for line in next(m for m in migrate.discover() if m.version == 23).sql.splitlines()
+            if not line.strip().startswith("--")
+        ).upper()
+        assert body_0023.count("DROP ") == body_0023.count("DROP POLICY IF EXISTS") == 7, body_0023.count("DROP ")
+        for policy in ("LEGACY_APP", "LEGACY_RETENTION", "ORG_ISOLATION", "ORG_ISOLATION_READ", "ORG_ISOLATION_INSERT", "RETENTION_READ", "RETENTION_INSERT"):
+            assert f"DROP POLICY IF EXISTS {policy} ON" in body_0023, policy
 
     def test_0005_drops_exactly_one_constraint_and_adds_exactly_one_back(self):
         """

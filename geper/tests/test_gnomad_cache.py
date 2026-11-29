@@ -4,6 +4,7 @@ import os
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from pipeline.gnomad.cache import GnomadCache
 
@@ -20,11 +21,13 @@ class TestGnomadCacheInMemory(unittest.TestCase):
         self.assertEqual(cache.stats()["misses"], 1)
 
     def test_ttl_expiry(self):
-        cache = GnomadCache(max_size=10, ttl_seconds=0.05)
+        # TST-N14: no sleeping. A 50 ms TTL followed by a real sleep could FAIL on a slow runner (the entry expired before the
+        # first get) and proved nothing about long TTLs; a long TTL read on a clock moved past it is deterministic.
+        cache = GnomadCache(max_size=10, ttl_seconds=60)
         cache.put("k1", {"found": True})
         self.assertIsNotNone(cache.get("k1"))
-        time.sleep(0.1)
-        self.assertIsNone(cache.get("k1"))
+        with mock.patch("time.monotonic", return_value=time.monotonic() + 61):
+            self.assertIsNone(cache.get("k1"))
 
     def test_lru_eviction_when_over_max_size(self):
         cache = GnomadCache(max_size=2, ttl_seconds=None)

@@ -1,0 +1,18 @@
+== off / full PDF header
+   Patient                                           De-identified / Research Sample
+   Sample ID                                         7d3c1c3e-5a52-4a0e-9b0b-0d8f3f2b6a11
+   Run ID                                            BIJ-RUN-20260806T00000
+== off / short PDF header
+  Patient                       De-identified / Research Sample               Sample ID
+                                                                                                         a11
+  Run ID                        BIJ-RUN-20260806T00000                        Reference Build            GRCh38
+  Variants Reported             3                                             Report Generated           2026-08-06 05:30 IST
+== on / full PDF header
+   Patient                                           De-identified / Research Sample
+   Sample ID                                         7d3c1c3e-5a52-4a0e-9b0b-0d8f3f2b6a11
+   Platform Sample ID                                7d3c1c3e-5a52-4a0e-9b0b-0d8f3f2b6a11
+== on / short PDF header
+  Patient                       De-identified / Research Sample               Sample ID
+                                                                                                         a11
+  Platform Sample ID            7d3c1c3e-5a52-4a0e-9b0b-0d8f3f2b6a11
+  Run ID                        BIJ-RUN-20260806T00000                        Reference Build            GRCh38

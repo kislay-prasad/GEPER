@@ -64,6 +64,7 @@ def _make_test_document():
         "assembly": "GRCh38",
         "vcf_samples": ["SAMPLE01"],
         "variant_count": 1,
+        "run_complete": True,  # RPT-10: a finished run says so; approve() refuses a document that does not
         "code_version": "test-v1",
         "review_status": "draft",
         "caveats": [],
@@ -490,6 +491,15 @@ class TestModifiedContentDetection(unittest.TestCase):
             s.require_reviewed(doc)
 
 
+def _audit_actions(output_dir):
+    """Actions recorded in the sign-off audit log, in order (empty if the log does not exist yet)."""
+    path = os.path.join(output_dir, s.AUDIT_LOG_FILENAME)
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as fh:
+        return [json.loads(line)["action"] for line in fh if line.strip()]
+
+
 class TestAuditDistinction(unittest.TestCase):
     """RED-FIRST TESTS: Audit trail must distinguish 'content_verified' from 'content_not_verified_no_hash_predates_phase_6'.
 
@@ -512,9 +522,11 @@ class TestAuditDistinction(unittest.TestCase):
             with open(results_path, "r") as f:
                 doc = json.load(f)
 
-            # This should pass and log audit entry distinguishing verified vs not-verified
-            # For now just verify it passes; audit distinction will be verified once implemented
-            s.require_reviewed(doc)
+            # TST-N03: this used to call require_reviewed WITHOUT output_dir and assert nothing, so the audit branch never ran.
+            before = _audit_actions(tmpdir)
+            s.require_reviewed(doc, consumer="LIMS export", output_dir=tmpdir)
+            after = _audit_actions(tmpdir)
+            assert after[len(before) :] == ["content_verified"], after
 
     def test_require_reviewed_without_hash_creates_not_verified_audit_entry(self):
         """Without hash (pre-Phase 6 report), audit must record 'content_not_verified_no_hash_predates_phase_6'."""
@@ -525,9 +537,29 @@ class TestAuditDistinction(unittest.TestCase):
         doc["reviewed_at"] = "2026-08-01T00:00:00+00:00"
         # No content_hash field
 
-        # This should pass (backward compatibility) but audit trail must distinguish from verified case
-        # For now just verify it passes; audit distinction will be verified once implemented
-        s.require_reviewed(doc)
+        # This must pass (backward compatibility) and the audit trail must say it was NOT verified (TST-N03: it asserted nothing).
+        # (publication completeness is a SEPARATE gate with its own tests; it is stubbed so this test isolates the audit line.
+        # Noted for the register: with `output_dir` set, a genuinely pre-manifest report is refused by that gate first.)
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmpdir, mock.patch.object(s, "require_complete_publication"):
+            s.require_reviewed(doc, consumer="LIMS export", output_dir=tmpdir)
+            assert _audit_actions(tmpdir) == ["content_not_verified_no_hash_predates_phase_6"]
+
+    def test_a_tampered_document_is_refused_and_writes_no_verified_line(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            doc = _make_test_document()
+            results_path = os.path.join(tmpdir, s.RESULTS_FILENAME)
+            with open(results_path, "w") as f:
+                json.dump(doc, f)
+            s.approve(tmpdir, "Dr. Smith", "12345", "ABC Hospital")
+            with open(results_path, "r") as f:
+                doc = json.load(f)
+            before = _audit_actions(tmpdir)
+            doc["variants"] = []  # clinical content changed after sign-off
+            with self.assertRaises(s.SignoffError):
+                s.require_reviewed(doc, consumer="LIMS export", output_dir=tmpdir)
+            assert "content_verified" not in _audit_actions(tmpdir)[len(before) :]
 
 
 if __name__ == "__main__":

@@ -60,7 +60,13 @@
 # Python environment into a venv, so the final runtime image never needs
 # gcc/cmake/dev headers/git at build-tool weight at all.
 # =============================================================================
-FROM python:3.12-slim-bookworm AS builder
+# OPS-N04: the base image is pinned by DIGEST (the multi-arch image index of python:3.12-slim-bookworm), not by a floating tag. It is the
+# same digest clinical/Dockerfile.slim builds on and clinical/requirements.lock was generated on (checked against the Docker Hub
+# registry on 2026-11-28: the manifest exists and is an OCI image index). Move it deliberately, together with that file's
+# digest (geper/tests/test_ops_n04_processing_image_pins.py fails if the two differ). The apt packages installed below are NOT
+# pinned: a digest fixes the base filesystem, not what `apt-get install` fetches on the day of the build.
+ARG PYTHON_IMAGE=python:3.12-slim-bookworm@sha256:782412e85d0f0984994c290652577d4018aff08145c85b262bb63dc0c7522254
+FROM ${PYTHON_IMAGE} AS builder
 
 # Build-time system packages: kept 1:1 with
 # kim_pipeline/install_dependencies.sh's own `install_via_apt()` list
@@ -230,26 +236,28 @@ RUN git config --global advice.detachedHead false \
 # already support that split with zero other code changes needed.
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:${PATH}"
-RUN pip install --no-cache-dir --upgrade pip
+# OPS-N04: pip itself is pinned (it was `--upgrade pip`, i.e. whatever was newest on the build day; 26.3 is the release current on
+# 2026-11-28, confirmed against the package index).
+RUN pip install --no-cache-dir "pip==26.3"
 
-# Copy only the requirements files first so this (expensive) layer is
-# cached across rebuilds that touch pipeline code but not dependencies.
-COPY geper/requirements.txt /tmp/geper-requirements.txt
-COPY kim_pipeline/requirements.txt /tmp/kim-requirements.txt
+# OPS-N04 / PIPE-12 (closure W4): the model-stack Python dependencies are installed from ONE HASH-PINNED LOCK, with `--require-hashes
+# --no-deps`: pip refuses any file whose SHA-256 is not listed, any package that is not listed and any unpinned requirement. The lock
+# (geper/requirements-model-stack.lock, generated from geper/requirements-model-stack.in on this image's Python 3.12 / linux-amd64
+# with the constraints file geper/requirements.constraints.txt honoured; see the lock's header for the exact command) contains EXACTLY what
+# the steps below used to install separately and without hashes:
+#   * torch==2.7.1+cpu, torchvision==0.22.1+cpu, torchaudio==2.7.1+cpu (PyTorch CPU index; PyPI does not host the +cpu local versions),
+#   * everything in geper/requirements.txt and kim_pipeline/requirements.txt (tensorflow, rna-fm, evo2, ...),
+#   * enformer-pytorch==0.8.12, borzoi-pytorch==0.5.1 (--no-deps by construction), intervaltree~=3.1.0 and mmsplice==2.4.0,
+#   * the FINAL authoritative transformers==4.56.2 (see below).
+# Two indexes are named because the +cpu wheels exist only on the PyTorch index; the hashes make that safe (a same-named file from the other
+# index has a different hash and is refused). Install tested in a temporary venv on 2026-11-29 (installed set == lock, `pip check`: only the
+# two documented conflicts); NO image was built (the owner of Docker builds runs the first real build from this file).
+# A hash proves "these are the bytes GEPER locked", not publisher authentication.
+COPY geper/requirements-model-stack.lock /tmp/geper-model-stack.lock
 
-# Install the pinned CPU-only PyTorch stack directly from the official
-# PyTorch CPU wheel index. Do not COPY local wheel files: they are not
-# tracked in this repository and therefore are absent from Render's build
-# context. Versions stay aligned with geper/requirements.txt.
-RUN pip install --no-cache-dir --retries 10 --timeout 3600 \
-    --index-url https://download.pytorch.org/whl/cpu \
-    "torch==2.7.1+cpu" \
-    "torchvision==0.22.1+cpu" \
-    "torchaudio==2.7.1+cpu" && \
-    pip install --no-cache-dir --retries 10 --timeout 3600 --resume-retries 50 \
-    -r /tmp/geper-requirements.txt && \
-    pip install --no-cache-dir --retries 10 --timeout 3600 --resume-retries 50 \
-    -r /tmp/kim-requirements.txt
+RUN pip install --no-cache-dir --retries 10 --timeout 3600 --resume-retries 50 --require-hashes --no-deps \
+    --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
+    -r /tmp/geper-model-stack.lock
 
 # -----------------------------------------------------------------------
 # Enformer / Borzoi (CONFIG.splicing.ENABLE_ENFORMER / ENABLE_BORZOI both
@@ -301,8 +309,8 @@ RUN pip install --no-cache-dir --retries 10 --timeout 3600 \
 # Enformer is the one half of this pair the task's own instruction states
 # was confirmed working under 4.56.2; Borzoi specifically needs its own
 # real-weight verification on Colab. See DOCKER.md.
-RUN pip install --no-cache-dir "enformer-pytorch==0.8.12"
-RUN pip install --no-cache-dir --no-deps "borzoi-pytorch==0.5.1"
+# W4: `enformer-pytorch==0.8.12` and `borzoi-pytorch==0.5.1` (installed --no-deps, wheel hash only) are in the hashed lock installed above;
+# they used to be installed here, by version only. The lock lists enformer-pytorch's own dependencies explicitly.
 
 # --- borzoi-pytorch's own undeclared-by-omission runtime dependency ---
 # `--no-deps` above (needed to dodge the transformers conflict) means
@@ -324,7 +332,7 @@ RUN pip install --no-cache-dir --no-deps "borzoi-pytorch==0.5.1"
 # the --no-deps workaround this Dockerfile uses above. Pinned to
 # borzoi-pytorch's own declared `~=3.1.0` constraint exactly, not a
 # newer intervaltree release, since 3.2.x falls outside that range.
-RUN pip install --no-cache-dir "intervaltree~=3.1.0"
+# W4: intervaltree==3.1.0 (the resolution of `~=3.1.0`) is in the hashed lock installed above.
 
 # --- MMSplice's bundled pretrained weights -----------------------------
 # geper/requirements.txt's own comment recommends exactly this for a
@@ -336,7 +344,17 @@ RUN pip install --no-cache-dir "intervaltree~=3.1.0"
 # geper/requirements.txt for the full explanation). tensorflow itself is
 # already installed above via geper/requirements.txt's own unconditional
 # pin.
-RUN pip install --no-cache-dir "mmsplice==2.4.0" --no-deps
+#
+# PIPE-12 follow-up: exact version AND the wheel's SHA-256, enforced by pip (`--require-hashes`, which demands that every
+# requirement be hashed -- hence --no-deps and a one-line requirements file). `--only-binary=:all:` means only the wheel (whose hash
+# is listed) can be installed, never the sdist. Hash from https://pypi.org/pypi/mmsplice/2.4.0/json and re-derived by hashing the
+# downloaded wheel on 2026-11-28; it must equal geper/pipeline/models/mmsplice/loader.py::PINNED_MMSPLICE_WHEEL_SHA256 and
+# provenance.pinned_reference.identifier of the mmsplice.* entries in geper/pipeline/models/checkpoint_manifest.json (a test,
+# geper/tests/test_pipe12_pinned_references_mmsplice.py, parses this line and compares). This is integrity of the wheel, not a
+# publisher signature: PyPI has no attestation for mmsplice 2.4.0.
+RUN printf '%s\n' 'mmsplice==2.4.0 --hash=sha256:d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a' > /tmp/mmsplice-requirements.txt \
+    && pip install --no-cache-dir --no-deps --require-hashes --only-binary=:all: -r /tmp/mmsplice-requirements.txt \
+    && rm -f /tmp/mmsplice-requirements.txt
 
 # --- Final, authoritative transformers pin ------------------------------
 # Must be the LAST pip install touching transformers: guarantees this
@@ -355,7 +373,9 @@ RUN pip install --no-cache-dir "mmsplice==2.4.0" --no-deps
 # monkey-patch (its own `_load_impl`) is an `if not hasattr(...)` no-op
 # guard and does nothing under transformers 4.x -- harmless either way,
 # not something this pin conflicts with.
-RUN pip install --no-cache-dir "transformers==4.56.2"
+# W4: this used to be `RUN pip install "transformers==4.56.2"`. The lock now pins transformers==4.56.2 (with hashes) and, being installed
+# --no-deps from one resolution, nothing can override it afterwards: THE LOCK LINE `transformers==4.56.2` IS NOW THE AUTHORITY
+# (geper/tests/test_transformers_pin_matches_image.py reads it from geper/requirements-model-stack.lock).
 
 # Build-time dependency sanity gate -- surfaces conflicts in the build log
 # rather than silently shipping a broken environment. Not a hard failure:
@@ -377,7 +397,12 @@ RUN pip check || echo "pip check reported the conflict(s) above -- if the ONLY o
 # below, so it is picked up as "already installed" with zero further
 # action -- see `install_hyenadna_colab`'s own `os.path.isdir(repo_dir)`
 # check.
-RUN git clone --depth 1 https://github.com/HazyResearch/hyena-dna.git /opt/hyena-dna-src \
+# OPS-N03: the checkout is PINNED to the same commit the loader pins (geper/models/hyenadna.py::_HYENADNA_REPO_COMMIT; a test
+# keeps the two equal). An unpinned `git clone --depth 1` took whatever HEAD was at build time, and because this directory is
+# then found "already installed" the loader's pin was never applied.
+RUN git init /opt/hyena-dna-src \
+    && git -C /opt/hyena-dna-src fetch --depth 1 https://github.com/HazyResearch/hyena-dna.git d553021b483b82980aa4b868b37ec2d4332e198a \
+    && git -C /opt/hyena-dna-src checkout --detach FETCH_HEAD \
     && rm -rf /opt/hyena-dna-src/.git
 
 
@@ -385,7 +410,7 @@ RUN git clone --depth 1 https://github.com/HazyResearch/hyena-dna.git /opt/hyena
 # Stage 2/2 -- runtime: only what's needed to actually run GEPER/Kim/bridge.
 # No compiler, no build headers.
 # =============================================================================
-FROM python:3.12-slim-bookworm AS runtime
+FROM ${PYTHON_IMAGE} AS runtime
 
 LABEL org.opencontainers.image.title="GEPER" \
       org.opencontainers.image.description="Combined Kim (FASTQ->VCF) + GEPER (VCF->Clinical Report) genomic variant pipeline"
@@ -639,6 +664,25 @@ COPY . /app
 # from that function's point of view with zero further action needed.
 RUN rm -rf /app/geper/hyena-dna && cp -r /opt/hyena-dna-src /app/geper/hyena-dna \
     && rm -rf /opt/hyena-dna-src
+
+# --- VF-16 / B9 part 4: the unprivileged user of the PROCESSING containers --------------------------------------------------
+# docker-compose.processing.yml runs the API, the submission worker and the retry worker as THIS user (`user:` in the compose file),
+# on a read-only root filesystem, with every capability dropped. The application tree under /app, the virtualenv and the tools stay
+# owned by root and are therefore not writable even by a compromised process; the only paths this user can write are the ones the
+# compose file mounts explicitly (the submission store, the output root, the model cache, the HuggingFace cache, the log directory) and a small tmpfs
+# at /tmp. The mount points are created and handed to this user HERE, because a NEW named volume takes the owner of the image
+# directory it is first mounted over. A volume or bind mount that already exists keeps its own owner: see docs/PROCESSING_DEPLOYMENT.md
+# ("Container user, filesystem and mounts") for the one-time chown.
+# The image's default user stays root so that `docker run` of the standalone modes in DOCKER.md and docker-compose.yml behaves as
+# before; only the processing compose file selects this user. The numeric id is configurable at run time (GEPER_UID / GEPER_GID in
+# .env.processing) and must match the owner of the secret file clinical_worker_dsn.
+ARG GEPER_UID=10002
+ARG GEPER_GID=10002
+RUN groupadd --system --gid "${GEPER_GID}" geper \
+    && useradd --system --uid "${GEPER_UID}" --gid "${GEPER_GID}" --no-create-home --home-dir /home/geper --shell /usr/sbin/nologin geper \
+    && mkdir -p /home/geper /data/state /data/output /data/vcf /data/hf_cache /data/logs /app/geper/model_cache /app/geper/geper_output \
+    && chown "${GEPER_UID}:${GEPER_GID}" /data/state /data/output /data/hf_cache /data/logs /app/geper/model_cache /app/geper/geper_output \
+    && chmod 0750 /data/state /data/output /data/hf_cache /data/logs
 
 # --- Environment ---------------------------------------------------------
 # Unbuffered stdout/stderr so `docker logs`/Colab cell output shows

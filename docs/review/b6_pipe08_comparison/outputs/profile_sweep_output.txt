@@ -1,0 +1,36 @@
+evidence profiles enumerated: 1440 (clinvar 5 x gnomad 3 x clingen 2 x alphamissense 3 x mmsplice 2 x uniprot 2 x interpro 2 x dna 2)
+confidence delta, distinct values -> count: {6.25: 1440}
+confidence LABEL crossings: {'Low -> Moderate': 332} total 332 of 1440 (23.1%)
+priority (profile x 5 ACMG classes) = 7200 ; CATEGORY crossings: {'Low -> Moderate': 71} total 71 (1.0%)
+examples:
+{
+ "Low -> Moderate": {
+  "profile": {
+   "clinvar": "none",
+   "gnomad": "absent",
+   "clingen": "none",
+   "alphamissense": "likely_pathogenic",
+   "mmsplice": "splice_altering",
+   "uniprot": "reviewed",
+   "interpro": "domain",
+   "dna": "no_dna_model"
+  },
+  "off": 35.208,
+  "on": 41.458
+ },
+ "PRIORITY Low -> Moderate": {
+  "acmg": "Likely Pathogenic",
+  "profile": {
+   "clinvar": "none",
+   "gnomad": "absent",
+   "clingen": "gene_validity",
+   "alphamissense": "likely_pathogenic",
+   "mmsplice": "splice_altering",
+   "uniprot": "reviewed",
+   "interpro": "domain",
+   "dna": "one_dna_model"
+  },
+  "off": 34.467,
+  "on": 35.018
+ }
+}

@@ -130,6 +130,14 @@ class _Harness(unittest.TestCase):
             mock.patch.dict(orchestrator.MODEL_REGISTRY, {}, clear=True),
             mock.patch.object(orchestrator.GeperPipeline, "_probe_standalone_plugins_at_startup", lambda self: None),
             mock.patch.object(orchestrator, "log_environment_versions", lambda: None),
+            # TST-N06: the constructor's provenance capture calls Ensembl's /info/data. Under GEPER_BLOCK_NETWORK=1 that is an
+            # unmocked network call (the guard fails the test at teardown). The stub returns the shape the real function
+            # returns when Ensembl cannot be reached ("version" None, "error" set), so the run proceeds exactly as offline.
+            mock.patch.object(
+                orchestrator,
+                "capture_ensembl_release",
+                lambda *a, **k: {"version": None, "releases": [], "endpoint": "https://rest.ensembl.org", "error": "stubbed: no network in this test"},
+            ),
         ):
             return orchestrator.GeperPipeline(
                 output_dir=os.path.join(self._tmp.name, "out"), assembly=None, ai_only=True

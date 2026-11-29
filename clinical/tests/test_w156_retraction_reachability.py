@@ -1154,6 +1154,13 @@ class TestTheRetractionAndItsDebtsAreOneTransaction:
 
 class TestThePatientSurfacesHoldAfterTheVerbExists:
     """
+    DATA-16 / RPT-19 NOTE (founder decisions): the rows below pinned the w148 ruling that a retracted report is SHOWN to its
+    patient with `is_retracted: true`. That was the recorded state before the founder decided that a retracted report is
+    WITHDRAWN from patient access and replaced by a notice (list: a bare notice item; single read: 410 with the same item). Each
+    row that asserted the old shape is re-authored below to the decided one, keeping what it was written to prove (nothing of the
+    retraction beyond the fact reaches the patient; the tenant axis; the report is still findable by id). The leak needles are
+    unchanged and now also scan the notice body.
+
     "NO UNSAFE PATIENT EXPOSURE" MEANS PROVING THE SURFACES STILL HOLD, NOT
     ASSUMING IT.
 
@@ -1190,7 +1197,7 @@ class TestThePatientSurfacesHoldAfterTheVerbExists:
         assert response.status_code == 201, response.text
         return response.json()["retraction_id"]
 
-    def test_the_list_and_the_single_report_carry_four_keys_and_the_flag_is_true(self, client, world):
+    def test_the_list_and_the_single_report_carry_the_notice_keys_and_nothing_else(self, client, world):
         """
         Catches: a field added to the patient projection once real retraction
         rows exist. The key SET is asserted, so an added field fails here
@@ -1207,13 +1214,13 @@ class TestThePatientSurfacesHoldAfterTheVerbExists:
         assert listed.status_code == 200, listed.text
         mine = [r for r in listed.json() if r["report_id"] == str(a["released_report"])]
         assert len(mine) == 1, listed.json()
-        assert set(mine[0]) == {"report_id", "order_id", "released_at", "is_retracted"}, mine[0]
-        assert mine[0]["is_retracted"] is True, mine[0]
+        # DATA-16 / RPT-19 (re-authored; was the four keys with `is_retracted: true`): the notice item, five keys, no order id.
+        assert set(mine[0]) == {"status", "report_id", "released_at", "withdrawn_at", "notice"}, mine[0]
+        assert mine[0]["status"] == "withdrawn", mine[0]
 
         single = client.get(f"/portal/me/reports/{a['released_report']}", cookies={PATIENT_COOKIE: patient})
-        assert single.status_code == 200, single.text
-        assert set(single.json()) == {"report_id", "order_id", "released_at", "is_retracted"}, single.json()
-        assert single.json()["is_retracted"] is True, single.json()
+        assert single.status_code == 410, single.text
+        assert single.json() == mine[0], (single.json(), mine[0])
 
     def test_no_reason_no_retractor_and_no_replacement_identifier_is_anywhere_in_any_body(self, client, world):
         """
@@ -1249,9 +1256,12 @@ class TestThePatientSurfacesHoldAfterTheVerbExists:
             "the from-state": b"retracted_from_state",
         }
         for path, response in responses.items():
-            assert response.status_code == 200, (path, response.text)
+            # DATA-16 / RPT-19 (re-authored): the single read of a withdrawn report is 410, and the positive half is the
+            # withdrawal status on the two report routes (it was `"is_retracted":true`). The trend carries no retracted point.
+            assert response.status_code == (410 if path == "/portal/me/reports/{id}" else 200), (path, response.text)
             raw = response.content
-            assert b'"is_retracted":true' in raw.replace(b" ", b""), (path, raw)
+            if path != "/portal/me/trends":
+                assert b'"status":"withdrawn"' in raw.replace(b" ", b""), (path, raw)
             for label, needle in needles.items():
                 assert needle not in raw, f"{path} leaks {label}: {raw!r}"
 
@@ -1306,7 +1316,8 @@ class TestThePatientSurfacesHoldAfterTheVerbExists:
 
         b_patient = _patient_cookie(client, b["org_id"], b["patient_email"])
         b_body = client.get("/portal/me/reports", cookies={PATIENT_COOKIE: b_patient}).json()
-        assert sorted(r["is_retracted"] for r in b_body) == [False, True], b_body
+        # DATA-16 / RPT-19 (re-authored): B's own patient sees the withdrawn report as the notice item, the other as a report.
+        assert sorted(str(r.get("is_retracted", r.get("status"))) for r in b_body) == ["False", "withdrawn"], b_body
 
     def test_the_retracted_report_is_still_listed_and_still_readable(self, client, world):
         """
@@ -1326,9 +1337,10 @@ class TestThePatientSurfacesHoldAfterTheVerbExists:
 
         assert {r["report_id"] for r in before} == {r["report_id"] for r in after}, (before, after)
         assert str(a["released_report"]) in {r["report_id"] for r in after}
+        # DATA-16 / RPT-19 (re-authored): still FINDABLE by id (E7's concern), but as the 410 withdrawal notice and not as a report.
         assert (
             client.get(f"/portal/me/reports/{a['released_report']}", cookies={PATIENT_COOKIE: patient}).status_code
-            == 200
+            == 410
         )
 
 

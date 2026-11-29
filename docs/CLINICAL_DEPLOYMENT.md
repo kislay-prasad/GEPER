@@ -32,7 +32,7 @@ review, who may read logs) are outside what a deployment file can answer.
 
 | File | Purpose |
 |---|---|
-| `clinical/Dockerfile.slim` | The service image: plain Python base pinned by digest, non-root, no test tools. Targets `runtime` and `test`. |
+| `clinical/Dockerfile.slim` | The service image: plain Python base pinned by digest, non-root, no test tools. Targets `runtime` and `test`. Carries the final-report renderer (see "The final-report renderer in the image"). |
 | `docker-compose.clinical.yml` | A separate Compose project: API, bundled PostgreSQL 16 (optional), init job, provisioning job, test profile. |
 | `scripts/clinical-secrets.sh` | Creates and checks the secret files. Never overwrites, never prints. |
 | `.env.clinical.example` | Non-secret configuration to copy to `.env.clinical`. |
@@ -41,8 +41,40 @@ review, who may read logs) are outside what a deployment file can answer.
 | `clinical/requirements.txt`, `requirements.lock` | Runtime dependencies: direct pins, and the full pinned set the image installs. |
 | `clinical/requirements-dev.txt`, `requirements-dev.lock` | The same plus `pytest` and `httpx`, for CI and the `test` target. |
 
-`clinical/Dockerfile` (built on the pipeline image) is unchanged and still
-builds. The slim image is the one this document describes.
+`clinical/Dockerfile` (built on the pipeline image) is the legacy image and is **superseded** (OPS-N14): it runs as root,
+bypasses the entrypoint (no `*_FILE` secrets), starts uvicorn without the access-log redaction and copies the tests. It now
+**refuses to build** unless `--build-arg I_UNDERSTAND_THIS_IS_SUPERSEDED=1` is passed; no Compose file uses it. Retiring it
+altogether is the owner's decision. The slim image is the one this document describes.
+
+### The final-report renderer in the image (RPT-01)
+
+After sign-off the service renders the FINAL signed results JSON and both PDFs itself and stores the exact bytes with their
+SHA-256 (migration 0019). The slim image therefore carries the renderer, and only the renderer:
+
+* **Python packages.** `reportlab==5.1.2`, `Pillow==13.0.0` and `requests==2.34.2` (the last is imported at module level by the
+  gnomAD provider the report stack loads; no request is made while rendering) are declared in `requirements.txt` and locked,
+  with `certifi`, `charset-normalizer` and `urllib3`, in both lock files. Every previously locked line is unchanged. As before,
+  the locks are version-pinned and **not hash-verified** (`--require-hashes` is not used); that risk is unchanged and still open.
+* **A small part of the geper tree**, copied by file name (55 Python files and the header logo, about 2 MB; the pipeline, the
+  models and everything else in `geper/` stay out of the image). `Dockerfile.slim.dockerignore` admits exactly those files.
+  `clinical/tests/test_stab_slim_image_renderer.py` fails if the renderer starts importing a file that is not on the list, if
+  the Dockerfile and the allow-list disagree, if the locks drift, or if a tree built from exactly the listed files renders a
+  different report from the full tree.
+* **A read-only root filesystem.** The report stack's logger would create `<cwd>/logs` at import; the service now gives each
+  render its own temporary log directory (`GEPER_LOG_DIR`, under `/tmp`, removed with the render), so nothing is written under
+  `/app`.
+* **Finding it.** The service looks for the `geper` directory beside `clinical` (`/app/geper`); `GEPER_REPORT_ROOT` overrides.
+  When it is absent the service reports the renderer as unavailable and the sign-off tool refuses before approving.
+
+**Image size (estimate, not a measurement).** No image was built (no Docker daemon was available where this was written). On
+disk, the new packages add about 27 MB to the installed virtualenv (86 MB to 113 MB; Pillow's bundled libraries are 14 MB of
+that) and the renderer files about 2 MB, so roughly 29 MB uncompressed over the previous slim image. Measure the real figure
+with `docker image ls` before and after a build; it has not been done.
+
+**Not yet done (needs Docker):** `docker build -f clinical/Dockerfile.slim -t geper-clinical:slim .` has not been run; the
+`pip install --no-deps` / `pip check` steps were reproduced outside Docker with the same locks, on CPython 3.12.3 (the base image
+is 3.12.14), where `pip check` is clean. The locks' header says so. Run the build, `docker run --rm geper-clinical:slim python -c
+"import reportlab, PIL, requests"`, and the sign-off flow against the built image before relying on it.
 
 **Recommendation: supersede the `w125-clinical-service-up` branch.** That branch is
 one commit that adds the clinical service to the *shared* `docker-compose.yml` and
@@ -53,6 +85,46 @@ file-based secrets, an init job that verifies the migrations, and tests. The
 branch was not modified, deleted or tested by this work; read-only inspection only.
 Retire it once someone has confirmed that nothing on it is wanted that is missing
 here. That decision, and the deletion, are the owner's.
+
+### The final-artefact store (D-07)
+
+The approved architecture keeps the **bytes** of every final signed report (the results JSON and both PDFs) in immutable,
+versioned, object-locked storage; PostgreSQL keeps only the SHA-256, size, object key and version id (migration 0019). The
+service writes the object first, reads it back and checks the hash, and only then commits the database row; on release it
+re-reads and re-verifies. The application has no delete permission on the store and no delete method in its interface.
+
+* **Configuration** (all non-secret; `.env.clinical.example`, passed through by `docker-compose.clinical.yml`):
+  `CLINICAL_ARTIFACT_STORE=s3`, `CLINICAL_ARTIFACT_S3_BUCKET`, optional `CLINICAL_ARTIFACT_S3_PREFIX` and
+  `CLINICAL_ARTIFACT_S3_REGION`, **`CLINICAL_ARTIFACT_LOCK_MODE`** (`GOVERNANCE` or `COMPLIANCE`) and
+  **`CLINICAL_ARTIFACT_STAGING_RETENTION_DAYS`**. The last two have **no default**: the choice is a founder decision awaiting
+  Legal/Privacy input (`docs/review/RPT01_D07_LOCK_MODE_COMPARISON.md`, `RPT01_D07_STAGING_RETENTION_PROPOSAL.md`).
+* **Credentials** come from the platform (instance or workload role), never from these files. The bucket must be created with
+  Object Lock and versioning enabled, and the service's identity must be allowed to put and get objects and set retention and
+  legal-hold but **not** to delete object versions or bypass governance retention.
+* **Fail closed.** With no store configured, or any setting missing or invalid, a report cannot be released and the sign-off
+  tool refuses before approving; the API answers 409 `final_artifact_not_ready` or 503 `final_artifact_store_unavailable`.
+  Nothing is released from a draft, an unverified or a missing artefact.
+* **Verified so far:** the service logic, the provider-independent contract (against an in-memory test double) and the request
+  shapes the S3 provider sends (against botocore's service model). **Not verified:** any real S3 bucket, MinIO or other
+  S3-compatible provider, an on-premises deployment, and the Object Lock behaviour of a real store. No Docker image was built.
+* **Image size.** boto3, botocore, jmespath, s3transfer, python-dateutil and six are added to both locks (about 61 MB uncompressed
+  by estimate on top of the renderer figure above); not measured.
+* **Reconciliation.** `GET /review/final-artifacts/reconciliation` re-reads every stored artefact and reports missing or
+  corrupted objects. Legal holds are placed and released through `/review/legal-holds` by the new `Legal and Privacy` role
+  (migration 0020); a held report is never tombstoned.
+
+### Patient and sample identity on the signed report (RPT-02)
+
+The founder's decision is that the signed report carries the **platform sample ID** and an **approved privacy-preserving patient
+identifier**, never the full name. Only the first is implemented, and it is **off by default**:
+
+* `CLINICAL_REPORT_PLATFORM_SAMPLE_ID=1` adds a "Platform Sample ID" row (beside the VCF-derived "Sample ID") to both PDFs and a
+  `platform_sample_id` field to the signed results JSON. Enable it only after Clinical has reviewed how it appears. With it on and
+  the interpretation's sample unresolvable, finalising refuses instead of producing a report without the identifier.
+* It is not part of the canonical content hash; the stored final artefact's SHA-256 (D-07) binds what was printed.
+* **D-02 (already decided, now enforced).** A submitted VCF must have exactly **one** sample column and it must equal the platform sample's UUID; a multi-sample VCF or any other column name is refused at submission validation with a lab-operator exception (`vcf_multi_sample`, `vcf_sample_mismatch`) and the engine does not run. Lab pipelines that name the sample column otherwise must rename it to the platform sample UUID before upload.
+* **No patient identifier is printed.** Its format needs Clinical and Legal/Privacy approval, which has not been given; nothing is
+  derived or guessed. The patient block stays the de-identified default plus the physician.
 
 ## Quick start
 
@@ -84,15 +156,22 @@ networks are prefixed with the project name, and no container names are fixed.
 
 Secrets are files, not environment variables, so they stay out of `docker
 inspect`, the image and the Compose file. `scripts/clinical-secrets.sh` creates
-seven files in `./secrets/`:
+fourteen files in `./secrets/` (DATA-11 cutover: one login role and one DSN per component, see
+`docs/review/DATA11_APPLICATION_CUTOVER.md`; migration 0024 added the two platform files below, so a deployment WITHOUT the platform plane runs the script with `--no-platform` and has twelve):
 
 | File | Used by |
 |---|---|
 | `postgres_password` | the bundled database |
-| `clinical_app_password`, `clinical_retention_password` | the init job sets the two login roles' passwords |
+| `clinical_app_password`, `clinical_retention_password` | the init job sets the two legacy login roles' passwords |
+| `clinical_web_password`, `clinical_worker_password`, `clinical_auth_password` | the init job sets the three application roles' passwords (all three or none) |
 | `clinical_bootstrap_dsn` | the init job (database administrator connection) |
-| `clinical_dsn` | the API and the provisioning job (the `clinical_app` role) |
-| `clinical_totp_secret_keys` | the API (encrypts stored MFA secrets) |
+| `clinical_web_dsn` | the API, every route except the two login routes (role `clinical_web`: the database binds the tenant from the session token) |
+| `clinical_auth_dsn` | the API's two login routes only (role `clinical_auth`: verifies credentials and mints sessions) |
+| `clinical_worker_dsn` | the two processing workers (`docker-compose.processing.yml`; role `clinical_worker`). **Their container user is 10002, not the clinical stack's 10001, and Compose ignores a secret's owner and mode: `chown 10002:10002` this one file** (VF-16; `docs/PROCESSING_DEPLOYMENT.md`, "Container user, filesystem and mounts") |
+| `clinical_dsn` | the provisioning job only (`clinical_app`, now INSERT-only on four tables) |
+| `clinical_platform_password` | the platform plane's one-shot `clinical-platform-init` job ONLY (profile `platform`), which gives the role `clinical_platform` its LOGIN; not read by `clinical-init`, so without the profile the role stays NOLOGIN (migration 0024; `docs/onboarding/ENVIRONMENT_VARIABLES_AND_SECRETS.md`) |
+| `clinical_platform_dsn` | the platform service and the two-operator bootstrap job (`clinical_platform`; profile `platform` / `ops`) |
+| `clinical_totp_key_share_a`, `clinical_totp_key_share_b` | the API (the two halves of the key that encrypts stored MFA secrets; made by the TWO CUSTODIANS with `python -m clinical.key_custody`, **not** by the script; see "Multi-factor authentication key: two custodians") |
 | `clinical_first_admin_password` | the provisioning job; delete it after use |
 
 The script's guarantees, each covered by a test:
@@ -128,12 +207,24 @@ the bundled setup; for an external database the API and init job are also on the
 
 ## Database initialisation and migrations
 
+**Role passwords and the server log (OPS-N12).** PostgreSQL has no bind parameter for a role password, so `ALTER ROLE ... PASSWORD` /
+`CREATE ROLE ... PASSWORD` must carry it in the statement text, and a server that logs statements (`log_statement` = `ddl` or
+`all`, which managed services often set; `log_min_error_statement` after a failed statement; an extension that records query text)
+writes whatever the statement contains. `python -m clinical.bootstrap` therefore computes a **SCRAM-SHA-256 verifier on the client**
+(libpq's `PQencryptPasswordConn`) and sends that: the statement and so the log hold a salted hash, not the password. Measured on
+PostgreSQL 16.15 with `log_statement = ddl`: the old statement put `PASSWORD 'CLEARTEXT-...'` in the log, the new one logged only
+`PASSWORD 'SCRAM-SHA-256$4096:...'`. What this does **not** remove: the verifier is exactly what the server stores in
+`pg_authid`, so anyone who can read the log can mount an offline guess against it; keep the log as protected as the catalogue. A
+fresh random salt is used on every run, so each `up` stores a different (equally valid) verifier for the same password. If the
+verifier cannot be computed the command stops; it never falls back to the cleartext statement. A server whose `pg_hba.conf` uses
+`md5` accepts a SCRAM verifier too. A managed service that rejects pre-hashed passwords needs `--roles-managed-externally`.
+
 The **init** job runs `python -m clinical.bootstrap && python -m clinical.migrate
 --migrate && python -m clinical.migrate --verify`, and the API does not start unless
 it exits 0.
 
 * On an **empty database** it creates the two login roles and applies every migration
-  in order (0001 to 0011 at the time of writing). *Verified, historical*: this was
+  in order (0001 to 0013 at the time of writing). *Verified, historical*: this was
   observed when the newest migration was 0009 (it applied 1 to 9 and the verifier
   reported OK at version 9); that stack run was not repeated for 0010 or 0011, which
   are covered by the migration test suites instead. The result was catalog-identical (602 columns, constraints, indexes,
@@ -151,6 +242,49 @@ it exits 0.
 
 `/readyz` re-checks the migration state on every call, so a database that drifts
 or is behind is reported not ready (503) with the reason named.
+
+### How the migration runner takes locks, retries, and reports failure
+
+*Verified on PostgreSQL 16.15 (real server, scratch databases) unless marked otherwise.*
+
+* **One runner at a time, held per migration.** Each migration runs in ONE transaction that first takes a
+  transaction-scoped advisory lock (`pg_advisory_xact_lock`), re-reads whether the migration is already recorded,
+  then applies it and writes its history row. A second runner waits up to `--lock-timeout` (default 30 s) and then
+  refuses with exit 2, having applied nothing. Six runners started together applied each migration exactly once, three
+  rounds in a row. Because the lock is per migration, racing runners may SPLIT a pending set between them (one applies
+  1..12, the other 13); what is guaranteed is that every migration is applied by exactly one runner, in order, none twice. The lock is released by PostgreSQL when the transaction ends: nothing can be left held.
+* **Table locks are waited for briefly, then retried.** A migration's `ALTER TABLE` needs a lock that conflicts with an
+  open write transaction, and while it waits every NEW writer queues behind it (measured: three writers stalled for the
+  whole wait). So each attempt waits at most `--ddl-lock-timeout` (default **5 s**), a timed-out attempt rolls back
+  completely, and the runner retries up to `--ddl-lock-attempts` (default 5) with a growing, jittered pause during which
+  nothing is queued. A migration that PostgreSQL picks as a deadlock victim (SQLSTATE 40P01) is retried the same way
+  (it also rolls back completely); the final message counts how many attempts were deadlock victims. If every attempt fails it exits 2, names the open transactions that are in the way (pid, role,
+  state and age; never their SQL text) and says the database is unchanged by that migration. Raising the timeout does
+  not fix this, it only lengthens the stall; the remedy is to let the long transaction finish or to pick a quieter time.
+* **Look before you leap.** `python -m clinical.migrate --preflight` is READ-ONLY: it lists pending migrations,
+  whether another runner is active, and open transactions older than 30 s that could stall the migration. Run it
+  first on a live system. A role that is not a superuser or a member of `pg_read_all_stats` cannot see other roles'
+  transactions; the report says so. It also reports PREREQUISITES of pending migrations that are not about data (a
+  missing, INVALID or conflicting audit index, a name collision) as `STOP (operator)`, counted in the exit code, and
+  never says "none would block" for a check it could not evaluate: such checks are printed `NOT EVALUATED`.
+* **Exit codes.** `0` ok. `1` configuration missing or the database unreachable. `2` the runner refused, and nothing
+  of that migration was applied: another runner held the lock, a migration's own deliberate refusal (its message is
+  printed, no traceback), lock contention that outlasted every attempt, or a mismatch with history. `3` the database is
+  not at the version this code expects. `5` (`--preflight` only) existing rows would make a pending migration refuse
+  (see "Upgrading to migrations 0012 and 0013"). `4` any other database error (SQLSTATE and the server's one-line message; a
+  privilege error adds a hint to run as the role that owns the tables). After exit 2 or 4 the command prints the
+  database's state; every migration is all-or-nothing, so it is always a clean version, and repeating `--migrate` is safe.
+* **Connection poolers.** The lock above is correct behind PgBouncer in transaction pooling. *Measured with PgBouncer
+  1.22.0* (transaction pool of one server connection, a pool of four, and session pooling): the former session-level lock
+  admitted TWO runners behind a one-connection transaction pool, the current lock refuses the second, and concurrent
+  runners apply each migration once in all three modes. The migration and bootstrap commands connect with prepared
+  statements disabled (`prepare_threshold=None`), because a pooler without `max_prepared_statements` fails them with
+  `prepared statement ... does not exist`. Reproduce with `clinical/tests/rem_pooler_harness.py` (opt-in; it needs a
+  PgBouncer, which the repository does not ship; no CI job runs it). PgCat 1.2.0 was run through the same checks with
+  `scripts/pooler_checks/pgcat_harness.py` (transaction pool of one and of four, session mode: 8 of 8). Other poolers and
+  PgBouncer versions: not verified.
+* **Not verified:** PostgreSQL versions other than 15, 16 and 17, a managed service, and timings on a real (not synthetic)
+  production-sized database under the real request mix.
 
 ### Migration 0010 revokes TEMPORARY on the database
 
@@ -291,6 +425,169 @@ Once applied, `/readyz` checks on every call that **some** valid index with that
 exists (not that one particular name does), so removing the index makes the service report
 `schema_drift`. Replace it by adding the new index first and removing the old one in a
 later migration.
+
+### Upgrading to migrations 0012 and 0013 (report-chain uniqueness, actor integrity)
+
+*Verified on PostgreSQL 16.15 in isolated scratch databases only; never run against a real or hospital database.*
+
+**What they add.** **0012 (DBP-11)** adds three unique indexes: one retraction per report
+(`report_retractions_one_per_report`, key `(org_id, report_id)`, the FULL key), one successor per amendment
+(`amendments_one_successor`) and one first amendment per original (`amendments_one_first_per_original`). The application
+already takes the report row's lock before it retracts or amends, so concurrent callers take turns; the indexes are the
+database-level backstop for any writer that does not. **0013 (DBP-32)** adds `test_genes.org_id` (backfilled from the
+parent test, `NOT NULL`, composite foreign key to `tests`), 11 composite `(org_id, user_id)` foreign keys on the "who did
+it" columns of seven tables, and four indexes (`orders_org_created`, `fastq_sets_org_sample`, `fastq_sets_org_checksums`,
+`audit_org_timestamp`). It deliberately does NOT key `patient_sessions.terminated_by` (it holds either a patient login or a
+staff user), the two TEXT actor columns of the exception tables, or `audit_log`.
+
+**Existing invalid rows are REPORTED, never repaired.** If any existing row would break a new key, the migration refuses with
+counts, changes nothing, and says to report it to the authorised data owner. No command in this repository deletes,
+re-attributes or rewrites such a row; deciding which row stands is a clinical-governance or data-owner decision. Find out
+BEFORE the window:
+
+```bash
+python -m clinical.migrate --preflight                 # counts only; exit 5 if any pending migration would refuse
+python -m clinical.migration_preflight --details 12    # identifiers and counts only, for the authorised reviewer
+python -m clinical.migration_preflight --details 13
+```
+
+Both are READ ONLY (the connection is put in a READ ONLY transaction first) and select no name, date of birth or free text.
+A non-zero result is a STOP: give the list to the authorised owner and do not run `--migrate` until they have decided.
+
+**The audit index is pre-built by the operator, and only that one.** If `audit_log` holds rows, 0013 refuses until the
+operator has built the index without blocking writers; the other three indexes are built inside the migration (their tables
+are lab-scale). Prerequisites, in order:
+
+1. Run `python -m clinical.migrate --preflight` (exit 5 and a `STOP (operator)` line if the index is missing, INVALID,
+   not the agreed definition, or the name is taken by something else; nothing is changed by looking).
+2. As the table owner, outside any transaction, build it (it does not block writers, but it scans the table twice and
+   waits for older transactions, so allow time on a large table; the command is below):
+3. Check `pg_index.indisvalid` / re-run `--preflight`. If a previous build was interrupted it leaves an INVALID index:
+   `DROP INDEX audit_org_timestamp` and build it again. 0013 only ADOPTS a valid index of exactly the agreed definition
+   (non-unique, no predicate, no expression, key `(org_id, "timestamp", log_id)`); it never repairs, rebuilds or drops one.
+
+```sql
+CREATE INDEX CONCURRENTLY audit_org_timestamp ON audit_log (org_id, "timestamp", log_id);
+```
+
+**Locks while 0013 runs, and the maintenance window it needs.** Locks are taken in one fixed order and held until the
+single commit, in an order chosen to AGREE with the application's own multi-table write order (a migration that locks A
+then B deadlocks with a request that writes B then A): `tests` before `test_genes`; `samples` before `orders`; `users`
+before `role_assignments` before `sessions`; `audit_log` last. Invalid data is refused BEFORE any write lock is taken.
+
+| Step | Tables locked | What waits meanwhile |
+|---|---|---|
+| 1 | `tests`, `test_genes` (the latter ACCESS EXCLUSIVE for ADD COLUMN) | test creation; reads of the test catalogue |
+| 2 | `samples`, `orders`, `consents`, `fastq_sets`, three index builds | sample, order and consent writes (seconds at lab scale; measured 1-3 s per index at 2M rows) |
+| 3 | `users`, `role_assignments` and ten foreign keys | login, user administration |
+| 4 | `sessions` (requested NOWAIT and polled, see below), its one foreign key, then the audit step and commit | **every authenticated request**, but only for the length of the foreign-key scan: the migration never queues on `sessions` |
+
+So run 0013 in a **maintenance window with the API drained or stopped**, not under live traffic. The sessions lock is the
+shortest and last window (one foreign-key validation scan of `sessions`).
+
+**Measured on a synthetic rehearsal** (PostgreSQL 16.15, one 4-core machine shared by server and load generator;
+2,003,000 sessions, 1,000,000 orders, 1,200,000 samples, 10,000,000 audit rows; 200 authenticated requests/s plus writers;
+`scripts/migration_rehearsal/`, results in `docs/review/FINAL_RELEASE_READINESS_REPORT.md`): the whole of 0012 and 0013 took
+about 5 s warm and 5.5 s cold; `sessions` was held for about 0.1-0.2 s (100 ms sampling resolution) and `users` for about 1 s;
+the slowest authenticated request that overlapped the migration took 0.20-0.24 s; order, sample and consent writes waited up
+to 2.5-3 s and `create_test` up to 3.5-4.6 s during the index builds. **These numbers belong to that synthetic database and
+that machine.** Your `sessions` and `users` tables decide the real figure: rehearse on a production-sized copy first.
+
+**Why the sessions lock is polled.** A lock request that has to wait is queued, and every request arriving behind it queues
+too. Measured with a transaction holding one session row open: before the change every authenticated request stalled for the
+whole 5 s wait (max 5.05 s); after it, the slowest in-flight request was 0.52 s because the migration polls
+(`LOCK TABLE sessions ... NOWAIT`, every 20 ms, up to 5 s) instead of queueing. If no gap appears it raises
+`lock_not_available`, the runner rolls the whole migration back and retries it. **While it polls, 0013 still holds the
+locks it took earlier** (`users`, `orders`, `samples`, `consents`, `tests`, `test_genes`): measured, writers to those tables
+waited 5-8 s during a failed attempt. A long transaction on any of these tables therefore delays the writers, not the
+authenticated requests; `--preflight` lists such transactions. Table locks are waited for 5 s per
+attempt and the whole migration is rolled back and retried (including after a deadlock victim); that bounds how long the
+migration queues writers, not how long the steps run once the locks are held.
+
+**Deadlocks: status.** The lock order was verified against the six multi-table writers found by a code scan, with
+deterministic two-session interleavings on PostgreSQL 16.15 (the previous order deadlocked; the current one does not). It is
+**NOT VERIFIED** for paths a scan cannot see (nested or dynamic calls, other services, owner-run scripts) or under real
+production traffic: that needs a production-sized copy with production-like concurrent load. A new multi-table writer must
+follow the order above or the migration must change before it is applied (pinned by `test_rem_lock_order_contract.py`).
+
+**Sequence (each environment, after backup).** `--preflight` (data and stalling transactions) to zero; build the audit index
+if the table has rows; run the staged sequence below (not a bare `up -d`, which first removes the serving API container);
+`--verify`. A refusal exits 2 with the reason and the database state; repeating `--migrate` after fixing the cause is safe.
+Table locks are waited for 5 s per attempt and retried (see "How the migration runner takes locks"): check that no long
+write transaction is open first, because each foreign-key add holds its lock until the migration commits.
+
+**Release pairing.** `create_test` writes `test_genes.org_id` in the same release as 0013. An OLDER build against the new
+schema has that insert refused (`NOT NULL`) inside `create_test`'s own transaction, so nothing is half-written; the old
+build's other paths are unaffected. The report-chain row lock needs no schema and is already in the code.
+
+**Rollback** is restoring the backup (migrations are forward-only). For a database with no later migration, and only
+TOGETHER with putting back an image that does not contain these two files, the DDL can be reversed by hand as the
+administrative role (take a backup first; order matters, 0013 first; the short lock timeout makes it give up and be repeated
+instead of stalling writers for long):
+
+```sql
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE test_genes DROP CONSTRAINT test_genes_added_by_user_fk;
+ALTER TABLE test_genes DROP CONSTRAINT test_genes_test_org_fk;
+ALTER TABLE test_genes DROP COLUMN org_id;
+ALTER TABLE orders DROP CONSTRAINT orders_ordered_by_user_fk;
+ALTER TABLE samples DROP CONSTRAINT samples_collected_by_user_fk;
+ALTER TABLE samples DROP CONSTRAINT samples_received_by_user_fk;
+ALTER TABLE samples DROP CONSTRAINT samples_qc_recorded_by_user_fk;
+ALTER TABLE consents DROP CONSTRAINT consents_recorded_by_user_fk;
+ALTER TABLE consents DROP CONSTRAINT consents_withdrawn_by_user_fk;
+ALTER TABLE tests DROP CONSTRAINT tests_approved_by_user_fk;
+ALTER TABLE role_assignments DROP CONSTRAINT role_assignments_assigned_by_user_fk;
+ALTER TABLE role_assignments DROP CONSTRAINT role_assignments_revoked_by_user_fk;
+ALTER TABLE sessions DROP CONSTRAINT sessions_terminated_by_user_fk;
+DROP INDEX orders_org_created, fastq_sets_org_sample, fastq_sets_org_checksums;
+DROP INDEX audit_org_timestamp;   -- not if another migration or feature now relies on it
+DELETE FROM schema_migrations WHERE version = 13 AND name = 'actor_integrity_and_list_indexes';
+DROP INDEX report_retractions_one_per_report, amendments_one_successor, amendments_one_first_per_original;
+DELETE FROM schema_migrations WHERE version = 12 AND name = 'report_chain_uniqueness';
+COMMIT;
+```
+
+**Not verified:** a managed PostgreSQL service (no provider was available: run
+`scripts/managed_pg_compat/check_managed_pg.py` against the provider's disposable database), Kubernetes, and timings on a
+real production-sized database under the real request mix. Verified on synthetic data and throwaway servers: PostgreSQL
+15.20, 16.15 and 17.12 (whole clinical suite and a 16-scenario upgrade matrix), the real Compose path
+(`scripts/compose_validation/validate_compose_clinical.sh`, 25 checks) and a synthetic rehearsal at 2,003,000 sessions and
+10,000,000 audit rows (`scripts/migration_rehearsal/`); results and limits are in
+`docs/review/FINAL_RELEASE_READINESS_REPORT.md`.
+
+### Kubernetes: what differs from the Compose path (analysis only, **NOT VERIFIED on a cluster**)
+
+The repository ships no Kubernetes manifests, and no cluster was available when this was written; nothing below was run on
+Kubernetes. It is derived from the Compose behaviour that WAS run (`scripts/compose_validation/validate_compose_clinical.sh`,
+25 checks) and from how the code behaves.
+
+* **Run `bootstrap` + `migrate --migrate` + `--verify` as ONE Job** (`parallelism: 1`, `completions: 1`, a `backoffLimit` that
+  tolerates the database not being ready yet, and an `activeDeadlineSeconds` of at least 30 minutes: five 5 s lock attempts per
+  migration plus the work itself). Compose's `depends_on: service_healthy` has no equivalent; the Job's retries replace it
+  (`bootstrap` exits 1 with a one-line message when the database is unreachable, measured in Compose).
+* **Do not put the init step in an `initContainer` of a Deployment with more than one replica.** Every replica start would run
+  `bootstrap`, which issues `ALTER ROLE ... PASSWORD`; concurrent role DDL on the same role fails with SQLSTATE `XX000`
+  "tuple concurrently updated" (seen once, on PostgreSQL 15, when two sessions altered the same roles at the same time). The
+  migrations themselves are safe to start concurrently (one runner at a time, measured with three and six runners), but the
+  bootstrap is not designed to be.
+* **0013 needs a maintenance window (above):** use `strategy: Recreate` or scale the API to zero for the window. A
+  `RollingUpdate` keeps old pods writing `sessions` and running the old `create_test`, which 0013 refuses (the documented
+  release pairing).
+* **Probes:** `readinessProbe` on `/readyz` (it checks the schema verdict, so a pod is not Ready against a database it does
+  not match), `livenessProbe` on `/healthz` (answers without the database), and a `startupProbe`. Compose's health check uses the
+  same endpoints.
+* **Secrets:** the service reads `*_FILE` variables; mount each Kubernetes Secret as a file (`defaultMode: 0400`), run as the
+  image's UID/GID `10001` (`runAsUser`, `fsGroup`), keep `readOnlyRootFilesystem: true` with an `emptyDir` on `/tmp`, drop all
+  capabilities and set `allowPrivilegeEscalation: false` (the Compose hardening).
+* **Network:** replace Compose's `internal` networks with a `NetworkPolicy`: the database accepts connections only from the init
+  Job and the API pods. The init Job needs the database owner/administrative DSN; the API pods must receive only the
+  application DSN.
+* **Poolers:** a transaction-mode PgBouncer or PgCat in front of the database is supported for the migration step (measured with
+  PgBouncer 1.22.0 and PgCat 1.2.0, pools of one and several, session mode; see the validation section). Other poolers: not verified.
+* **Termination:** a Job killed mid-migration loses its connection; the migration is one transaction, so it rolls back and the
+  next run starts clean. The runner lock is transaction-scoped and is released by PostgreSQL.
 
 ### Upgrading a running stack: the staged sequence
 
@@ -569,8 +866,11 @@ docker compose -f docker-compose.clinical.yml --env-file .env.clinical \
     --operating-context "Onboarding, ticket OPS-123, run by <your name>" --yes
 ```
 
-It prints the new `org_id`, which login requires, and nothing secret. The
-administrator's password is the content of `secrets/clinical_first_admin_password`;
+It prints the new `org_id`, which login requires, and a **one-time enrolment code**
+(shown once, valid 24 hours, stored only as a hash). **A second factor is mandatory**
+(see "Mandatory second factor" below): the first administrator cannot log in until they
+have enrolled one with that code, so hand the code to them out of band (not in the same
+message as the password). The administrator's password is the content of `secrets/clinical_first_admin_password`;
 **read it once, store it in a password manager, and delete the file.** Each run
 creates a new organisation; it cannot add an administrator to an existing one.
 
@@ -614,6 +914,13 @@ client. uvicorn can rewrite the client address, but only for peers on an allow-l
 Set `CLINICAL_FORWARDED_ALLOW_IPS` to the proxy's **explicit address or subnet**,
 and only then. **Never `*`**: that lets any caller forge its own address.
 
+**The application's own trust list (VF-07 / B8).** The service has a second, independent setting: `CLINICAL_TRUSTED_PROXIES`
+(comma-separated addresses or CIDR networks; the compose file passes it to `clinical-api`, empty by default = nothing trusted). It
+decides whose `X-Forwarded-For` the application itself believes, for the login throttle key, `audit_log.ip_address` and the session
+`ip_address`, using the rightmost hop that is not itself a trusted proxy. **An invalid value refuses to start the service and fails `/readyz`
+as `trusted_proxies_invalid`; `*` and any `/0` network are refused with no override.** Read `docs/DEPLOYMENT_SECURITY_HEADERS.md` ("Client
+address and the login throttle") and `docs/review/HOSPITAL_PROXY_AND_SSO_DEPLOYMENT_CHECKLIST.md`.
+
 *Verified* through a real disposable nginx 1.27 in front of the real stack (a
 throwaway Compose project on a network with a fixed subnet; the proxy had a fixed
 address, and `CLINICAL_FORWARDED_ALLOW_IPS` named exactly that one address; nginx
@@ -639,43 +946,164 @@ service tolerates an appending proxy, still configure the proxy to **overwrite**
 the header. (Incidentally, the failed logins also locked the test administrator account after
 five attempts, which is existing behaviour.)
 
-## Multi-factor authentication key
+## Multi-factor authentication key: two custodians (D-09, founder decision)
 
-`clinical_totp_secret_keys` holds the Fernet key list that encrypts each user's
-stored second-factor secret. Without it, nobody can enrol a second factor, and an
-account that has one cannot log in (fail-closed in both directions). The script
-generates one; to make one by hand:
-`python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+The Fernet key list that encrypts each user's stored second-factor secret is the one
+secret that, together with read access to the `users` table, would let somebody generate
+every staff member's one-time codes. **No single person may hold it.** It exists only as
+**two shares**, held by **two different custodians**, mounted as two separate files:
 
-* **Storage.** The file is mode 600 on the host. Back it up **separately from the
-  database backups**: a database backup together with the key lets whoever holds both
-  decrypt every stored secret.
-* **Rotation.** The list is comma-separated: the **first** key encrypts new secrets
-  and **every** key decrypts. To rotate, put the new key first and keep the old one:
-  `NEW,OLD`. Restart the API afterwards (`restart clinical-api`); the entrypoint reads
-  the file when the container starts. Existing secrets stay readable under the old key.
-* **Verified end to end** on the running stack (a second factor enrolled with a real
-  one-time code, stored as a Fernet token and not as the plaintext secret; replay of a
-  used code refused): after rotating to `NEW,OLD` and restarting, a login with a fresh
-  code **still succeeded**, so the secret stored under the old key stays readable;
-  with the old key **dropped** (`NEW` only) a valid, unused code was **refused**; with
-  `NEW,OLD` restored, **the same code was accepted**. The failure was the missing key,
-  not the code.
-* **A missing old key is invisible to health checks.** In that state `/readyz` still
-  returns 200 and the container is healthy, because the service cannot know which
-  users hold secrets under which key; only the affected users find out, at login.
-  Before removing an old key from the list, be sure no stored secret still depends
-  on it.
-* **An empty or unreadable key file stops the container** (the entrypoint exits 66 with
-  a message naming the variable) instead of starting with MFA silently off.
-* **There is no tool that re-encrypts existing secrets.** They stay under the key that
-  encrypted them until that user re-enrols, so **the old key must be kept
-  indefinitely** (or until every user has re-enrolled).
-* **Losing the only key** locks every enrolled user out of their second factor. There
-  is no recovery of the secrets; they fall back to their backup codes and then
-  re-enrol (an administrator can reset enrolment). There is no escrow.
-* MFA is available, not mandatory: nothing requires administrators to enrol. That is a
-  policy decision, not a deployment one.
+| File | Held by | Mounted as |
+|---|---|---|
+| `clinical_totp_key_share_a` | custodian 1 | `CLINICAL_TOTP_KEY_SHARE_A_FILE=/run/secrets/clinical_totp_key_share_a` |
+| `clinical_totp_key_share_b` | custodian 2 | `CLINICAL_TOTP_KEY_SHARE_B_FILE=/run/secrets/clinical_totp_key_share_b` |
+
+* **The split is a one-time pad (2-of-2, information-theoretically secure, XOR only; no
+  cryptography of our own).** Share A is random bytes from the operating system; share B is
+  the key list XOR share A. Either share alone is uniformly random and carries no
+  information about the key (a test checks this statistically and by trying each share as
+  a key): stealing one file, or one volume backup, decrypts nothing. Both are needed. Each
+  file also carries a random set id and a tag (SHA-256 of the key list), so a **wrong,
+  swapped, mismatched, truncated or tampered share is refused** instead of silently
+  producing a different key.
+* **Creating the key (the ceremony).** `python -m clinical.key_custody split --generate
+  --share-a PATH_A --share-b PATH_B` makes a NEW key and writes only its two shares (mode
+  600, never overwriting, never the same path twice); the key is never printed or written
+  anywhere else. Split an existing key list instead with `--keys-file`. Give custodian 1 the
+  A file and custodian 2 the B file, keep the two in **separate secret stores** (separate
+  vaults, media or accounts), and delete the copy that is not theirs from the machine used.
+  `python -m clinical.key_custody verify --share-a A [--share-b B]` lets a custodian check
+  their own file is well-formed (alone) and, when both are present, that they combine; it
+  prints no key material. `scripts/clinical-secrets.sh --check` checks the same for the two
+  files in the secrets directory. **The script never creates or sees the key.**
+* **The service accepts the key ONLY this way.** It refuses to start and `/readyz` fails by
+  name (`totp_key_custody_misconfigured`) if only one share is present, the files are
+  unreadable, the two do not combine to a valid key, the same file is named twice, or the old
+  `CLINICAL_TOTP_SECRET_KEYS` / `CLINICAL_TOTP_SECRET_KEYS_FILE` is also set. The old
+  single-key form is **not accepted at all**: the container entrypoint exits 64 on it, and
+  the application raises a configuration error (it exists only behind an explicit legacy pin
+  used by the older test suites). Neither a share nor the combined key is ever printed or
+  logged; the combined key lives in the API process's memory only.
+* **Rotation (re-split), by both custodians together.** `python -m clinical.key_custody
+  rotate --share-a A --share-b B --out-a A2 --out-b B2` combines the two shares in memory
+  (both custodians present, each supplying their own file), puts a NEW key **first** and
+  keeps the old ones (the first key encrypts; every key decrypts), and writes a fresh pair of
+  shares. Replace both mounted files and restart the API (`restart clinical-api`). The old
+  shares are then retired by their custodians. `--drop-old` discards the old keys and is only
+  safe once every stored secret has been re-encrypted: **there is no tool that re-encrypts
+  existing secrets**, so the old key must otherwise be kept indefinitely (or until every user
+  has re-enrolled). Re-splitting an unchanged key (a custodian change) is `combine` then
+  `split --keys-file`, again with both present.
+* **Verified end to end earlier** (single-key form; the cryptographic path is unchanged by the
+  split): a second factor enrolled with a real one-time code, stored as a Fernet token and
+  not as the plaintext secret; replay of a used code refused; after rotating to `NEW,OLD`
+  and restarting, a login still succeeded; with the old key dropped a valid code was
+  refused. The two-share configuration itself is tested in
+  `clinical/tests/test_closure_d09_key_custody.py` (round trip, single share reveals
+  nothing, tampered/mismatched shares refused, file modes, the service refuses one share and
+  the old single key, no key material in logs or audit). It has **not** been run on a live
+  compose stack with real mounted secrets.
+* **A missing old key is invisible to health checks.** `/readyz` cannot know which users
+  hold secrets under which key; only the affected users find out, at login. Before removing
+  an old key, be sure no stored secret still depends on it.
+* **Losing a share** (both copies of one custodian's file) loses the key: every enrolled
+  user falls back to backup codes and then re-enrols through the two-custodian recovery
+  below. There is no escrow in the software. **Each custodian should therefore keep their
+  own share in two independent places.**
+* **WHAT SOFTWARE CANNOT ENFORCE.** That the two files are held by two different *people*,
+  that each custodian keeps theirs separate from the other and from a database backup, and
+  who mounted them. The software enforces that both shares are present and combine; the
+  *custody* is an operating procedure the hospital must adopt and record (names of the two
+  custodians, the date of each ceremony and rotation, where each share is stored). The audit
+  evidence the software produces is on the recovery side (below), not on key handling.
+
+## Passwords (AUTH-14, founder decision)
+
+* **Minimum 12 characters**, counted as Unicode code points after NFKC normalisation (a
+  composed and a decomposed "é" count the same; bytes are not counted for the minimum;
+  nothing is trimmed). **Up to 1024 bytes of UTF-8** are accepted, so a long passphrase
+  is welcome. NFKC and case folding are used only to count and to compare; the bytes that
+  are hashed are the password exactly as sent.
+* **Long passphrases are not truncated.** bcrypt reads only 72 bytes. Up to 72 bytes the
+  stored hash is plain bcrypt (every existing hash still verifies); over 72 bytes it is
+  `$gs256$` + bcrypt(base64(HMAC-SHA256(password))), so two passphrases that agree in their
+  first 72 bytes are different secrets. Verification reads the stored prefix and costs one
+  bcrypt either way (the timing discipline is unchanged).
+* **Common and compromised passwords are refused against a local list**
+  (`clinical/blocked_credentials.txt`, about 99,000 entries from the public SecLists
+  repository, MIT licence; source, commit, licence and SHA-256 are in the file's header).
+  **No password is ever sent anywhere**: patient and staff passwords never leave the
+  process. Matching ignores case and Unicode form, and also catches the password with
+  spaces removed and with a trailing run of digits or punctuation removed ("Password1234!").
+  A password may not be the account's e-mail address, its local part (before the "@"), or
+  the organisation's name, nor one character repeated. If the list is missing or altered
+  the service sets no password (fail closed).
+* **No expiry.** There is no 30- or 90-day rule and nothing reads `password_changed_at` to
+  age a credential out (a test pins this).
+* **A password an Administrator chose must be replaced before anything else.** A staff or
+  patient session whose account has `password_reset_required` set (created by an
+  Administrator, or reset by one) may call only the change-own-password route
+  (`POST /auth/password`, `POST /portal/password`) and logout; **every other route answers
+  `403 {"detail":"password_change_required"}`**, in the legacy and the bound (web) mode,
+  enforced centrally in the two session dependencies. `/auth/me` is deliberately not
+  exempt: the 403 body already tells a client to show the change form. At first
+  second-factor enrolment the hand-over password must be replaced as well.
+* The rules apply on **every** path that sets a password: staff creation, change, reset,
+  patient enrolment, change and reset, first-enrolment `new_password`, organisation
+  provisioning (`python -m clinical.provision`) and `create_user`. A refused password is a
+  400 with fixed text that never contains the password.
+
+## Mandatory second factor (AUTH-15, founder decision)
+
+A second factor (TOTP) is **mandatory for every staff member**, with no grace period and
+**no setting that turns it off or narrows it**. Concretely:
+
+* An account without an enrolled factor cannot open a session: `POST /auth/login` with the
+  right password answers `403 {"detail":"second_factor_enrolment_required"}` and sets no
+  cookie. A session that exists for such an account (opened before the policy) is refused
+  on its next request, and every gated action refuses it. System accounts (background
+  workers) are not staff members and are exempt.
+* **First enrolment is secure and happens before access.** An Administrator issues a
+  one-time enrolment code (`POST /admin/users/{id}/mfa-enrolment-code`; for the first
+  administrator the provisioning command prints it). The person then calls
+  `POST /auth/enrol-second-factor/begin` (e-mail, organisation, password, code), gets the
+  secret and backup codes **once**, scans the secret into an authenticator, and calls
+  `POST /auth/enrol-second-factor/complete` with the first code. Only then is the factor
+  stored and a session opened. If the account was created or reset by an Administrator
+  (who therefore knows the hand-over password), `new_password` is required at that step.
+  Nobody but the person ever sees the secret: an Administrator cannot enrol someone
+  else's factor.
+* **Recovery (lost authenticator and backup codes) needs two custodians (D-09: independent
+  identity verification and audit).** One Administrator
+  requests (`POST /admin/users/{id}/mfa-recovery/request`); a **different** Administrator
+  approves within 24 hours (`.../approve`). **Each step carries, in the request body, (1) an
+  identity-verification attestation** (`method`: `in_person_id_check`, `video_id_check` or
+  `hospital_hr_confirmation`; a `reference` of at most 200 characters, such as a ticket or HR
+  case number; `verified_by`, at most 120 characters) **and (2) the custodian's own fresh
+  authenticator code (`totp_code`)**, the login's code check with its replay guard (a code
+  already used, a backup code, a wrong code or another person's code is refused, and counts
+  toward the custodian's lockout; a fresh code means waiting for the next 30-second step after
+  logging in). Without the attestation the step is refused (409); without a valid code, 403.
+  The audit rows (`mfa_recovery_requested`, `mfa_recovery_approved`) record **both custodians'
+  account ids and both attestations** and never a code or secret; the target can be neither
+  custodian. **The software cannot check that the verification actually took place or that the
+  two custodians are two different people** (each is one authenticated Administrator account
+  with its own second factor): it records the claims, binds them to two distinct accounts, and
+  the hospital must hold the evidence the `reference` points to. Approval clears the factor, ends the person's
+  sessions, voids their backup codes and returns a new one-time enrolment code. An
+  Administrator cannot recover their own factor or approve their own request, so an
+  organisation needs at least two active Administrators; with only one, recovery is a
+  break-glass operation by the database administrator under the hospital's own procedure
+  (not implemented here).
+* **A lost device with backup codes** needs no Administrator: a backup code logs in once.
+* **Limits (stated, not hidden).** The database does not hold the TOTP secret in a form it
+  can verify, so a compromised authenticator process could in principle mint a session for
+  an enrolled user without a code (the same trust boundary as the password: see
+  `DATA11_APPLICATION_CUTOVER.md` section 8.1); an Administrator who creates an account and
+  issues its enrolment code could enrol their own authenticator first, which is why the
+  hand-over password must be replaced at enrolment and the whole path is audited
+  (`mfa_enrolment_code_issued`, `second_factor_enrolled`, `mfa_recovery_requested`,
+  `mfa_recovery_approved`; no code or secret is ever written to a log).
 
 ## External PostgreSQL
 
@@ -688,11 +1116,17 @@ privileges a managed service typically gives. **Verified:**
   NOSUPERUSER` that *owns the empty database* ran `bootstrap`, applied migrations
   1-9 and passed `migrate --verify`. The one extension (`pgcrypto`) installs for a
   database owner on PostgreSQL 13 and later.
-* **Roles that already exist are the trap.** If `clinical_app` and `clinical_retention`
-  were created by someone else, bootstrap fails with *permission denied to alter role*
-  (PostgreSQL 16 requires the `ADMIN` option on a role to alter it). After
-  `GRANT clinical_app, clinical_retention TO <admin role> WITH ADMIN OPTION` the same
-  run succeeded. Either let bootstrap create the roles or make that grant.
+* **Roles that already exist are the trap, and bootstrap now checks for it first.** If `clinical_app` and
+  `clinical_retention` were created by someone else, a CREATEROLE administrator cannot alter them on PostgreSQL 16
+  (it needs the `ADMIN` option on each). `clinical.bootstrap` now checks its privileges BEFORE it changes anything and,
+  if they fall short, exits 2 with the exact fix and a "NOTHING was changed" line instead of dying inside a transaction
+  with *permission denied to alter role*. The minimum privilege model (a superuser is never required): **A.** a role with
+  CREATEROLE that either creates the roles itself or has `ADMIN OPTION` on them
+  (`GRANT clinical_app, clinical_retention TO <admin role> WITH ADMIN OPTION`; on PostgreSQL 15 and earlier CREATEROLE
+  alone suffices, NOT verified here); or **B.** `--roles-managed-externally`: an administrator creates both roles
+  (`LOGIN`, with the passwords) and bootstrap only verifies them, needing no CREATEROLE and changing no role or
+  password. Verified against PostgreSQL 16.15 for both models, including that a refused run leaves the roles untouched.
+  `--apply-schema` additionally needs CREATE on schema `public`.
 * **The DSN options are honoured**: `sslmode=require` made a connection to a server
   without TLS fail with *server does not support SSL*, so a DSN with `sslmode` is
   passed to the driver. That proves the option is read, not that TLS works.
@@ -703,8 +1137,9 @@ privileges a managed service typically gives. **Verified:**
 
 * **One new database connection per request** (no pool). Each request pays a TCP and
   possibly TLS handshake to a remote host, and concurrent requests each hold a
-  connection. One worker serves one request at a time, so the connection count stays
-  small here, but it is a cost over a network and a limit to check with the provider.
+  connection. Since IDN-08 the handlers run in the framework's thread pool (default 40
+  threads), so one worker can hold up to that many connections at once: check the
+  database's connection limit against it, and the cost over a network, with the provider.
 * **Network path.** The bundled database sits on an `internal` network. The API and
   init job are *also* on the `app` network, so they can route out to an external host;
   nothing was run to prove that from a restricted network. Decide egress rules
@@ -737,7 +1172,7 @@ docker compose -f docker-compose.clinical.yml --env-file .env.clinical \
 Restore into a **new, empty** database (same or a new cluster):
 
 1. Start an empty database (`up -d clinical-db` on a fresh volume).
-2. Recreate the roles with the same passwords: run `python -m clinical.bootstrap`
+2. Recreate the roles with the same passwords (since migration 0024 also create the sixth role by hand first, `CREATE ROLE clinical_platform NOLOGIN;`: `clinical.bootstrap` does not create it and `pg_restore --exit-on-error` stops at the first grant to it; see `docs/review/DISASTER_RECOVERY_RUNBOOK.md`): run `python -m clinical.bootstrap`
    from the init job's image and environment, without `--apply-schema`.
 3. `pg_restore -U postgres -d clinical --exit-on-error < clinical-DATE.dump`.
 4. **If the dump was taken at migration 0010 or later, restore the database-level
@@ -978,17 +1413,32 @@ remove this class of problem; so would binding sessions to a client. Neither is 
 The image runs **one** uvicorn worker. Two facts from the code and a measurement bear
 on raising it:
 
-* All route handlers (42 operations at this writing) are `async def` and call blocking database and bcrypt code
-  directly, so a worker serves one request at a time; a login (bcrypt) blocks it. The
-  number of workers is therefore the concurrency. Capacity has **not** been measured.
+* **Corrected under IDN-08.** The route handlers used to be `async def` calling blocking database and bcrypt code
+  directly, so a worker served one request at a time and a login (bcrypt) blocked it. They are now plain `def`, run in
+  the framework's thread pool, so a worker serves requests concurrently and the liveness probe stays on the event loop.
+  Measured on a 4-core machine, one worker, anonymous login flood, throwaway database
+  (`clinical/tests/idn08_load_harness.py`): `/healthz` p99 was about 2.4 s with 16 clients before the change and
+  about 19 to 33 ms after; login throughput rose from about 4 to about 12 per second. Capacity of a real deployment
+  has still **not** been measured.
 * The login throttle (10 attempts per source per 60 seconds, counting successes) is
   **per process and resets on restart**. N workers multiply every limit by N, and the
   limit does not hold across replicas. The 10-per-60-seconds limit was *verified*: with
   two attempts already in the window, the 9th of a burst from one source was refused
   with `429`.
 
-Each request opens its own database connection (no pool), so connections are at most
-the worker count plus the jobs.
+Each request opens its own database connection (no pool), but since AUTH-12 the number open at once is bounded **per
+process and per role**: `CLINICAL_MAX_WEB_CONNECTIONS` (default 32, the request role) and `CLINICAL_MAX_AUTH_CONNECTIONS`
+(default 16, the authenticator), both below the framework's 40 request threads. A request that cannot get a slot within
+`CLINICAL_CONNECTION_WAIT_SECONDS` (default 2) is answered `503` with `Retry-After`, never the generic `401`. Size the
+database's `max_connections` for `workers x (web + auth bound)` plus the worker, retention and operator connections. A
+value that is not a positive whole number refuses to start. The bound does not make anonymous requests free (a request that
+carries a well-formed but unknown session token still opens one connection to learn that); it makes their cost finite.
+No per-source throttle is applied to them: behind a hospital NAT that would lock legitimate clinicians out with the scanner.
+
+`/readyz` remembers its answer for `CLINICAL_READYZ_CACHE_SECONDS` (default 5, 0 turns it off) per process, success or
+failure, and one probe at a time. It still names the failure (a missing setting, an exception type, a migration state)
+to any caller who can reach it, as designed; set `CLINICAL_READYZ_MINIMAL=1` to answer `{"status":"not_ready"}` only and
+write the reason to the server log (`clinical.readyz`), or keep the route off the public listener at the proxy.
 
 ## Tools a person runs: the sign-off API
 
@@ -1006,7 +1456,23 @@ hold **no database credential** and have no `CLINICAL_DSN` fallback: they log in
 | `POST /review/reports/{id}/concurrence` | Interpreter | records the sole-signatory claim (201 `{claim_id}`) |
 | `POST /review/reports/{id}/disagreement` | Interpreter | records a disagreement claim for one variant (201 `{claim_id}`) |
 | `POST /review/reports/{id}/submission` | Interpreter | draft to under_review (204) |
-| `POST /review/reports/{id}/approval` | Approver | under_review to approved (204) |
+| `POST /review/reports/{id}/approval` | Approver | under_review to approved (204). Body `{"document_sha256": ...}` is REQUIRED (RPT-01): the server compares it with the stored document before accepting the sign-off (400 if missing or different). An open disagreement blocks approval (RPT-06, 400) |
+| `POST /review/reports/{id}/return` | Approver | under_review to returned (201 `{id}`), body `reason` + `required_corrections` (RPT-21); the Interpreter revises and resubmits through `/submission` |
+| `GET /review/reports/{id}/disagreements` | Interpreter, Approver, Auditor, Administrator | the disagreements still blocking approval, no reason text (RPT-06) |
+| `GET /review/reports/{id}/review-history` | same | every return, acknowledgement and resolution, oldest first (RPT-21, RPT-06) |
+| `POST /review/claims/{id}/acknowledgement` | Approver (never the claim's author) | acknowledges an open disagreement (201), body `note` (RPT-06) |
+| `POST /review/claims/{id}/resolution` | Approver (never the claim's author) | resolves an acknowledged disagreement (201), body `outcome` (`claim_upheld`/`claim_rejected`/`claim_withdrawn`) + `note` |
+| `POST /review/reports/{id}/presented-artifacts` | the Approver who signed | records once the SHA-256 of the signed results JSON and both PDFs (201); `.../verification` compares hashes a caller holds (RPT-01) |
+| `GET /review/retraction-notifications` | Approver, Auditor, Administrator | the tracked worklist (`state=open|all|owed|delivered|acknowledged|completed`, `limit`, `offset`) (RPT-11) |
+| `POST /review/retraction-notifications/{id}/events` | Approver, Administrator | records `delivered`, then `acknowledged`, then `completed`, once each (201) |
+| `GET /review/retraction-reviews` | Approver, Auditor, Administrator | the worklist of post-retraction clinical reviews (`state=open\|all\|pending_assignment\|assigned\|completed`, `limit`, `offset`) (RPT-04) |
+| `GET /review/retractions/{id}/review-history` | same | the whole life of one review: opened, every assignment, the completion (reviewer, time, outcome, notes) |
+| `POST /review/retractions/{id}/review-assignment` | Approver, Administrator | names the reviewer (an enabled Approver who is not the retractor; 201); may be repeated until completed |
+| `POST /review/retractions/{id}/review-completion` | the assigned reviewer (Approver) | records `confirmed`, `confirmed_with_follow_up` or `not_confirmed` and notes, once (201) |
+| `GET /review/final-report/renderer-status` | Approver | whether this service can generate the final signed report; the sign-off tool asks BEFORE approving |
+| `POST /review/reports/{id}/final-report` | the Approver who signed | generates and stores, once, the final signed results JSON and both PDFs with the approval stamp (201; 200 and unchanged on repeat); 503/502 with a `code` when the renderer is missing/failed, the approval stands |
+| `GET /review/reports/{id}/final-report-record` | Interpreter, Approver, Auditor, Administrator | the canonical pre-sign-off `document_sha256` and the three final-file hashes (never the bytes) |
+| `GET /review/reports/{id}/final-report/{results-json\|full-pdf\|short-pdf}` | same | the stored bytes, byte for byte, with `X-Content-SHA256` (re-verified on every read; 500 `final_report_integrity_failure` and nothing served on a mismatch) |
 
 The four POST routes pre-date the tools using them; the tools only call them now. A write whose outcome is unknown (timeout,
 5xx) is never retried by the client and writes no file; the operator is told to check the report's state first.
@@ -1018,6 +1484,27 @@ an authorization refusal is 403; neither is ever returned as an empty revision. 
 above (no release, amendment or retraction). **Not done:** the background workers
 (`api/submission_worker.py`, `api/exception_retry_worker.py`) still hold the application's database credentials, and
 the three-call approve is not atomic.
+
+## Resource limits (OPS-N05)
+
+Every service in `docker-compose.clinical.yml` (and in `docker-compose.yml` and `docker-compose.processing.yml`) sets
+`mem_limit`, `memswap_limit` (equal to the memory limit, so an over-limit container is killed instead of pushing the host into
+swap), `cpus` and `pids_limit`; the two bundled PostgreSQL containers also set `shm_size` (256 MB; Docker's default 64 MB is too
+small for parallel queries and sorts). **The numbers are starting points chosen from each service's shape, not measured
+capacity**: the repository holds no load test of a real deployment.
+
+| Service | Memory | CPUs | Processes | Why |
+|---|---|---|---|---|
+| `clinical-db` | 2 GB (`CLINICAL_DB_MEM_LIMIT`) | 1 (`CLINICAL_DB_CPUS`) | 256 | shared buffers and the working set of the bundled database |
+| `clinical-init`, `clinical-provision` | 512 MB | 1 | 128 | short jobs |
+| `clinical-api` | 1 GB (`CLINICAL_API_MEM_LIMIT`) | 1 (`CLINICAL_API_CPUS`) | 256 | one uvicorn worker, a thread pool of up to 40 connections, bcrypt and the report renderer |
+| `clinical-test-db` | 1 GB | 1 | 256 | its data directory is a tmpfs and counts against the limit |
+| `clinical-test`, `clinical-test-guard` | 2 GB, 64 MB | 1, 0.25 | 512, 32 | the suite; the guard job |
+
+Size them to your host in `.env.clinical`: raise the memory limit when `docker stats` shows the API or database near it, never
+set it below the service's real peak (an out-of-memory kill is followed by a restart, so a limit that is too low becomes a restart
+loop). Docker refuses a CPU limit above the host's CPU count. The processing stack's limits (the engine worker needs far more
+memory) are in `docs/PROCESSING_DEPLOYMENT.md`.
 
 ## Running the tests
 
@@ -1036,6 +1523,24 @@ docker compose -f docker-compose.clinical.yml --env-file .env.clinical \
 ```bash
 docker compose -f docker-compose.clinical.yml --env-file .env.clinical --profile test down
 ```
+
+**The mount is the whole checkout, so the secrets must be outside it (OPS-N13).** With the
+default `CLINICAL_SECRETS_DIR=./secrets` the real database passwords and the MFA key sit
+inside the directory the test runner can read. The runner has no route out and a read-only
+root filesystem, but a test that prints a path or file could still put a secret in a log.
+The `test` profile therefore starts a one-shot job, `clinical-test-guard`, before the
+runner: it walks the same read-only checkout (three levels deep, skipping `.git`) and
+**refuses, naming the path and never the content**, if it finds a file named like one of
+this stack's secrets (`postgres_password`, `clinical_*_password`, `clinical_*dsn`,
+`clinical_totp_key_share_a`, `clinical_totp_key_share_b`). The runner `depends_on` that job completing, so it does not
+start. To run the tests, set `CLINICAL_SECRETS_DIR` to a directory **outside the
+repository** (`scripts/clinical-secrets.sh --dir /path/outside`, and the same value in
+`.env.clinical` for the real stack), or run the tests on a machine that has no production
+secrets. The mount itself is deliberately NOT narrowed: a narrower mount or a nested tmpfs
+over `/repo/secrets` can fail or break tests that read files across the checkout, and
+neither could be validated without a Docker daemon. The guard's logic is tested
+(`clinical/tests/test_ops_n05_n13_n14_deployment_files.py` runs its Python); that Compose
+starts it, and orders the runner after it, has **not** been run.
 
 Several tests read files outside `clinical/` (the repository's `geper/` tree,
 `.env.example`, the workflow file), which is why the checkout is mounted rather than
@@ -1086,7 +1591,7 @@ access log; restoring across PostgreSQL versions; the image under a vulnerabilit
 | Dependencies pinned but not hash-verified; base images pinned by digest so OS updates are manual | Generate hashed lock files; move the Python and PostgreSQL digests deliberately and rerun the clinical suite. |
 | MFA key has no escrow and no re-encryption tool | Keep the key and every older key in a separate, backed-up secret store. |
 | Retention purge is not operable (`clinical_retention` has a role and a password; nothing runs it) | Define the retention policy and authorisation, then provide an explicit, audited operation. |
-| Capacity unknown; handlers block the event loop; throttle is per process | Measure before raising workers; consider making handlers non-blocking (an application change). |
+| Capacity unknown; throttle is per process (handlers no longer block the event loop: IDN-08) | Measure before raising workers (the opt-in `idn08_load_harness.py` gives the method). |
 | A session id is the cookie and is not bound to an address or user agent | A leaked cookie is usable until the session ends. Keep sessions short, terminate sessions after any suspected exposure, and decide whether to bind them to a client. |
 | Rows written before the session-reference change still hold session ids | See "Session identifiers and the audit log": end all pre-change sessions at deployment and treat old dumps as sensitive. |
 | Logs contain record UUIDs and client addresses (query values are now redacted) | Treat the log as sensitive; decide who reads it, where it goes and how long it is kept. Redact the proxy's log too. |
@@ -1104,3 +1609,26 @@ access log; restoring across PostgreSQL versions; the image under a vulnerabilit
 A deployment that has addressed all of the above, and the regulatory questions this
 document cannot answer, can reasonably call itself production-ready. This one has
 not.
+
+## Onboarding and platform plane
+
+Migration 0024 adds a **platform plane**: a second service (`clinical-platform`, Compose profile `platform`, role `clinical_platform`) through which GEPER platform operators register hospitals, invite each hospital's first administrator, and suspend and reactivate hospitals, plus
+hospital-side staff invitations on the tenant API. It is **backend only (no UI)**. It was run on scratch PostgreSQL clusters (15, 16, 17) and, on 2026-11-29, **once through this Compose stack under Docker** with the bundled PostgreSQL 16 and synthetic data (record: [Tenant isolation evidence](onboarding/TENANT_ISOLATION_EVIDENCE.md), "The Docker run", and [Compose deployment instructions](onboarding/COMPOSE_DEPLOYMENT_INSTRUCTIONS.md), section 0). It has **no independent assessment, no hospital DBA review and no hospital approval**. The sections above do not describe it; these documents do:
+
+| Document | For |
+|---|---|
+| [Platform operator guide](onboarding/PLATFORM_OPERATOR_GUIDE.md) | GEPER operators: two-custodian bootstrap, login, registering a hospital, inviting its initial administrator, suspension, MFA recovery, audit, the break-glass CLI |
+| [Platform HTTP API reference](onboarding/ORGANISATION_MANAGEMENT_API.md) | every route, fields, status codes, examples; the hand-off contract for the separate UI work |
+| [Environment variables and secrets](onboarding/ENVIRONMENT_VARIABLES_AND_SECRETS.md) | every variable and secret including `CLINICAL_PLATFORM_DSN` and `CLINICAL_PLATFORM_PASSWORD` (the script creates 14 secret files, 12 with `--no-platform`) |
+| [Compose deployment instructions](onboarding/COMPOSE_DEPLOYMENT_INSTRUCTIONS.md) | profiles, ports, bring-up, re-running `scripts/clinical-secrets.sh` on an existing deployment, the hospital-on-premises variant, what was and was not exercised |
+| [Migration 0024: rollback and DBA notes](onboarding/MIGRATION_0024_ROLLBACK_AND_DBA_NOTES.md) | what 0024 adds, the narrowing of `clinical_web`/`clinical_worker` on `organisations`, the preflight, order of operations, the destructive rollback, hashes, recorded results, what is not verified |
+| [Known limitations and external approvals](onboarding/OPERATOR_PLANE_KNOWN_LIMITATIONS_AND_EXTERNAL_APPROVALS.md) | residual risks, approvals still needed, decisions D1 to D12 and their status |
+| [Hospital onboarding runbook](onboarding/HOSPITAL_ONBOARDING_RUNBOOK.md) | the end-to-end procedure with commands: image, secrets, stack, operator bootstrap, registering a hospital, its first administrator, its staff, verification, cleanup |
+| [Staff administration API](onboarding/STAFF_ADMINISTRATION_API.md) | the tenant routes a hospital's administrators and invitees use: invitations, activation, login, roles, deactivation, profile, with error codes and step-up |
+| [Authentication and organisation resolution flow](onboarding/AUTHENTICATION_AND_ORGANISATION_RESOLUTION_FLOW.md) | login without an organisation, 401 / 403 / 409 semantics, bcrypt budget, lock-out, MFA, password policy, invitation, reset, sessions |
+| [Role and permission matrix](onboarding/ROLE_AND_PERMISSION_MATRIX.md) | roles x routes generated from the code, separation of duties, D5 step-up acts |
+| [Tenant isolation evidence](onboarding/TENANT_ISOLATION_EVIDENCE.md) | what is enforced where, which tests prove it, the Docker run, known gaps |
+| [Hospital administrator guide](onboarding/HOSPITAL_ADMINISTRATOR_GUIDE.md) | API-level guide for the hospital's Administrator |
+| [Tenant plane known limitations](onboarding/TENANT_PLANE_KNOWN_LIMITATIONS.md) | what the tenant side does not do, D1 to D12 status, what was not run |
+
+**An existing deployment that uses the platform profile must re-run `scripts/clinical-secrets.sh` before its next `up`** (it creates only the two missing platform files; the profile-gated `clinical-platform-init` mounts `clinical_platform_password`; a deployment without the platform profile needs neither file and runs the script with `--no-platform`). On a database that holds data, apply 0024 through the DBA runbook (`docs/review/MIGRATION_0014_0017_DBA_RUNBOOK.md`, section 7f), not by a casual `up -d`.

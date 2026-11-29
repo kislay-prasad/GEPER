@@ -407,6 +407,9 @@ class TestStructureEndpointRoute(unittest.TestCase):
         self.assertEqual(resp.json()["entry_status"], "not_found")
 
 
+@unittest.skipUnless(
+    _HAS_FASTAPI, "fastapi not installed: api.main cannot be imported, so its fail-closed control cannot be exercised"
+)
 class TestAuthFailsClosedControlExists(unittest.TestCase):
     """
     Verify that api/main.py's _refuse_insecure_defaults_unless_opted_in()

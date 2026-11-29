@@ -97,6 +97,9 @@ def _make_document():
         "assembly": "GRCh38",
         "vcf_samples": ["SAMPLE01"],
         "variant_count": len(variants),
+        # RPT-10: a real, finished engine run writes `run_complete: true` (report/json_builder.py); `approve()` refuses a
+        # document without it, so this fixture, which mirrors a real run, carries it too.
+        "run_complete": True,
         # Round 30 part 2: mirrors JSONResultBuilder.build()'s own
         # defaults, so this fixture matches what a real GEPER run
         # actually writes before any review/signoff.py action.

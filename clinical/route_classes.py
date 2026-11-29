@@ -1,0 +1,46 @@
+"""
+clinical/route_classes.py
+─────────────────────────
+HOSPITAL ONBOARDING (WP4): the one route class the onboarding routes use. It lives in its own module, not in an `*_endpoints.py`, because the route
+wrapper it installs is a coroutine (Starlette's route handler is) and the IDN-08 census requires every ENDPOINT module to define no `async def` at all.
+The handlers themselves stay plain functions.
+"""
+
+from __future__ import annotations
+
+from fastapi import Request, Response, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+
+
+class NoEchoRoute(APIRoute):
+    """
+    A route class whose 422 for a MALFORMED REQUEST carries where and what kind of error (`loc`, `msg`, `type`) and NEVER `input`.
+
+    FastAPI's default 422 echoes the offending value, and for a `missing` field it echoes THE WHOLE BODY: a request with a real invitation token and
+    a password but no `ticket` would be answered with both of them in the response. On the token routes and on the Administrator routes that issue
+    tokens, nothing a caller sent is ever sent back. `loc` elements are cut to 64 characters and the list to 20 entries (a hostile key name or a
+    giant body must not become a giant answer). Per-router, not per-app: no handler is registered and no middleware exists.
+    """
+
+    def get_route_handler(self):
+        original = super().get_route_handler()
+
+        async def handler(request: Request) -> Response:
+            try:
+                return await original(request)
+            except RequestValidationError as exc:
+                problems = [
+                    {
+                        "loc": [str(part)[:64] for part in error.get("loc", ())],
+                        "msg": str(error.get("msg", ""))[:200],
+                        "type": str(error.get("type", ""))[:64],
+                    }
+                    for error in exc.errors()[:20]
+                ]
+                return JSONResponse(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, content={"detail": problems}, headers={"Cache-Control": "no-store"}
+                )
+
+        return handler

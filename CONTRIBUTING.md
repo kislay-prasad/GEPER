@@ -440,3 +440,21 @@ Add the new file's path to **both** `mypy.ini`'s `files =` list and the
 independent settings that both need to agree on the file set, or a
 commit that only touches the new file won't trigger the check at all
 even though `mypy.ini` itself would catch it if invoked directly.
+
+### The wide mypy scope, ruff, and the test-hygiene switches (TST-N06 / TST-N11 / TST-N14)
+
+* **mypy has two scopes.** `mypy.ini` (strict, 14 files, the ACMG interpretation path) is unchanged. `mypy-wide.ini` is a
+  second, non-strict pass over every other backend module that type-checks cleanly (clinical/, geper/api, geper/review/signoff.py,
+  the providers): run `python -m mypy --config-file=mypy-wide.ini`. Add a module to its `files =` only when it passes; a module that
+  does not is the backlog (the header of that file names them, `clinical/data_access.py` being the largest). CI runs both.
+* **ruff runs in CI over the whole repository** (`ruff check .`, ruff pinned to the pre-commit version). `ruff.toml` and
+  `kim_pipeline/pyproject.toml` must select the same rules (a test checks it). A new rule goes in only when it reports nothing.
+* **Test-hygiene switches** (geper suite): `GEPER_REQUIRE_REAL_HEAVY_DEPS=1` (refuse to run on fake torch/transformers stubs),
+  `GEPER_REQUIRE_DEPS=1` (a skip whose reason is not allow-listed fails; extend with `GEPER_ALLOWED_SKIP_PATTERNS`) and
+  `GEPER_BLOCK_NETWORK=1` (a non-loopback socket use fails the test). CI sets all three. Locally they are off unless you set them;
+  without the real torch stack the first one cannot pass, and the second needs `GEPER_ALLOWED_SKIP_PATTERNS="needs real torch"`.
+* **Per-test timeout, no extra package.** `shared/pytest_per_test_timeout.py` gives every test a 300 s ceiling (override with
+  `GEPER_TEST_TIMEOUT_SECONDS`, `0` disables; `@pytest.mark.per_test_timeout(n)` for one test) and fails a hung test with the stacks
+  of every thread. A new test that waits for a thread, process or lock should poll with a deadline, never sleep a fixed time.
+* **`kim_pipeline` tool-gated tests:** CI sets `KIM_REQUIRE_TOOLS` so a missing bwa / freebayes / samtools / bcftools fails
+  instead of skipping (`tests/test_toolchain_skip_conditions.py`).

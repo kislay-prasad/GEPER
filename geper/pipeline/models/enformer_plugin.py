@@ -50,6 +50,7 @@ from pipeline.provenance import capture_hf_cache_artifact
 
 from config import CONFIG
 from pipeline.models.base import ModelMetadata, PluginModel
+from pipeline.models import checkpoint_integrity as integrity
 from pipeline.models.cache import WeightCache
 from utils.auto_install import PackageCheckStatus, check_pip_package_availability, ensure_pip_package_available
 
@@ -107,6 +108,9 @@ _ENFORMER_REVISION = "affe5713ae9017460706a44108289b13c5fee16c"
 # propagated message is more informative than the old generic label
 # ever was, not less honest.
 _NETWORK_ERROR_TYPES = (ConnectionError, TimeoutError, HfHubHTTPError, EntryNotFoundError)
+
+# PIPE-12: the repository files `from_pretrained` reads for this model (pipeline/models/checkpoint_manifest.json).
+_ENFORMER_PINNED_FILES = ("config.json", "pytorch_model.bin")
 
 
 class EnformerPlugin(PluginModel):
@@ -269,6 +273,9 @@ class EnformerPlugin(PluginModel):
         cache_dir = self._weight_cache.ensure_dir("enformer")
 
         try:
+            # PIPE-12: every file `from_pretrained` reads is verified against its pinned SHA-256 first (downloaded at the pinned
+            # revision if absent), on every load -- a cached weight file altered since its download is refused, not loaded.
+            integrity.verify_hf_files(repo_id, _ENFORMER_REVISION, cache_dir, _ENFORMER_PINNED_FILES)
             model = enformer_pytorch.from_pretrained(repo_id, cache_dir=str(cache_dir), revision=_ENFORMER_REVISION)
         except _NETWORK_ERROR_TYPES as exc:
             # Promoted from `debug` to `warning` 2026-08-21: this line is

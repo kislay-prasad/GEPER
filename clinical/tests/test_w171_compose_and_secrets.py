@@ -35,15 +35,31 @@ COMPOSE = REPO / "docker-compose.clinical.yml"
 ENV_EXAMPLE = REPO / ".env.clinical.example"
 DOC = REPO / "docs" / "CLINICAL_DEPLOYMENT.md"
 
+# D-09 (two distinct custodians for key access) REPLACED the file "clinical_totp_secret_keys" that the script used to create: the TOTP key
+# exists only as two share files made by the two custodians (python -m clinical.key_custody), never by this script. SECRET_FILES is what
+# the SCRIPT creates (twelve files, was thirteen); COMPOSE_SECRETS adds the two shares the stack mounts.
+# MIGRATION 0024 / WP2 (hospital onboarding, the platform plane): the script creates TWO MORE files, the operator plane's role password and its DSN
+# (`clinical_platform_password`, `clinical_platform_dsn`): fourteen. They are used by the `platform` profile (clinical-platform, the two-person bootstrap job)
+# and by clinical-init (which gives the role its LOGIN password); the pin below was RE-DERIVED, not relaxed: each new file is listed by name.
+SHARE_FILES = ("clinical_totp_key_share_a", "clinical_totp_key_share_b")
 SECRET_FILES = (
     "postgres_password",
     "clinical_app_password",
     "clinical_retention_password",
+    "clinical_web_password",
+    "clinical_worker_password",
+    "clinical_auth_password",
     "clinical_first_admin_password",
-    "clinical_totp_secret_keys",
+    "clinical_platform_password",  # 0024 / WP2
     "clinical_dsn",
+    "clinical_web_dsn",
+    "clinical_auth_dsn",
+    "clinical_worker_dsn",
+    "clinical_platform_dsn",  # 0024 / WP2
     "clinical_bootstrap_dsn",
 )
+
+COMPOSE_SECRETS = SECRET_FILES + SHARE_FILES
 
 POSIX = os.name == "posix"
 requires_sh = pytest.mark.skipif(shutil.which("sh") is None, reason="no POSIX sh on this machine")
@@ -89,24 +105,30 @@ def _modes_enforced(tmp_path):
 
 @requires_sh
 class TestTheScriptCreatesWhatIsMissingAndNothingElse:
-    def test_it_creates_all_seven_files_with_the_right_shapes(self, tmp_path):
+    def test_it_creates_all_fourteen_files_with_the_right_shapes_and_no_totp_key(self, tmp_path):
         d = _dir(tmp_path)
         result = _run(["--dir", d], tmp_path)
         assert result.returncode == 0, result.stdout + result.stderr
         assert sorted(p.name for p in pathlib.Path(d).iterdir()) == sorted(SECRET_FILES)
-        for name in ("postgres_password", "clinical_app_password", "clinical_retention_password"):
+        for name in (
+            "postgres_password",
+            "clinical_app_password",
+            "clinical_retention_password",
+            "clinical_web_password",
+            "clinical_worker_password",
+            "clinical_auth_password",
+        ):
             assert re.fullmatch(r"[0-9a-f]{48}\n", _read(d, name)), name
-        key = _read(d, "clinical_totp_secret_keys").strip()
-        assert re.fullmatch(r"[A-Za-z0-9_-]{43}=", key), "not Fernet-shaped"
-        try:  # the real test of a Fernet key, where the package is installed
-            from cryptography.fernet import Fernet
-
-            Fernet(key.encode())
-        except ImportError:
-            pass
+        # D-09: no TOTP key of any kind is created here; the two custodians create the shares
+        assert not (pathlib.Path(d) / "clinical_totp_secret_keys").exists()
+        assert not any((pathlib.Path(d) / n).exists() for n in SHARE_FILES)
         assert _read(d, "clinical_dsn").strip() == (
             f"postgresql://clinical_app:{_read(d, 'clinical_app_password').strip()}@clinical-db:5432/clinical"
         )
+        for role in ("web", "auth", "worker", "platform"):  # DATA-11 cutover: one DSN per role (0024: the operator plane's too), each carrying its own role's password
+            assert _read(d, f"clinical_{role}_dsn").strip() == (
+                f"postgresql://clinical_{role}:{_read(d, f'clinical_{role}_password').strip()}@clinical-db:5432/clinical"
+            )
         assert _read(d, "clinical_bootstrap_dsn").strip() == (
             f"postgresql://postgres:{_read(d, 'postgres_password').strip()}@clinical-db:5432/clinical"
         )
@@ -114,7 +136,7 @@ class TestTheScriptCreatesWhatIsMissingAndNothingElse:
     def test_the_host_and_database_flags_reach_both_connection_strings(self, tmp_path):
         d = _dir(tmp_path)
         assert _run(["--dir", d, "--db-host", "db.internal", "--db-name", "ehr"], tmp_path).returncode == 0
-        for name in ("clinical_dsn", "clinical_bootstrap_dsn"):
+        for name in ("clinical_dsn", "clinical_web_dsn", "clinical_auth_dsn", "clinical_worker_dsn", "clinical_platform_dsn", "clinical_bootstrap_dsn"):
             assert _read(d, name).strip().endswith("@db.internal:5432/ehr"), name
 
     def test_two_runs_in_different_directories_never_share_a_value(self, tmp_path):
@@ -149,7 +171,8 @@ class TestTheScriptNeverOverwritesAndNeverPrints:
         result = _run(["--dir", d], tmp_path)
         assert result.returncode == 0
         assert {n: _read(d, n) for n in SECRET_FILES} == before
-        assert result.stdout.count("kept") == 7 and "created" not in result.stdout.replace("created  directory", "")
+        # 0024 / WP2: fourteen files (was twelve): the operator plane's password and DSN
+        assert result.stdout.count("kept") == 14 and "created" not in result.stdout.replace("created  directory", "")
 
     def test_an_existing_secret_is_preserved_byte_for_byte_and_the_derived_dsn_follows_it(self, tmp_path):
         d = _dir(tmp_path)
@@ -274,22 +297,63 @@ class TestCheckMode:
         assert "does not contain clinical_app_password" in result.stdout
         assert "a-different-password" not in result.stdout
 
-    def test_a_malformed_dsn_or_key_is_a_failure(self, tmp_path):
+    def test_a_malformed_dsn_is_a_failure(self, tmp_path):
         d = _dir(tmp_path)
         _run(["--dir", d], tmp_path)
         (pathlib.Path(d) / "clinical_dsn").write_text("mysql://u:p@h/db\n")
-        (pathlib.Path(d) / "clinical_totp_secret_keys").write_text("not-a-fernet-key\n")
         result = _run(["--check", "--dir", d], tmp_path)
         assert result.returncode == 1
-        assert "not of the form postgresql://" in result.stdout and "not a list of Fernet keys" in result.stdout
+        assert "not of the form postgresql://" in result.stdout
 
-    def test_a_rotation_list_of_two_keys_is_accepted(self, tmp_path):
+    # D-09 REPLACED the two key-shape tests that stood here (a malformed Fernet list; a rotation list of two keys): the script no longer
+    # holds a TOTP key. It CHECKS the two custodian-made share files instead; the rotation procedure is `key_custody rotate`
+    # (test_closure_d09_key_custody.py).
+    def _make_shares(self, d):
+        import sys
+
+        a, b = str(pathlib.Path(d) / "clinical_totp_key_share_a"), str(pathlib.Path(d) / "clinical_totp_key_share_b")
+        result = subprocess.run(
+            [sys.executable, "-m", "clinical.key_custody", "split", "--generate", "--share-a", a, "--share-b", b],
+            capture_output=True, text=True, cwd=str(REPO), env={**os.environ, "PYTHONPATH": str(REPO)}, timeout=60,
+        )
+        assert result.returncode == 0, result.stderr
+        return a, b
+
+    def test_a_fresh_directory_notes_that_the_custodians_have_not_made_the_shares_yet(self, tmp_path):
         d = _dir(tmp_path)
         _run(["--dir", d], tmp_path)
-        old = _read(d, "clinical_totp_secret_keys").strip()
-        new = old[:42] + ("A" if old[42] != "A" else "B") + "="  # a different, still well-formed Fernet-shaped key
-        (pathlib.Path(d) / "clinical_totp_secret_keys").write_text(f"{new},{old}\n")
-        assert _run(["--check", "--dir", d], tmp_path).returncode == 0
+        result = _run(["--check", "--dir", d], tmp_path)
+        assert result.returncode == 0 and "the two TOTP key shares are not present" in result.stdout
+
+    def test_both_well_formed_shares_pass_one_share_fails_and_swapped_or_mismatched_shares_fail(self, tmp_path):
+        d = _dir(tmp_path)
+        _run(["--dir", d], tmp_path)
+        a, b = self._make_shares(d)
+        result = _run(["--check", "--dir", d], tmp_path)
+        assert result.returncode == 0, result.stdout
+        assert "well-formed share A" in result.stdout and "well-formed share B" in result.stdout and "same split" in result.stdout
+        os.chmod(a, 0o644)
+        if POSIX and _modes_enforced(tmp_path):
+            assert _run(["--check", "--dir", d], tmp_path).returncode == 1
+        os.chmod(a, 0o600)
+        pathlib.Path(b).unlink()
+        result = _run(["--check", "--dir", d], tmp_path)
+        assert result.returncode == 1 and "exactly one of clinical_totp_key_share_a" in result.stdout
+        pathlib.Path(b).write_bytes(pathlib.Path(a).read_bytes())  # share A twice: the second is not a share B
+        os.chmod(b, 0o600)
+        result = _run(["--check", "--dir", d], tmp_path)
+        assert result.returncode == 1 and "is not a key share B" in result.stdout
+        # shares from two different splits
+        pathlib.Path(b).unlink()
+        d2 = _dir(tmp_path, "sec2")
+        _run(["--dir", d2], tmp_path)
+        _, b2 = self._make_shares(d2)
+        pathlib.Path(b).write_bytes(pathlib.Path(b2).read_bytes())
+        os.chmod(b, 0o600)
+        result = _run(["--check", "--dir", d], tmp_path)
+        assert result.returncode == 1 and "different splits" in result.stdout
+        for line in (result.stdout, result.stderr):
+            assert "data=" not in line  # no share data is ever printed
 
     def test_loose_modes_are_failures_where_the_filesystem_can_say(self, tmp_path):
         d = _dir(tmp_path)
@@ -367,6 +431,8 @@ def _env(service):
 
 
 CLINICAL_SERVICES = ("clinical-init", "clinical-api", "clinical-provision", "clinical-test")
+# MIGRATION 0024 / WP2: the platform plane's two services (profiles `platform` and `ops`); they are NOT default services and the default pin below stays
+PLATFORM_SERVICES = ("clinical-platform", "clinical-platform-bootstrap")
 
 
 class TestComposeIsolation:
@@ -389,6 +455,9 @@ class TestComposeIsolation:
         profiles = {n: tuple(s.get("profiles", ())) for n, s in compose["services"].items()}
         assert profiles["clinical-db"] == ("with-db",)
         assert profiles["clinical-provision"] == ("ops",)
+        # 0024 / WP2: the platform plane is OPT-IN (a hospital on premises omits it) and its one-shot bootstrap job is an operator job
+        assert profiles["clinical-platform"] == ("platform",)
+        assert profiles["clinical-platform-bootstrap"] == ("ops",)
         assert profiles["clinical-test"] == profiles["clinical-test-db"] == ("test",)
 
     def test_the_only_named_volume_is_the_database_and_nothing_is_external(self, compose):
@@ -402,10 +471,12 @@ class TestComposeNetworkExposure:
     def test_only_the_api_publishes_a_port_and_only_on_loopback(self, compose):
         for name, service in compose["services"].items():
             ports = service.get("ports", [])
-            if name != "clinical-api":
+            if name not in ("clinical-api", "clinical-platform"):  # 0024 / WP2: the platform plane's listener, ALSO loopback only (below)
                 assert not ports, f"{name} publishes {ports}"
         (port,) = compose["services"]["clinical-api"]["ports"]
         assert port.startswith("127.0.0.1:") and port.endswith(":8000"), port
+        (platform_port,) = compose["services"]["clinical-platform"]["ports"]
+        assert platform_port.startswith("127.0.0.1:") and platform_port.endswith(":8001"), platform_port  # never a public interface
 
     def test_the_database_networks_are_internal(self, compose):
         assert compose["networks"]["db"]["internal"] is True
@@ -443,16 +514,21 @@ class TestComposeNeverTrustsEveryone:
 class TestComposeSecrets:
     def test_every_secret_is_a_file_under_the_secrets_directory_and_matches_the_script(self, compose):
         declared = compose["secrets"]
-        assert set(declared) == set(SECRET_FILES)
+        assert set(declared) == set(COMPOSE_SECRETS)  # D-09: the script's files and the two custodian-made shares (0024 / WP2: fourteen + two)
         for name, spec in declared.items():
             assert spec == {"file": f"${{CLINICAL_SECRETS_DIR:-./secrets}}/{name}"}, name
         script = SCRIPT.read_text(encoding="utf-8")
         listed = set(re.findall(r"^PASSWORD_FILES=\"([^\"]+)\"", script, re.M)[0].split()) | {
-            "clinical_totp_secret_keys",
             "clinical_dsn",
+            "clinical_web_dsn",
+            "clinical_auth_dsn",
+            "clinical_worker_dsn",
+            "clinical_platform_dsn",  # 0024 / WP2
+            "clinical_platform_password",  # WP6b: appended to PASSWORD_FILES inside `if [ "$PLATFORM" = yes ]` (the script's --no-platform flag skips both platform files)
             "clinical_bootstrap_dsn",
         }
-        assert listed == set(SECRET_FILES)
+        assert listed == set(SECRET_FILES)  # what the script creates; the shares are not its to create
+        assert not any(share in script.split("ALL_FILES=")[1].split("\n")[0] for share in SHARE_FILES)
 
     def test_no_service_carries_a_secret_value_in_its_environment(self, compose):
         sensitive = re.compile(r"PASSWORD|DSN|SECRET|KEY|TOKEN|CREDENTIAL", re.I)
@@ -479,21 +555,45 @@ class TestComposeSecrets:
     def test_the_entrypoint_is_told_about_every_variable_the_stack_loads_from_a_file(self, compose):
         entrypoint = (CLINICAL / "docker-entrypoint.sh").read_text(encoding="utf-8")
         known = set(re.search(r'SECRET_VARIABLES="\n(.*?)"', entrypoint, re.S).group(1).split())
+        # D-09: the two key-share variables are PATHS the entrypoint checks (KEY_SHARE_VARIABLES) and the service reads itself; they are
+        # not loaded into the environment, so they are not in the list above and are listed here as the one other class of file variable.
+        shares = set(re.search(r'KEY_SHARE_VARIABLES="\n(.*?)"', entrypoint, re.S).group(1).split())
+        assert shares == {"CLINICAL_TOTP_KEY_SHARE_A_FILE", "CLINICAL_TOTP_KEY_SHARE_B_FILE"}
         for name, service in compose["services"].items():
             for key in _env(service):
                 if (
                     key.endswith("_FILE") and key != "POSTGRES_PASSWORD_FILE"
                 ):  # the postgres image reads that one itself
-                    assert key.removesuffix("_FILE") in known, f"{name}: {key} is not read by the entrypoint"
+                    assert key.removesuffix("_FILE") in known or key in shares, f"{name}: {key} is not read by the entrypoint"
 
     def test_the_api_does_not_receive_the_database_administrator_or_bootstrap_secrets(self, compose):
         api = set(compose["services"]["clinical-api"]["secrets"])
-        assert api == {"clinical_dsn", "clinical_totp_secret_keys"}
+        # DATA-11 cutover: the API holds the request-role and authenticator DSNs and NOT the shared or the worker one
+        assert api == {"clinical_web_dsn", "clinical_auth_dsn", "clinical_totp_key_share_a", "clinical_totp_key_share_b"}  # D-09: two shares
         assert set(compose["services"]["clinical-init"]["secrets"]) == {
             "clinical_bootstrap_dsn",
             "clinical_app_password",
             "clinical_retention_password",
+            "clinical_web_password",
+            "clinical_worker_password",
+            "clinical_auth_password",
+        }  # WP6b: clinical-init NO LONGER holds the platform password (a deployment without the platform profile keeps the role NOLOGIN, D12)
+        # WP6b: the one job that holds it exists only in the `platform` profile and holds nothing else of the operator plane
+        assert compose["services"]["clinical-platform-init"]["profiles"] == ["platform"]
+        assert set(compose["services"]["clinical-platform-init"]["secrets"]) == {
+            "clinical_bootstrap_dsn",
+            "clinical_app_password",
+            "clinical_retention_password",
+            "clinical_platform_password",
         }
+        assert not {s for s, svc in compose["services"].items() if "clinical_platform_password" in svc.get("secrets", [])} - {"clinical-platform-init"}
+        # 0024 / WP2: the platform service holds ONLY the platform role's DSN and the two key shares (no tenant DSN, no administrator or bootstrap secret); the
+        # bootstrap job holds only the platform DSN
+        assert set(compose["services"]["clinical-platform"]["secrets"]) == {"clinical_platform_dsn", "clinical_totp_key_share_a", "clinical_totp_key_share_b"}
+        assert set(compose["services"]["clinical-platform-bootstrap"]["secrets"]) == {"clinical_platform_dsn"}
+        assert "clinical_platform_dsn" not in api and not {"clinical_web_dsn", "clinical_auth_dsn", "clinical_worker_dsn", "clinical_dsn"} & set(
+            compose["services"]["clinical-platform"]["secrets"]
+        )
         assert set(compose["services"]["clinical-provision"]["secrets"]) == {
             "clinical_dsn",
             "clinical_first_admin_password",
@@ -645,3 +745,15 @@ class TestTheDeploymentDocumentStatesWhatItDoesNotDo:
 
     def test_it_uses_the_component_naming_the_repository_pins(self):
         assert not re.search(r"Bij AI(?!\s+(?:variant-interpretation|sequencing-analysis) component)", self._text())
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid") or os.getuid() != 0, reason="needs files owned by uid 0 (run as root)")
+def test_ops_n10_root_owned_secret_files_never_suggest_running_the_service_as_root(tmp_path):
+    """OPS-N10: files created with sudo are owned by uid 0. The script used to print "set CLINICAL_UID=0", i.e. run the
+    service as root. It must say the opposite and name the unprivileged alternative."""
+    d = _dir(tmp_path)
+    assert _run(["--dir", d], tmp_path).returncode == 0
+    result = _run(["--dir", d, "--check"], tmp_path)
+    combined = result.stdout + result.stderr
+    assert "CLINICAL_UID=0" not in combined.replace("do NOT set CLINICAL_UID=0", "")
+    assert "owned by root" in combined and "10001" in combined

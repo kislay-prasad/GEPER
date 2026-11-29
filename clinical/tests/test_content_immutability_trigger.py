@@ -104,6 +104,9 @@ def conn(db_dsn):
             cur.execute(f"DO $$ BEGIN CREATE ROLE {role}; EXCEPTION WHEN duplicate_object THEN NULL; END $$;")
             cur.execute(f"ALTER ROLE {role} LOGIN PASSWORD '{_LOCAL_TEST_PASSWORD}'")
         cur.execute(SCHEMA_PATH.read_text(encoding="utf-8"))
+        from clinical.tests import precutover  # DATA-11: the legacy application / retention roles' grants are the subject here
+
+        cur.execute(precutover.sql())
     connection.commit()
     yield connection
     connection.close()
@@ -224,7 +227,17 @@ def approved_report(dao, conn):
     conn.commit()
 
     dao.submit_for_review(session, report_id)
-    dao._approve_report(session, report_id, admin_id)
+    # Mandatory two-person approval: a SEPARATE Approver signs what the preparer (admin) created and reviewed.
+    approver_id = dao.create_user(org_id, "second-approver@immut.test", "password")
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at, basis) "
+            "VALUES (%s, %s, 'Approver', %s, %s, %s)",
+            (approver_id, org_id, admin_id, now, "board certified"),
+        )
+    conn.commit()
+    approver_session = dao.login("second-approver@immut.test", org_id, "password")
+    dao._approve_report(approver_session, report_id, approver_id)
 
     row = _fetchone(conn, "SELECT approver_id, content_hash FROM reports WHERE id = %s", (report_id,))
     assert row[0] is not None and row[1] is not None, "fixture must produce an actually-approved report"

@@ -7,6 +7,10 @@ override on top of GEPER's own ACMG result -- WITHOUT inventing a
 second draft/final file mechanism alongside the ICMR footer's own
 draft/reviewed decision (`report/summary.py::_icmr_ai_disclosure_footer_text`).
 
+(DBP-33: "filesystem-only" is true only of a run with no `clinical_link.json`. A run the submission worker recorded in the
+clinical platform is ALSO signed off against the clinical record, over HTTP through
+`review.clinical_http.HttpClinicalDataAccess` (`_open_clinical_http`); see "LINKED RUNS" below.)
+
 Design constraint, still true: "draft" vs "reviewed" is NOT a
 file-location choice anywhere in GEPER -- it is decided at PDF-
 generation time, from the document being rendered.
@@ -177,10 +181,14 @@ from component_identity import SHORT_NAME
 from pipeline.provenance import HashVerification, VersionStatus
 from report.clinical_report_builder import apply_report_revision, candidate_interpretation_of
 from report.models import CONTENT_HASH_VERSION, compute_content_hash, verify_content_hash
+from report.patient_binding import patient_meta_sha256
 from report.report_generator import ReportGenerator
 from report.summary import generate_pdf
 from report.summary_short import generate_short_pdf
+from review import manifest_signing as _signing
+from review import revocation as _revocation
 from review.clinical_http import HttpClinicalDataAccess
+from review.report_binding import document_binding_sha256
 from review.revision_status import ReportRevisionStatus, fetch_report_revision_status
 from utils.exceptions import SignoffError
 from utils.logger import get_logger
@@ -337,6 +345,81 @@ def _check_no_model_hash_mismatch(document: Dict[str, Any]) -> None:
     raise SignoffError("\n".join(lines))
 
 
+def recorded_retraction(output_dir: str) -> bool:
+    """RPT-13: True when `output_dir`'s `report_revision_status.json` (written by `refresh-revision`) says the report is retracted.
+    A missing or unreadable record is False here: this is a one-way tripwire (a recorded retraction refuses), not evidence of
+    absence. The authoritative answer is the clinical service's (see `status`, and the LIMS export's own status read).
+
+    RPT-13 (Option A): the signed REVOCATION NOTICE (`review/revocation.py`) is read first; it is written automatically by every
+    credentialed operation that learns of the retraction, and its mere presence refuses."""
+    return _revocation.is_revoked(output_dir)
+
+
+def require_not_recorded_retracted(output_dir: str, consumer: str = "This system") -> None:
+    """RPT-13: raises `SignoffError` when `recorded_retraction(output_dir)`. READ-ONLY (no audit entry)."""
+    _revocation.require_no_revocation_notice(output_dir, consumer)
+
+
+def record_revocation_from_status(
+    output_dir: str, status: ReportRevisionStatus, actor_user_id: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    """RPT-13: persist a retraction the clinical service has just reported (signed revocation notice next to the run). Idempotent."""
+    return _revocation.record_from_status(output_dir, status, actor_user_id)
+
+
+def require_no_revocation_notice(output_dir: str, consumer: str = "This system") -> None:
+    """RPT-13: the local gate every consumer calls FIRST. Raises `SignoffError` (one fixed, non-clinical message) for a run whose
+    report is recorded as retracted (revocation notice, a notice the audit log says was written, or the refresh record)."""
+    _revocation.require_no_revocation_notice(output_dir, consumer)
+
+
+def structural_completeness_problems(document: Dict[str, Any]) -> List[str]:
+    """
+    RPT-10. Why `document` is not a structurally COMPLETE engine result that may be signed, as stable codes; empty when it is.
+    Looks at STRUCTURE only (never at a variant's clinical content or classification):
+
+      run_incomplete             `run_complete` is not exactly true (a mid-run checkpoint, an interrupted run, or a file from
+                                 before the key existed)
+      assembly_missing           no `assembly` (the reference build the coordinates are in)
+      sample_identity_missing    no sample id: `vcf_samples` is not a non-empty list of non-empty strings
+      variants_not_a_list        `variants` is missing or not a list
+      variant_entry_malformed    an entry that is not an object carrying a `variant` object
+      variant_count_inconsistent `variant_count` is not the number of variants listed
+
+    A complete run with ZERO variants (`variants: []`, `variant_count: 0`) is a negative result and is NOT refused here.
+    """
+    problems: List[str] = []
+    if document.get("run_complete") is not True:
+        problems.append("run_incomplete")
+    assembly = document.get("assembly")
+    if not isinstance(assembly, str) or not assembly.strip():
+        problems.append("assembly_missing")
+    samples = document.get("vcf_samples")
+    if not (isinstance(samples, list) and samples and all(isinstance(x, str) and x.strip() for x in samples)):
+        problems.append("sample_identity_missing")
+    variants = document.get("variants")
+    if not isinstance(variants, list):
+        problems.append("variants_not_a_list")
+    else:
+        if any(not (isinstance(v, dict) and isinstance(v.get("variant"), dict)) for v in variants):
+            problems.append("variant_entry_malformed")
+        count = document.get("variant_count")
+        if isinstance(count, bool) or not isinstance(count, int) or count != len(variants):
+            problems.append("variant_count_inconsistent")
+    return problems
+
+
+def _require_structurally_complete(document: Dict[str, Any]) -> None:
+    """RPT-10: refuse, before any write, to sign a run that is not a complete engine result. No bypass (like the model-hash check)."""
+    problems = structural_completeness_problems(document)
+    if problems:
+        raise SignoffError(
+            f"This run cannot be signed off: it is not a complete engine result ({', '.join(problems)}). A report is "
+            "never signed from a run that did not finish, that names no reference build or no sample, or whose variant list is "
+            "inconsistent. Re-run the pipeline to completion and review that run. Nothing has been changed."
+        )
+
+
 def require_reviewed(document: Dict[str, Any], consumer: str = "This system", output_dir: Optional[str] = None) -> None:
     """
     The general gate: raises `SignoffError` unless
@@ -392,6 +475,9 @@ def require_reviewed(document: Dict[str, Any], consumer: str = "This system", ou
     `report/export_lims.py` included) cannot be checked for completeness and
     keeps the earlier document-only behaviour.
     """
+    # RPT-13: a recorded retraction is checked FIRST, before anything else in the directory is believed.
+    if output_dir:
+        require_no_revocation_notice(output_dir, consumer)
     status = document.get("review_status")
     if status != "reviewed":
         raise SignoffError(
@@ -405,6 +491,9 @@ def require_reviewed(document: Dict[str, Any], consumer: str = "This system", ou
     # export leaves no "verified" line behind. A caller with no directory cannot be checked here (documented).
     if output_dir:
         require_complete_publication(document, output_dir, consumer)
+        # RPT-13: the signed files stay byte-identical after a retraction, so they cannot say so. If this run's own last
+        # `refresh-revision` recorded a retraction, no automated consumer may take the report, whatever else is read.
+        require_not_recorded_retracted(output_dir, consumer)
     # Phase 6: Verify clinical content hash (ISO 15189 7.5 nonconformance detection)
     # Distinguish between verified (hash present + matches) and not-verified (hash absent, predates Phase 6)
     stored_hash = document.get("content_hash")
@@ -627,6 +716,13 @@ def _publication_problems(output_dir: str, document: Optional[Dict[str, Any]] = 
         return ["manifest_unreadable"]
     if not isinstance(manifest, dict):
         return ["manifest_not_an_object"]
+    # RPT-22: VERIFICATION BEFORE TRUST. No hash in the manifest is believed until its digital signature has been verified
+    # against the trusted-keys registry (a key kept outside the run directory). An unsigned, wrongly signed or key-revoked manifest
+    # is refused here with its reason code and NOTHING else is read from it.
+    try:
+        _signing.verify_manifest(manifest, output_dir)
+    except _signing.ManifestSignatureError as exc:
+        return [f"manifest_signature_{exc.code}"]
     problems: List[str] = []
     for key, filename, differs in (
         ("pdf_sha256", FULL_PDF_FILENAME, f"{FULL_PDF_FILENAME}_differs_from_manifest"),
@@ -654,6 +750,14 @@ def _publication_problems(output_dir: str, document: Optional[Dict[str, Any]] = 
             problems.append("manifest_content_hash_differs_from_document")
         elif document_hash and not manifest_hash:
             problems.append("manifest_lacks_content_hash")
+        # RPT-22: a run that has a manifest was signed by the current `approve`, which always writes the content hash into BOTH the
+        # document and the manifest; "no hash, so it predates Phase 6" cannot apply to a document that sits beside a manifest. A
+        # reviewed document with its hash dropped (and a manifest regenerated to match) is therefore refused here, not exported
+        # on the legacy path. (A caller with NO run directory still gets the document-only legacy behaviour: see require_reviewed.)
+        if not document_hash:
+            problems.append("document_lacks_content_hash")
+        if not manifest_hash and not document_hash:
+            problems.append("manifest_lacks_content_hash")
         # BINDING OF THE DOCUMENT TO THIS DIRECTORY. GEPER assigns no run identifier, and the content hash excludes
         # workflow state and timestamps, so two runs with identical clinical content share one. What identifies the
         # run is the signed results file, whose SHA-256 the manifest records (checked above): the document handed in
@@ -678,6 +782,13 @@ def require_complete_publication(document: Dict[str, Any], output_dir: str, cons
     cannot show that the signed content is the content the clinical service approved.
     """
     problems = _publication_problems(output_dir, document)
+    signature_problems = [p for p in problems if p.startswith("manifest_signature_")]
+    if signature_problems:
+        # RPT-22: ONE fixed message for an unsigned, wrongly signed or key-revoked manifest (the reason code is appended).
+        raise SignoffError(
+            f"{consumer} refused: "
+            + _signing.REFUSAL_MESSAGE.format(code=signature_problems[0][len("manifest_signature_") :])
+        )
     if problems:
         raise SignoffError(
             f"{consumer} refused: this run's sign-off publication is incomplete or inconsistent "
@@ -711,8 +822,13 @@ def _publish_signoff_files(
     identity_source: str,
     revision_status: Optional[ReportRevisionStatus],
     clinical_record: Optional[Dict[str, Any]],
+    server_artifacts: Optional[Dict[str, bytes]] = None,
 ) -> Dict[str, Any]:
     """
+    RPT-01: when `server_artifacts` is given (`results_json`, `full_pdf`, `short_pdf` -- the final signed report the CLINICAL
+    SERVICE generated and stored, already hash-verified by the caller) NOTHING is rendered or composed locally: those exact bytes
+    are staged and published, so the files on disk are the server's, byte for byte, and the manifest hashes them.
+
     The local half of `approve`: stage, fsync, publish in a deliberate order, then audit. Mutates `document` into its
     reviewed form (as the earlier code did) and returns the manifest. Raises `PublicationError` for any failure, with
     the original exception as its cause. See the section comment above for the guarantees and their limits.
@@ -726,17 +842,26 @@ def _publish_signoff_files(
             physician = signer.physician_string()
             patient_meta_raw = _load_existing_patient_meta_raw(_patient_meta_path(output_dir))
             patient_meta_raw["physician"] = physician
-            approved_at = datetime.now(timezone.utc).isoformat()
-            document["review_status"] = "reviewed"
-            document["reviewed_by"] = physician
-            document["reviewed_at"] = approved_at
+            if server_artifacts is not None:
+                # the signed document IS the server's; `document` becomes it, so the manifest describes what was published
+                document = json.loads(server_artifacts["results_json"].decode("utf-8"))
+                approved_at = str(document["reviewed_at"])
+            else:
+                approved_at = datetime.now(timezone.utc).isoformat()
+                document["review_status"] = "reviewed"
+                document["reviewed_by"] = physician
+                document["reviewed_at"] = approved_at
             # Phase 6: Compute and store content hash for later verification. The hash VERSION is recorded
             # with it in the document (the manifest key set is a fixed contract; the manifest binds the document,
             # version included, through `results_json_sha256`): every new approval is sealed under the current version,
             # which attests the ClinVar record attribution as well; a report approved before versioning has
             # no `content_hash_version` and keeps verifying under the legacy version 1.
-            document["content_hash_version"] = CONTENT_HASH_VERSION
-            document["content_hash"] = compute_content_hash(document)
+            if server_artifacts is None:
+                # RPT-20: the patient block this report PRINTS is bound into the hash and the manifest (computed from the very
+                # metadata the PDFs are rendered from, physician included).
+                document["patient_meta_sha256"] = patient_meta_sha256(patient_meta_raw)
+                document["content_hash_version"] = CONTENT_HASH_VERSION
+                document["content_hash"] = compute_content_hash(document)
 
             staging = tempfile.mkdtemp(prefix=_STAGING_PREFIX, dir=output_dir)
             # Names deliberately unlike any report file: a staged `geper_results.json` would be found by `list_pending`
@@ -749,19 +874,30 @@ def _publish_signoff_files(
                 RESULTS_FILENAME: os.path.join(staging, "results.staged"),
             }
             _stage_json(staged[PATIENT_META_FILENAME], patient_meta_raw)
-            _stage_json(staged[RESULTS_FILENAME], document)
-            # QC needs no threading here any more: generate_pdf reads it from the document itself
-            # (report/summary.py::_document_qc_metrics).
-            rendered_document = _with_revision(document, revision_status)
-            generate_pdf(rendered_document, staged[FULL_PDF_FILENAME], patient_meta=staged[PATIENT_META_FILENAME])
-            _fsync_path(staged[FULL_PDF_FILENAME])
-            generate_short_pdf(
-                rendered_document,
-                staged[SHORT_PDF_FILENAME],
-                patient_meta=staged[PATIENT_META_FILENAME],
-                companion_filename=FULL_PDF_FILENAME,
-            )
-            _fsync_path(staged[SHORT_PDF_FILENAME])
+            if server_artifacts is not None:
+                for name, key in (
+                    (RESULTS_FILENAME, "results_json"),
+                    (FULL_PDF_FILENAME, "full_pdf"),
+                    (SHORT_PDF_FILENAME, "short_pdf"),
+                ):
+                    with open(staged[name], "wb") as fh:
+                        fh.write(server_artifacts[key])
+                        fh.flush()
+                        os.fsync(fh.fileno())
+            else:
+                _stage_json(staged[RESULTS_FILENAME], document)
+                # QC needs no threading here any more: generate_pdf reads it from the document itself
+                # (report/summary.py::_document_qc_metrics).
+                rendered_document = _with_revision(document, revision_status)
+                generate_pdf(rendered_document, staged[FULL_PDF_FILENAME], patient_meta=staged[PATIENT_META_FILENAME])
+                _fsync_path(staged[FULL_PDF_FILENAME])
+                generate_short_pdf(
+                    rendered_document,
+                    staged[SHORT_PDF_FILENAME],
+                    patient_meta=staged[PATIENT_META_FILENAME],
+                    companion_filename=FULL_PDF_FILENAME,
+                )
+                _fsync_path(staged[SHORT_PDF_FILENAME])
 
             # The manifest describes the bytes that were actually staged, not files that may not exist yet.
             manifest = {
@@ -769,6 +905,12 @@ def _publish_signoff_files(
                 "short_pdf_sha256": _sha256_file(staged[SHORT_PDF_FILENAME]),
                 "results_json_sha256": _sha256_file(staged[RESULTS_FILENAME]),
                 "content_hash": document.get("content_hash"),  # Phase 6: Clinical content hash
+                # RPT-20: the printed patient block, bound. Absent on a report signed before RPT-20 (never rewritten).
+                **(
+                    {"patient_meta_sha256": document["patient_meta_sha256"]}
+                    if document.get("patient_meta_sha256")
+                    else {}
+                ),
                 "clinician_name": signer.full_name,
                 "reg_number": signer.registration_number,
                 "hospital": signer.hospital,
@@ -784,6 +926,10 @@ def _publish_signoff_files(
                 # "there is no clinical record" and "there is one and we did not record it" must not read the same.
                 **({"clinical": clinical_record} if clinical_record else {}),
             }
+            # RPT-22: the manifest is SIGNED before it is staged (Ed25519; the key lives outside the run directory). A host that
+            # cannot sign raises here, before a single file is published (and `approve` has already refused it before any clinical
+            # write: see `_signing.require_signing_ready` there).
+            manifest = _signing.sign_manifest(manifest, output_dir)
             _stage_json(staged[MANIFEST_FILENAME], manifest)
         except Exception as exc:
             raise PublicationError(
@@ -958,6 +1104,66 @@ def _variant_manifest_entry(variant_result: Dict[str, Any]) -> Dict[str, Any]:
 # already there -- dob/gender/consent/etc -- and only ever sets/updates
 # "physician")
 # ---------------------------------------------------------------------------
+
+
+def _dry_run_render(document: Dict[str, Any], revision_status: Any, signer: Any, output_dir: str) -> None:
+    """
+    RPT-08. Render the full and short PDFs of the document in its REVIEWED form into a throwaway directory, using the real
+    renderers, the signer, the existing patient metadata and the revision status the real publication will use, then discard
+    them. Raises `SignoffError` ("Nothing has been recorded") if anything fails, so the clinical record is untouched.
+    """
+    try:
+        reviewed = copy.deepcopy(document)
+        physician = signer.physician_string()
+        reviewed["review_status"] = "reviewed"
+        reviewed["reviewed_by"] = physician
+        reviewed["reviewed_at"] = datetime.now(timezone.utc).isoformat()
+        patient_meta_raw = _load_existing_patient_meta_raw(_patient_meta_path(output_dir))
+        patient_meta_raw["physician"] = physician
+        reviewed["patient_meta_sha256"] = patient_meta_sha256(patient_meta_raw)
+        reviewed["content_hash_version"] = CONTENT_HASH_VERSION
+        reviewed["content_hash"] = compute_content_hash(reviewed)
+        with tempfile.TemporaryDirectory(prefix=_STAGING_PREFIX + "dry-", dir=output_dir) as scratch:
+            meta_path = os.path.join(scratch, "patient-meta.dry")
+            _stage_json(meta_path, patient_meta_raw)
+            rendered = _with_revision(reviewed, revision_status)
+            generate_pdf(rendered, os.path.join(scratch, "full.dry"), patient_meta=meta_path)
+            generate_short_pdf(
+                rendered,
+                os.path.join(scratch, "short.dry"),
+                patient_meta=meta_path,
+                companion_filename=FULL_PDF_FILENAME,
+            )
+    except Exception as exc:  # noqa: BLE001 -- ANY render/IO failure must stop the sign-off before it writes anywhere
+        raise SignoffError(
+            f"Refusing to sign off: the report could not be rendered ({type(exc).__name__}: {exc}). Nothing has been recorded "
+            "on the clinical service and the run directory is unchanged."
+        ) from exc
+
+
+def _require_readable_patient_meta(path: str) -> None:
+    """
+    RPT-09. A `geper_patient_meta.json` that EXISTS but cannot be parsed (or is not a JSON object) used to be treated as "start
+    from an empty object" and then replaced by `approve`, destroying the patient's recorded details and consent and turning the
+    signed PDF into a "de-identified" one. Now the sign-off refuses, naming the file, before anything is written (including the
+    clinical record), and the file is not touched. An ABSENT file is unchanged: it is created.
+    """
+    if not os.path.exists(path):
+        return
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise SignoffError(
+            f"Refusing to sign off: '{path}' exists but cannot be read as JSON ({exc}). Signing would replace it and lose the "
+            "patient details and consent it holds. Repair or restore the file (or move it away on purpose), then approve again. "
+            "Nothing has been changed."
+        ) from exc
+    if not isinstance(raw, dict):
+        raise SignoffError(
+            f"Refusing to sign off: '{path}' is not a JSON object, so it cannot be merged. Repair or restore it, then approve "
+            "again. Nothing has been changed."
+        )
 
 
 def _load_existing_patient_meta_raw(path: str) -> Dict[str, Any]:
@@ -1218,6 +1424,52 @@ def _clinical_link_path(output_dir: str) -> str:
     return os.path.join(output_dir, CLINICAL_LINK_FILENAME)
 
 
+# RPT-14 (DBP-05): the link is a plain removable file, so removing it must not turn a linked run into an unlinked one.
+# The submission worker writes this SECOND file beside the link (`api/submission_worker.py::_write_clinical_link_marker`);
+# the sign-off manifest's `clinical` block and the audit log's `clinical` / `report_id` entries are further, independent
+# records that a run was recorded in the clinical platform. If the link file is absent but ANY of them says the run was
+# linked, the run is NOT treated as unlinked: every tool refuses (`ClinicalLinkMissingError`). This is corroboration, not
+# authentication: someone who deliberately deletes the link, the marker, the manifest AND rewrites the audit log leaves
+# nothing to find. It closes the accidental and the one-file deletion, which is what DBP-05 described.
+CLINICAL_LINK_MARKER_FILENAME = "clinical_link_marker.json"
+
+
+class ClinicalLinkMissingError(SignoffError):
+    """`clinical_link.json` is absent, but other records in the run directory show the run WAS linked to a clinical record."""
+
+
+def _clinical_link_evidence(output_dir: str) -> List[str]:
+    """
+    Reasons to believe the run in `output_dir` was linked to a clinical record, found WITHOUT its `clinical_link.json`.
+    Empty for a run that was never linked. Reads only; an unreadable record is skipped (it cannot prove anything).
+    """
+    found: List[str] = []
+    if os.path.exists(os.path.join(output_dir, CLINICAL_LINK_MARKER_FILENAME)):
+        found.append(f"the link marker '{CLINICAL_LINK_MARKER_FILENAME}' exists")
+    try:
+        with open(_manifest_path(output_dir), "r", encoding="utf-8") as fh:
+            manifest = json.load(fh)
+        if isinstance(manifest, dict) and isinstance(manifest.get("clinical"), dict) and manifest["clinical"]:
+            found.append(
+                f"the sign-off manifest records a clinical report (report {manifest['clinical'].get('report_id')})"
+            )
+    except (OSError, ValueError):
+        pass
+    try:
+        with open(_audit_log_path(output_dir), "r", encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict) and (entry.get("clinical") or entry.get("report_id")):
+                    found.append(f"the audit log records a clinical action ('{entry.get('action')}')")
+                    break
+    except (OSError, ValueError):  # an unreadable log (including undecodable bytes) cannot prove anything
+        pass
+    return found
+
+
 def read_clinical_link(output_dir: str) -> Optional[Dict[str, Any]]:
     """
     The run's `clinical_link.json` as a dict, or None when the run is not
@@ -1232,6 +1484,14 @@ def read_clinical_link(output_dir: str) -> Optional[Dict[str, Any]]:
     """
     path = _clinical_link_path(output_dir)
     if not os.path.exists(path):
+        evidence = _clinical_link_evidence(output_dir)
+        if evidence:
+            raise ClinicalLinkMissingError(
+                f"'{path}' is missing, but this run WAS linked to a clinical record: {'; '.join(evidence)}. A run "
+                "that was linked is never treated as unlinked (that would sign, export and skip every clinical-record "
+                "check). Restore the link file from a backup of the run directory, or investigate who removed it. "
+                "Nothing has been changed."
+            )
         return None
     try:
         with open(path, "r", encoding="utf-8") as fh:
@@ -1493,49 +1753,89 @@ def _record_clinical_signoff(
     dao: Any,
     session: Any,
     link: Dict[str, Any],
-    reason: str,
+    reason: Optional[str] = None,
+    document: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
-    The whole clinical half of `approve()` on a linked run, as ONE
-    authenticated person (human ruling, 2026-09-13):
+    The clinical half of `approve()` on a linked run: the APPROVAL, by ONE authenticated Approver, of a report that a
+    DIFFERENT person already prepared (founder decision: mandatory two-person approval, aligned with D-05).
 
-        login -> sole_signatory claim (with an explicit reason)
-              -> submit_for_review -> approve_report (approver = that person)
+        Interpreter:  `prepare()`   -> concurrence claim (with an explicit reason) -> submit_for_review
+        Approver:     `approve()`   -> approve_report   (approver = that person, and not the preparer)
 
-    Takes an ALREADY-OPEN `(dao, session)` rather than logging in itself. One
-    login per sign-off, and the session that reads the signing identity is the
-    same one that records the claim and the approval -- so the identity the
-    PDF prints and the `approver_id` the clinical report stores cannot come
-    from two different accounts.
+    This used to be one person doing both halves (human ruling w117, 2026-09-13: login -> sole_signatory claim ->
+    submit -> approve). The server now REFUSES that (`TwoPersonApprovalError`): the person who created a report, or
+    recorded any claim on it, cannot approve it. This function therefore does not record a claim or submit; it only
+    approves, and it refuses a still-draft report with a message that says what to do.
 
-    All four through PUBLIC DataAccess methods. Nothing here reaches into a
-    private one, which is why commit 5 added the wrappers: a delivery path
-    calling `_approve_report` directly is one refactor away from bypassing an
-    enforcement it cannot see.
+    Takes an ALREADY-OPEN `(dao, session)` rather than logging in itself. One login per sign-off, and the session that
+    reads the signing identity is the same one that records the approval -- so the identity the PDF prints and the
+    `approver_id` the clinical report stores cannot come from two different accounts.
 
-    THE SIGNATORY MUST HOLD BOTH THE Interpreter AND THE Approver ROLE, and
-    that is a consequence of one person doing both halves rather than a
-    relaxation of anything: `submit_for_review` has always required
-    Interpreter and `_approve_report` has always required Approver, on the
-    session and on the recorded approver both. Those checks are untouched;
-    with one person they simply land on one identity. A signatory holding only
-    one of the two is refused, by the same code that refused them before.
+    `reason` is accepted for compatibility with callers written for the one-person flow and is NOT used: the stated
+    grounds belong to the preparer's concurrence claim, recorded by `prepare()`.
 
-    `reason` is required and is the signatory's stated grounds, recorded on
-    the claim. A concurrence with no grounds is not evidence -- the clinical
-    layer requires it of every claim kind and this path does not invent an
-    exception.
+    RPT-01 (founder decision): `document` is the report document this tool is about to render the PDFs from. Its canonical
+    SHA-256 (`document_binding_sha256`) is sent with the approval, and the SERVER compares it with the document it stores
+    for the report BEFORE it accepts the sign-off. A signer whose local `geper_results.json` is not the stored document is
+    refused (nothing recorded, nothing written locally).
 
-    Returns the identifiers actually written, for the manifest and the audit
-    log, so the filesystem record can be matched to the clinical one later.
+    Returns the identifiers actually written, for the manifest and the audit log, so the filesystem record can be
+    matched to the clinical one later.
     """
     org_id, interpretation_id, report_id = _link_ids(link)
 
-    # Only a DRAFT is signed off. Anything else means this run was already signed, or an earlier attempt got part
-    # of the way (the claim, the submission and the approval are three separate commits). Say so BEFORE writing
-    # anything: the clinical layer would refuse the claim on an approved report anyway, but as a bare error, and a
-    # report left under_review needs a person to look at it, not another claim. See docs/SIGNOFF_API_DESIGN.md
-    # ("When a write's outcome is unknown").
+    # Only an UNDER-REVIEW report is approved. Anything else means this run was already signed, or was never prepared, or
+    # an earlier attempt got part of the way. Say so BEFORE writing anything (docs/SIGNOFF_API_DESIGN.md, "When a write's
+    # outcome is unknown").
+    current = dao.get_report(session, report_id)
+    if current is None:
+        raise SignoffError(
+            f"This run's clinical report {report_id} was not found in organisation {org_id}. Nothing has been changed."
+        )
+    state = current.get("state")
+    if state == "draft":
+        raise SignoffError(
+            f"Refusing to sign off: this run's clinical report {report_id} is still a draft. Approval is two-person: an "
+            "Interpreter must first PREPARE the report (record the review concurrence and submit it for review -- "
+            "`geper-signoff prepare`), and a DIFFERENT person who holds the Approver role then approves it. Nothing has been "
+            "changed."
+        )
+    if state != "under_review":
+        raise SignoffError(
+            f"Refusing to sign off: this run's clinical report {report_id} is '{state}', not under review. It was either "
+            "signed already, or an earlier sign-off attempt completed only some of its steps. Nothing has been changed by "
+            "this command. Check the report's state and claims in the clinical service before doing anything else "
+            "(docs/SIGNOFF_API_DESIGN.md)."
+        )
+
+    if document is not None:
+        dao.approve_report(session, report_id, document_sha256=document_binding_sha256(document))
+    else:
+        dao.approve_report(session, report_id)
+
+    return {
+        "org_id": str(org_id),
+        "interpretation_id": str(interpretation_id),
+        "report_id": str(report_id),
+        "approval_model": "two_person",
+        "approver_user_id": str(session.user_id),
+    }
+
+
+def _record_clinical_preparation(
+    dao: Any,
+    session: Any,
+    link: Dict[str, Any],
+    reason: str,
+) -> Dict[str, Any]:
+    """
+    The clinical half of `prepare()`: the Interpreter's concurrence claim (with stated grounds) and the submission for
+    review, through PUBLIC DataAccess methods only. Requires a DRAFT report; anything else is refused before a write.
+    The claim kind is the existing `sole_signatory` (no migration): it records THIS person's own concurrence, and the
+    server will not let this person be the approver.
+    """
+    org_id, interpretation_id, report_id = _link_ids(link)
     current = dao.get_report(session, report_id)
     if current is None:
         raise SignoffError(
@@ -1543,12 +1843,10 @@ def _record_clinical_signoff(
         )
     if current.get("state") != "draft":
         raise SignoffError(
-            f"Refusing to sign off: this run's clinical report {report_id} is '{current.get('state')}', not a draft. "
-            "It was either signed already, or an earlier sign-off attempt completed only some of its steps. Nothing "
-            "has been changed by this command. Check the report's state and claims in the clinical service before "
-            "doing anything else (docs/SIGNOFF_API_DESIGN.md)."
+            f"Refusing to prepare: this run's clinical report {report_id} is '{current.get('state')}', not a draft. It "
+            "was prepared already, or an earlier attempt completed only some of its steps. Nothing has been changed by "
+            "this command."
         )
-
     claim_id = dao.record_sole_signatory_claim(
         session,
         interpretation_id=interpretation_id,
@@ -1556,15 +1854,13 @@ def _record_clinical_signoff(
         reason=reason,
     )
     dao.submit_for_review(session, report_id)
-    dao.approve_report(session, report_id)
-
     return {
         "org_id": str(org_id),
         "interpretation_id": str(interpretation_id),
         "report_id": str(report_id),
         "claim_id": str(claim_id),
         "claim_type": "sole_signatory",
-        "approver_user_id": str(session.user_id),
+        "preparer_user_id": str(session.user_id),
     }
 
 
@@ -1796,6 +2092,10 @@ def approve(
     results_path = _require_results(output_dir)
     document = _load_document(results_path)
     _check_no_model_hash_mismatch(document)
+    _require_structurally_complete(document)  # RPT-10: before ANY write, local or clinical
+    _require_readable_patient_meta(_patient_meta_path(output_dir))  # RPT-09: before ANY clinical write
+    _signing.require_signing_ready(output_dir)  # RPT-22: no key, no sign-off: refused BEFORE any clinical write too
+    require_no_revocation_notice(output_dir, "approve")  # RPT-13: a retracted run is never signed again
 
     # LINKED: identity from the signing account's own record, then the clinical
     # writes -- both before a single byte on disk changes. See the "clinical
@@ -1805,13 +2105,8 @@ def approve(
     # than typed.
     clinical_record: Optional[Dict[str, Any]] = None
     revision_status: Optional[ReportRevisionStatus] = None
+    server_artifacts: Optional[Dict[str, bytes]] = None
     if link is not None:
-        if clinical_reason is None or not str(clinical_reason).strip():
-            raise SignoffError(
-                "This run is linked to a clinical record, so its sign-off is recorded there as a "
-                "'sole_signatory' claim -- and a claim requires the signatory's stated grounds. "
-                "Supply a reason (CLI: --reason). Nothing has been changed."
-            )
         dao, session, close_clinical = _open_clinical(link, clinical_credentials, clinical_data_access, clinical_url)
         try:
             # Read the identity BEFORE the claim, the submission and the approval:
@@ -1828,7 +2123,18 @@ def approve(
             # refuses the whole operation, with the clinical record and the directory as
             # they were. The signed PDFs below state it; the signed JSON does not carry it.
             revision_status = _linked_revision_status(dao, session, link)
-            clinical_record = _record_clinical_signoff(dao, session, link, str(clinical_reason))
+            # RPT-01 / RPT-08: the final signed report is generated by the SERVER after sign-off. Ask BEFORE approving whether it
+            # can: a report is never approved into a state its final report cannot be generated from. (Should it fail anyway,
+            # `finalise` below is the recovery: the report is approved and stays so, and the command can simply be run again.)
+            if not dao.final_report_renderer_available(session):
+                raise SignoffError(
+                    "The clinical service cannot generate the final signed report (its report renderer or its immutable "
+                    "artefact store is not available or not configured), so nothing has been approved. "
+                    "Nothing has been changed."
+                )
+            clinical_record = _record_clinical_signoff(dao, session, link, clinical_reason, document=document)
+            server_artifacts, final_block = _generate_and_fetch_final_report(dao, session, link)
+            clinical_record = {**clinical_record, "final_report": final_block}
         finally:
             # Nothing below talks to the clinical service. End the session promptly.
             close_clinical()
@@ -1837,13 +2143,230 @@ def approve(
     # and the reviewed results JSON LAST), then audited. See "Crash-safe local publication" above for the guarantees
     # and their limits (not atomic across files; weaker durability on Windows and on network filesystems). Any failure
     # here raises `PublicationError` -- on a linked run the clinical service has ALREADY been written to.
-    manifest = _publish_signoff_files(output_dir, document, signer, identity_source, revision_status, clinical_record)
+    manifest = _publish_signoff_files(
+        output_dir, document, signer, identity_source, revision_status, clinical_record, server_artifacts
+    )
 
     logger.info(
         f"Approved run in '{output_dir}': regenerated '{os.path.join(output_dir, FULL_PDF_FILENAME)}' and "
         f"'{os.path.join(output_dir, SHORT_PDF_FILENAME)}', wrote '{_manifest_path(output_dir)}'."
     )
     return manifest
+
+
+def _generate_and_fetch_final_report(
+    dao: Any, session: Any, link: Dict[str, Any]
+) -> Tuple[Dict[str, bytes], Dict[str, str]]:
+    """
+    RPT-01 (founder decision), AFTER sign-off: ask the SERVER to generate and store the final signed report (idempotent), then
+    download the three artefacts and VERIFY each byte-for-byte against the hash the server recorded for it. Returns the bytes
+    (to be published as they are) and the integrity block recorded in the manifest: the canonical pre-sign-off
+    `document_sha256` and the hashes of the three final files, kept as distinct records.
+
+    Any failure here leaves the report APPROVED on the server (that is already done and is not undone); the message says so and
+    names the recovery, `geper-signoff finalise`.
+    """
+    _org_id, _interpretation_id, report_id = _link_ids(link)
+    recovery = (
+        f"The clinical report {report_id} IS approved, but its final signed report could not be obtained, so nothing has "
+        "been written to this directory. Run `geper-signoff finalise` with the same account once the clinical service "
+        "can generate it."
+    )
+    try:
+        record = dao.finalise_report(session, report_id)
+        artifacts: Dict[str, bytes] = {}
+        for kind, key in (("results-json", "results_json"), ("full-pdf", "full_pdf"), ("short-pdf", "short_pdf")):
+            data, stated = dao.get_final_report_artifact(session, report_id, kind)
+            expected = str(record[f"{key}_sha256"])
+            actual = hashlib.sha256(data).hexdigest()
+            if actual != expected or str(stated).lower() != expected:
+                raise SignoffError(
+                    f"The downloaded final {kind} does not match the hash the clinical service recorded for it "
+                    f"(downloaded {actual[:12]}..., recorded {expected[:12]}...). It was not written. {recovery}"
+                )
+            artifacts[key] = data
+    except SignoffError:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- every failure here has the same consequence and the same recovery
+        raise SignoffError(f"{type(exc).__name__}: {exc}. {recovery}") from exc
+    return artifacts, {
+        "document_sha256": str(record["document_sha256"]),
+        "results_json_sha256": str(record["results_json_sha256"]),
+        "full_pdf_sha256": str(record["full_pdf_sha256"]),
+        "short_pdf_sha256": str(record["short_pdf_sha256"]),
+    }
+
+
+def finalise(
+    output_dir: str,
+    clinical_credentials: Optional[ClinicalCredentials] = None,
+    clinical_data_access: Any = None,
+    clinical_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    RPT-01 recovery and the explicit form of the last step of `approve`: for a linked run whose clinical report is ALREADY
+    approved (by this account) but whose signed files were never published here, have the server generate (or return, it is
+    idempotent) the final signed report, verify the download byte for byte, and publish it. Refuses a run that already has a
+    sign-off manifest, a report that is not approved, and an account that is not the Approver who signed.
+    """
+    link = read_clinical_link(output_dir)
+    if link is None:
+        raise SignoffError("This run is not linked to a clinical record; there is no server-side report to finalise.")
+    require_no_revocation_notice(output_dir, "finalise")  # RPT-13
+    _signing.require_signing_ready(output_dir)  # RPT-22: no key, nothing is fetched or published
+    if os.path.exists(_manifest_path(output_dir)):
+        raise SignoffError("This run already has a sign-off manifest: its signed files are published. Nothing to do.")
+    results_path = _require_results(output_dir)
+    document = _load_document(results_path)
+    dao, session, close_clinical = _open_clinical(link, clinical_credentials, clinical_data_access, clinical_url)
+    try:
+        org_id, interpretation_id, report_id = _link_ids(link)
+        current = dao.get_report(session, report_id)
+        if current is None or current.get("state") not in ("approved", "released"):
+            raise SignoffError(
+                f"Clinical report {report_id} is {None if current is None else current.get('state')!r}: only an approved "
+                "report has a final signed report. Nothing has been changed."
+            )
+        signer, identity_source = _resolve_signing_identity(
+            None, None, None, _linked_signing_identity(dao, session, None)
+        )
+        artifacts, final_block = _generate_and_fetch_final_report(dao, session, link)
+        clinical_record = {
+            "org_id": str(org_id),
+            "interpretation_id": str(interpretation_id),
+            "report_id": str(report_id),
+            "approval_model": "two_person",
+            "approver_user_id": str(session.user_id),
+            "final_report": final_block,
+        }
+    finally:
+        close_clinical()
+    return _publish_signoff_files(output_dir, document, signer, identity_source, None, clinical_record, artifacts)
+
+
+# ---------------------------------------------------------------------------
+# Command 1c: record-artifacts (RPT-01: what was actually presented)
+# ---------------------------------------------------------------------------
+
+
+def record_presented_artifacts(
+    output_dir: str,
+    clinical_credentials: Optional[ClinicalCredentials] = None,
+    clinical_data_access: Any = None,
+    clinical_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    RPT-01 (founder decision): after a linked run has been signed off, record on the clinical service the SHA-256 of the
+    signed results JSON and of the full and short PDFs that were PRESENTED, next to the document hash the server already
+    verified at approval. Run by the Approver who signed (the server refuses anyone else).
+
+    WHY A SEPARATE STEP. The PDFs embed the approval stamp, so their bytes do not exist until the approval has been
+    accepted; the DOCUMENT hash is therefore what the server verifies BEFORE sign-off, and the FILE hashes are recorded
+    here, once, afterwards. The hashes are read from the files on disk and checked against the manifest first: a directory
+    that no longer matches its own manifest is refused and nothing is sent.
+
+    Raises `SignoffError` for an unlinked run, an unsigned run, or a directory that disagrees with its manifest. Returns the
+    identifiers recorded.
+    """
+    link = read_clinical_link(output_dir)
+    if link is None:
+        raise SignoffError(
+            "This run is not linked to a clinical record (no clinical_link.json), so there is nothing to record the "
+            "presented artefacts against. Nothing has been changed."
+        )
+    require_no_revocation_notice(output_dir, "record-artifacts")  # RPT-13
+    manifest_path = _manifest_path(output_dir)
+    if not os.path.isfile(manifest_path):
+        raise SignoffError("This run has no sign-off manifest: it has not been approved. Nothing has been changed.")
+    with open(manifest_path, "r", encoding="utf-8") as fh:
+        manifest = json.load(fh)
+    _signing.verify_manifest(manifest, output_dir)  # RPT-22: no hash in it is believed before its signature verifies
+    results_path = _require_results(output_dir)
+    on_disk = {
+        "results_json_sha256": _sha256_file(results_path),
+        "pdf_sha256": _sha256_file(os.path.join(output_dir, FULL_PDF_FILENAME)),
+        "short_pdf_sha256": _sha256_file(os.path.join(output_dir, SHORT_PDF_FILENAME)),
+    }
+    differing = sorted(k for k, v in on_disk.items() if manifest.get(k) != v)
+    if differing:
+        raise SignoffError(
+            "Refusing to record the presented artefacts: the files in this directory no longer match the sign-off "
+            f"manifest ({', '.join(differing)}). Nothing has been sent."
+        )
+    document = _load_document(results_path)
+    org_id, interpretation_id, report_id = _link_ids(link)
+    dao, session, close_clinical = _open_clinical(link, clinical_credentials, clinical_data_access, clinical_url)
+    try:
+        record_id = dao.record_presented_artifacts(
+            session,
+            report_id,
+            document_sha256=document_binding_sha256(document),
+            results_json_sha256=on_disk["results_json_sha256"],
+            full_pdf_sha256=on_disk["pdf_sha256"],
+            short_pdf_sha256=on_disk["short_pdf_sha256"],
+        )
+    finally:
+        close_clinical()
+    return {
+        "org_id": str(org_id),
+        "interpretation_id": str(interpretation_id),
+        "report_id": str(report_id),
+        "presented_artifacts_id": str(record_id),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Command 1b: prepare (mandatory two-person approval -- the Interpreter's half)
+# ---------------------------------------------------------------------------
+
+
+def prepare(
+    output_dir: str,
+    clinical_credentials: Optional[ClinicalCredentials] = None,
+    clinical_reason: Optional[str] = None,
+    clinical_data_access: Any = None,
+    clinical_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    The INTERPRETER's half of a two-person sign-off on a run linked to a clinical record (founder decision: mandatory
+    two-person approval, aligned with D-05). Records the preparer's concurrence claim (`clinical_reason` is the stated
+    grounds and is REQUIRED) and submits the report for review. It changes no file in `output_dir` apart from one
+    audit-log line; the signed PDFs and manifest are written by `approve()`, run by a DIFFERENT person holding the
+    Approver role. The server refuses an approval by the person who prepared (or created) the report.
+
+    Only a run linked to a clinical record can be prepared: an unlinked, filesystem-only run has no clinical report
+    for a second person to approve. Refuses, before any write, when the credentials or the reason are missing or the
+    report is not a draft.
+    """
+    link = read_clinical_link(output_dir)
+    if link is None:
+        raise SignoffError(
+            "This run is not linked to a clinical record, so there is nothing to prepare for a second person. Nothing "
+            "has been changed."
+        )
+    require_no_revocation_notice(output_dir, "prepare")  # RPT-13
+    if clinical_reason is None or not str(clinical_reason).strip():
+        raise SignoffError(
+            "Preparing a report records your concurrence with the interpretation, and a concurrence requires your "
+            "stated grounds. Supply a reason (CLI: --reason). Nothing has been changed."
+        )
+    dao, session, close_clinical = _open_clinical(link, clinical_credentials, clinical_data_access, clinical_url)
+    try:
+        record = _record_clinical_preparation(dao, session, link, str(clinical_reason))
+    finally:
+        close_clinical()
+    _append_audit_log(
+        output_dir,
+        {
+            "action": "prepared_for_review",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "report_id": record["report_id"],
+            "preparer_user_id": record["preparer_user_id"],
+            "claim_id": record["claim_id"],
+        },
+        durable=True,
+    )
+    return record
 
 
 # ---------------------------------------------------------------------------
@@ -1972,6 +2495,7 @@ def override(
     records cannot disagree about why.
     """
     results_path = _require_results(output_dir)
+    require_no_revocation_notice(output_dir, "override")  # RPT-13
     chrom, pos, ref, alt = parse_variant_key(variant_key)
     document = _load_document(results_path)
 
@@ -2090,7 +2614,107 @@ def override(
 # ---------------------------------------------------------------------------
 
 
-def list_pending(search_root: str, show_all: bool = False) -> List[Dict[str, Any]]:
+def _clinical_status_for_listing(
+    dirpath: str,
+    clinical_credentials: Optional[ClinicalCredentials],
+    clinical_data_access: Any,
+    clinical_url: Optional[str],
+) -> Dict[str, Any]:
+    """
+    RPT-13. What is known about a listed run's RETRACTION, never more than is known. `retraction` is exactly one of:
+      "not_applicable"  the run is not linked to a clinical record (nothing to retract in the clinical platform)
+      "retracted"       the clinical service says so now (credentials given), or the run's own last `refresh-revision`
+                        record says so (a retraction is not undone, so a recorded one is reported even without a new read)
+      "not_retracted"   the clinical service said not, now (credentials given and the lookup succeeded)
+      "unknown"         anything else: linked but not checked (no credentials), the lookup failed, the link is missing or
+                        unreadable. "unknown" is NEVER the same answer as "not_retracted"; the signed files on disk cannot
+                        say either way (they are byte-identical to what was signed, by design).
+    Never raises. Reads only (a credentialed lookup logs in to and out of the clinical service, as `status` does).
+    """
+
+    def unknown(reason: str, linked: bool = True) -> Dict[str, Any]:
+        return {
+            "linked": linked,
+            "retraction": "unknown",
+            "retraction_source": None,
+            "retraction_checked_at": None,
+            "retraction_note": reason,
+        }
+
+    # RPT-13: the signed revocation notice (or the evidence that one was written) is read FIRST and decides: a retraction is never
+    # undone, so no later answer ("not retracted" from a lookup, a missing link) can override it.
+    revocation = _revocation.revocation_state(dirpath)
+    if revocation["revoked"] and any(src in ("revocation_notice", "notice_missing") for src in revocation["sources"]):
+        return {
+            "linked": True,
+            "retraction": "retracted",
+            "retraction_source": "revocation_notice" if "revocation_notice" in revocation["sources"] else "notice_missing",
+            "retraction_checked_at": revocation.get("recorded_at"),
+            "retraction_note": "withdrawn by the laboratory; recorded next to this run (signature: "
+            + str(revocation.get("signature") or "n/a")
+            + ")",
+        }
+    try:
+        link = read_clinical_link(dirpath)
+    except SignoffError:
+        return unknown("the run's clinical link is missing or unreadable; run `status`")
+    if link is None:
+        return {
+            "linked": False,
+            "retraction": "not_applicable",
+            "retraction_source": None,
+            "retraction_checked_at": None,
+            "retraction_note": "not linked to a clinical record",
+        }
+    if clinical_credentials is not None:
+        try:
+            dao, session, close_clinical = _open_clinical(
+                link, clinical_credentials, clinical_data_access, clinical_url
+            )
+            try:
+                status = _linked_revision_status(dao, session, link)
+            finally:
+                close_clinical()
+        except Exception as exc:  # noqa: BLE001 -- a failed lookup is "unknown", never "not retracted"
+            return unknown(f"the clinical status could not be read ({type(exc).__name__}); run `status`")
+        if status.is_retracted:
+            try:  # RPT-13: persist what the service just said, so the next check needs no credentials
+                _revocation.record_from_status(dirpath, status)
+            except SignoffError:
+                pass  # the answer below is still "retracted"; only the persistence failed
+        return {
+            "linked": True,
+            "retraction": "retracted" if status.is_retracted else "not_retracted",
+            "retraction_source": "clinical_service",
+            "retraction_checked_at": status.checked_at,
+            "retraction_note": "read from the clinical service now",
+        }
+    try:
+        with open(os.path.join(dirpath, REVISION_STATUS_FILENAME), "r", encoding="utf-8") as fh:
+            recorded = json.load(fh)
+        if isinstance(recorded, dict) and recorded.get("is_retracted") is True:
+            return {
+                "linked": True,
+                "retraction": "retracted",
+                "retraction_source": "last_refresh_file",
+                "retraction_checked_at": recorded.get("checked_at"),
+                "retraction_note": f"retracted as of the last refresh ({REVISION_STATUS_FILENAME})",
+            }
+    except (OSError, ValueError):
+        pass
+    return unknown(
+        "linked to a clinical record and NOT checked: a retraction is held only by the clinical service. Run `status` or "
+        "pass --clinical-email to check"
+    )
+
+
+def list_pending(
+    search_root: str,
+    show_all: bool = False,
+    clinical_credentials: Optional[ClinicalCredentials] = None,
+    clinical_data_access: Any = None,
+    clinical_url: Optional[str] = None,
+) -> List[Dict[str, Any]]:
     """
     Recursively finds every `geper_results.json` under `search_root`
     and reports its review status -- REVIEWED only if a
@@ -2144,6 +2768,13 @@ def list_pending(search_root: str, show_all: bool = False) -> List[Dict[str, Any
         status = "REVIEWED" if manifest_exists and not manifest_problems else "DRAFT"
         if status == "REVIEWED" and not show_all:
             continue
+        # RPT-13: the files on disk cannot say a report was retracted (they stay byte-identical to what was signed), so a
+        # signed linked run is shown with what is KNOWN about its retraction, and a known retraction replaces REVIEWED.
+        retraction_info = _clinical_status_for_listing(
+            dirpath, clinical_credentials, clinical_data_access, clinical_url
+        )
+        if status == "REVIEWED" and retraction_info["retraction"] == "retracted":
+            status = "RETRACTED"
 
         variants = document.get("variants", [])
         checkpoints = document.get("model_checkpoints")
@@ -2175,6 +2806,7 @@ def list_pending(search_root: str, show_all: bool = False) -> List[Dict[str, Any
                 "num_variants": document.get("variant_count", len(variants)),
                 "has_conflicting_evidence": any(has_conflicting_evidence(vr) for vr in variants),
                 "status": status,
+                **retraction_info,
                 # Why a manifest that EXISTS does not verify (empty when there is none, or it verifies).
                 "manifest_problems": manifest_problems,
                 # Carried verbatim, never normalised into {} -- an empty dict
@@ -2426,6 +3058,36 @@ def _read_previous_status(output_dir: str) -> Optional[Dict[str, Any]]:
         return None
 
 
+def patient_meta_binding_problem(output_dir: str, manifest: Dict[str, Any]) -> Optional[str]:
+    """
+    RPT-20. Why `output_dir`'s patient metadata can no longer be trusted to describe the signed report, or None when it can.
+
+    A manifest signed from RPT-20 on records `patient_meta_sha256`, the digest of the patient block the signed report prints. Every
+    document derived from the local `geper_patient_meta.json` afterwards (the current-status copy) must print the same block; a file
+    edited since sign-off prints another, and is refused. A report signed BEFORE RPT-20 has no such digest and is not checked
+    (nothing is rewritten retroactively). A legitimate change to the patient metadata is a NEW REPORT VERSION (a new sign-off of the
+    corrected record, which binds the new block); the signed original and its audit trail stay as they are.
+    """
+    recorded = manifest.get("patient_meta_sha256")
+    if recorded is None:
+        return None
+    path = _patient_meta_path(output_dir)
+    current: Optional[Dict[str, Any]] = None
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+        except (OSError, ValueError) as exc:
+            return f"'{PATIENT_META_FILENAME}' cannot be read ({exc})"
+        current = loaded if isinstance(loaded, dict) else None
+    if not isinstance(recorded, str) or patient_meta_sha256(current) != recorded.lower():
+        return (
+            f"'{PATIENT_META_FILENAME}' no longer describes the patient block the signed report prints "
+            f"(manifest patient_meta_sha256 {recorded!r})"
+        )
+    return None
+
+
 def refresh_revision(
     output_dir: str,
     clinical_credentials: Optional[ClinicalCredentials] = None,
@@ -2522,6 +3184,7 @@ def _refresh_revision(
         raise SignoffError(f"Could not read/parse '{manifest_path}': {exc}") from exc
     if not isinstance(manifest, dict):
         raise SignoffError(f"'{manifest_path}' does not contain a JSON object.")
+    _signing.verify_manifest(manifest, output_dir)  # RPT-22: no hash in it is believed before its signature verifies
 
     signed = {
         "results_json_sha256": results_path,
@@ -2536,6 +3199,13 @@ def _refresh_revision(
                 f"'{MANIFEST_FILENAME}' ({key}). A current-status copy is not derived from a file that no longer "
                 "matches its signature; investigate the nonconformance first. Nothing has been changed."
             )
+    changed = patient_meta_binding_problem(output_dir, manifest)
+    if changed:
+        raise SignoffError(
+            f"{changed}. A current-status copy must print the patient block that was signed; an unauthorised change is refused, and a "
+            "legitimate correction is a NEW REPORT VERSION (amend and sign off the corrected record), never a refresh. The signed "
+            "report and its audit trail are untouched. Nothing has been changed."
+        )
 
     document = _load_document(results_path)
     if document.get("review_status") != "reviewed":
@@ -2567,6 +3237,11 @@ def _refresh_revision(
         # The status is read; nothing below talks to the clinical service. End the session promptly.
         _close_if_opened(access, opened)
     previous = _read_previous_status(output_dir)
+    # RPT-13 (Option A): the retraction is persisted NEXT TO THE RUN, signed, BEFORE anything is rendered (so a rendering failure
+    # cannot lose it); every local gate reads this notice first. Idempotent; the signed originals stay byte-identical.
+    notice_info: Optional[Dict[str, Any]] = None
+    if status.is_retracted:
+        notice_info = _revocation.record_from_status(output_dir, status, str(session.user_id))
 
     render = copy.deepcopy(document)
     apply_report_revision(render, status.revision)
@@ -2625,6 +3300,18 @@ def _refresh_revision(
                 "content_hash": manifest.get("content_hash"),
             },
             "derived_artefacts_sha256": derived_hashes,
+            # RPT-13: the signed notice that every local gate checks first, registered here (the status record lists what derives
+            # from the signed report; the notice is not a signed original and is never part of the manifest).
+            **(
+                {
+                    "revocation_notice": {
+                        "filename": _revocation.REVOCATION_NOTICE_FILENAME,
+                        "sha256": _sha256_file(_revocation.notice_path(output_dir)),
+                    }
+                }
+                if status.is_retracted and os.path.exists(_revocation.notice_path(output_dir))
+                else {}
+            ),
         }
         status_stage = os.path.join(staging, REVISION_STATUS_FILENAME)
         with open(status_stage, "w", encoding="utf-8") as fh:
@@ -2664,4 +3351,5 @@ def _refresh_revision(
         "is_retracted": status.is_retracted,
         "checked_at": status.checked_at,
         "artefacts": sorted([*staged.keys(), REVISION_STATUS_FILENAME]),
+        **({"revocation_notice": _revocation.REVOCATION_NOTICE_FILENAME} if notice_info is not None else {}),
     }

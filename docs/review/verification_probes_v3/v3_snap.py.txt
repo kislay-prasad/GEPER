@@ -1,0 +1,38 @@
+"""Catalogue + data snapshot of one database (psycopg). usage: snap.py DSN OUT.json"""
+import json, sys, psycopg
+dsn, out = sys.argv[1], sys.argv[2]
+snap = {}
+with psycopg.connect(dsn, autocommit=True) as c:
+    q = lambda sql, *a: [list(map(str, r)) for r in c.execute(sql, a or None).fetchall()]
+    tabs = [r[0] for r in c.execute("select tablename from pg_tables where schemaname='public' order by 1").fetchall()]
+    sums = {}
+    for t in tabs:
+        n, h = c.execute(f'select count(*), coalesce(md5(string_agg(md5(x::text), \',\' order by md5(x::text))),\'\') from public."{t}" x').fetchone()
+        sums[t] = [n, h]
+    snap["tables"] = sums
+    snap["priv_schemas"] = q("select nspname from pg_namespace where nspname not like 'pg_%' and nspname<>'information_schema' order by 1")
+    for s in snap["priv_schemas"]:
+        if s[0] != "public":
+            ts = [r[0] for r in c.execute("select tablename from pg_tables where schemaname=%s order by 1", (s[0],)).fetchall()]
+            snap.setdefault("other_schema_tables", {})[s[0]] = {t: list(c.execute(f'select count(*), coalesce(md5(string_agg(md5(x::text), \',\' order by md5(x::text))),\'\') from "{s[0]}"."{t}" x').fetchone()) for t in ts}
+    snap["ledger"] = q("select * from schema_migrations order by version")
+    snap["rls_flags"] = q("select relname, relrowsecurity, relforcerowsecurity from pg_class where relnamespace='public'::regnamespace and relkind='r' order by 1")
+    snap["policies"] = q("select schemaname, tablename, policyname, permissive, roles, cmd, qual, with_check from pg_policies order by 1,2,3")
+    snap["table_grants"] = q("select grantee, table_schema, table_name, privilege_type from information_schema.role_table_grants where table_schema not in ('pg_catalog','information_schema') order by 1,2,3,4")
+    snap["column_grants"] = q("select grantee, table_schema, table_name, column_name, privilege_type from information_schema.role_column_grants where table_schema not in ('pg_catalog','information_schema') and grantee not in ('postgres') order by 1,2,3,4,5")
+    snap["routine_grants"] = q("select grantee, routine_schema, routine_name, privilege_type from information_schema.role_routine_grants where routine_schema not in ('pg_catalog','information_schema') order by 1,2,3,4")
+    snap["database_acl"] = q("select datacl::text from pg_database where datname=current_database()")
+    snap["database_privs"] = q("select r.rolname, has_database_privilege(r.oid, current_database(), 'CONNECT'), has_database_privilege(r.oid, current_database(), 'TEMPORARY') from pg_roles r where r.rolname in ('clinical_app','clinical_retention','clinical_auth','clinical_web','clinical_worker') order by 1")
+    snap["public_temp"] = q("select has_database_privilege('public', current_database(), 'TEMPORARY')") if False else q("select exists(select 1 from aclexplode((select coalesce(datacl, acldefault('d', datdba)) from pg_database where datname=current_database())) a where a.grantee=0 and a.privilege_type='TEMPORARY')")
+    snap["roles"] = q("select rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolbypassrls, rolconnlimit, rolpassword is not null from pg_roles r left join pg_authid a using(rolname) where rolname !~ '^pg_' order by 1") if False else q("select a.rolname, a.rolsuper, a.rolinherit, a.rolcreaterole, a.rolcreatedb, a.rolcanlogin, a.rolbypassrls, a.rolconnlimit, (a.rolpassword is not null) from pg_authid a where a.rolname !~ '^pg_' order by 1")
+    snap["role_membership"] = q("select m.rolname, r.rolname from pg_auth_members am join pg_roles m on m.oid=am.member join pg_roles r on r.oid=am.roleid where r.rolname !~ '^pg_' order by 1,2")
+    snap["db_role_settings"] = q("select coalesce(d.datname,'-'), coalesce(r.rolname,'-'), setconfig::text from pg_db_role_setting s left join pg_database d on d.oid=s.setdatabase left join pg_roles r on r.oid=s.setrole order by 1,2")
+    snap["extensions"] = q("select extname from pg_extension order by 1")
+    snap["owners"] = q("select c.relname, pg_get_userbyid(c.relowner) from pg_class c where relnamespace='public'::regnamespace and relkind in ('r','S','v') order by 1")
+    snap["triggers"] = q("select tgrelid::regclass::text, tgname from pg_trigger where not tgisinternal order by 1,2")
+    snap["indexes"] = q("select indexname, indexdef from pg_indexes where schemaname='public' order by 1")
+    snap["constraints"] = q("select conrelid::regclass::text, conname, pg_get_constraintdef(oid) from pg_constraint where connamespace='public'::regnamespace order by 1,2")
+    snap["functions"] = q("select proname, md5(pg_get_functiondef(oid)) from pg_proc where pronamespace='public'::regnamespace order by 1")
+    snap["server_version"] = q("show server_version")
+json.dump(snap, open(out, "w"), indent=1, sort_keys=True)
+print(out, "tables:", len(snap["tables"]), "rows:", sum(v[0] for v in snap["tables"].values()), "policies:", len(snap["policies"]), "ledger:", len(snap["ledger"]), "grants:", len(snap["table_grants"]))

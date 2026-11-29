@@ -28,9 +28,20 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pipeline.ai.engine import Esm2Engine
+
+
+@pytest.fixture(autouse=True)
+def _no_hub_access_for_the_revision_kwargs_check():
+    """VF-20: a default-repo load now verifies the cached files against pipeline/ai/model_manifest.json BEFORE from_pretrained (the
+    verification itself is tested in test_vf20_model_integrity.py). This file only inspects the revision kwargs handed to a fake
+    transformers, so the verification is replaced here: it must not touch the network or the real HuggingFace cache."""
+    with patch("pipeline.ai.engine._verify_pinned_files", return_value="/nonexistent-hf-cache-for-this-test"):
+        yield
 
 _DEFAULT_MODEL_NAME = "facebook/esm2_t12_35M_UR50D"
 

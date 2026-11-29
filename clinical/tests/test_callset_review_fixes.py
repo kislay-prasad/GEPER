@@ -113,12 +113,15 @@ def _qc(su, w, run, status):
 
 
 def _order_state(su, run, new_state):
-    with su.cursor() as cur:
-        cur.execute(
-            "UPDATE orders SET state = %s WHERE order_id = (SELECT order_id FROM samples WHERE sample_id = %s)",
-            (new_state, run.sample),
-        )
-    su.commit()
+    # Owner-level edit. Cancelling and then RESTORING an order is exactly what migration 0017's order-transition guard forbids
+    # (a cancelled order is frozen), so the guards are lifted for the statement, as `tamper` does for every owner-level edit.
+    tamper(
+        su,
+        "UPDATE orders SET state = %s WHERE order_id = (SELECT order_id FROM samples WHERE sample_id = %s)",
+        (new_state, run.sample),
+        table="orders",
+        trigger="trg_callset_identity_orders",
+    )
 
 
 def _withdraw_consent(su, run):
@@ -319,8 +322,12 @@ class TestIdentityIsImmutableUnderACallSet:
             "test": world.tests["GRCh38"],
         }
         with app_conn.cursor() as cur:
-            with pytest.raises(psycopg.errors.RaiseException, match=f"callset_identity: {trigger_hint}"):
+            # Refused either by the call-set identity guard (a RAISE naming the link) or, for the order's identity columns
+            # since migration 0017 (DATA-11), earlier still by the privilege itself: both mean "cannot repoint".
+            with pytest.raises((psycopg.errors.RaiseException, psycopg.errors.InsufficientPrivilege)) as refused:
                 cur.execute(sql, params)
+            if isinstance(refused.value, psycopg.errors.RaiseException):
+                assert f"callset_identity: {trigger_hint}" in str(refused.value)
         app_conn.rollback()
         assert other.id != world.run.id and state(su, cs) == "pending_validation"
 
@@ -379,7 +386,7 @@ class TestPurgeAndLifecycleAreSerialised:
         self, su, dao, world, purgeable, ret_conn
     ):
         cs = purgeable
-        RetentionPrincipal(ret_conn).purge_expired(world.org, "call_set", now=FAR)  # redacted, NOT committed: lock held
+        RetentionPrincipal(ret_conn, tenant_mode="legacy").purge_expired(world.org, "call_set", now=FAR)  # redacted, NOT committed: lock held
         connection, local = _fresh_dao()
         try:
             pid = connection.info.backend_pid
@@ -408,7 +415,7 @@ class TestPurgeAndLifecycleAreSerialised:
             local.request_call_set_retraction(world.interp1, cs, "in flight")  # inserted, NOT committed: lock held
             pid = ret_conn.info.backend_pid
             thread, box = run_in_thread(
-                lambda: (RetentionPrincipal(ret_conn).purge_expired(world.org, "call_set", now=FAR), ret_conn.commit())
+                lambda: (RetentionPrincipal(ret_conn, tenant_mode="legacy").purge_expired(world.org, "call_set", now=FAR), ret_conn.commit())
             )
             wait_until_blocked(su, pid)
             assert thread.is_alive()
@@ -436,7 +443,7 @@ class TestPurgeAndLifecycleAreSerialised:
             )  # open
             pid = ret_conn.info.backend_pid
             thread, box = run_in_thread(
-                lambda: (RetentionPrincipal(ret_conn).purge_expired(world.org, "call_set", now=FAR), ret_conn.commit())
+                lambda: (RetentionPrincipal(ret_conn, tenant_mode="legacy").purge_expired(world.org, "call_set", now=FAR), ret_conn.commit())
             )
             wait_until_blocked(su, pid)
             connection.commit()
@@ -462,7 +469,7 @@ class TestPurgeAndLifecycleAreSerialised:
             local.validate_call_set(world.interp2, successor)  # supersedes the predecessor, NOT committed
             pid = ret_conn.info.backend_pid
             thread, box = run_in_thread(
-                lambda: (RetentionPrincipal(ret_conn).purge_expired(world.org, "call_set", now=FAR), ret_conn.commit())
+                lambda: (RetentionPrincipal(ret_conn, tenant_mode="legacy").purge_expired(world.org, "call_set", now=FAR), ret_conn.commit())
             )
             wait_until_blocked(su, pid)
             connection.commit()
@@ -520,7 +527,7 @@ class TestBatchPurgeIsAtomic:
 
         monkeypatch.setattr(RetentionPrincipal, "_write_purge_audit_entry", fail_on_second)
         with pytest.raises(RuntimeError):
-            RetentionPrincipal(ret_conn).purge_expired(world.org, "call_set", now=FAR)
+            RetentionPrincipal(ret_conn, tenant_mode="legacy").purge_expired(world.org, "call_set", now=FAR)
         ret_conn.rollback()
         assert len(calls) == 2, "the first set really was redacted inside the transaction before the failure"
         for cs in (first, second):
@@ -538,7 +545,7 @@ class TestBatchPurgeIsAtomic:
 
     def test_a_successful_batch_commits_all_and_nothing_less(self, su, dao, world, ret_conn):
         first, second = self._two_purgeable(su, dao, world)
-        result = RetentionPrincipal(ret_conn).purge_expired(world.org, "call_set", now=FAR)
+        result = RetentionPrincipal(ret_conn, tenant_mode="legacy").purge_expired(world.org, "call_set", now=FAR)
         ret_conn.commit()
         assert sorted(result.tombstoned_ids, key=str) == sorted([first, second], key=str)
         assert sorted(r[2] for r in audits(su, "retention_purge")) == sorted([str(first), str(second)])

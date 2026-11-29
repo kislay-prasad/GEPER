@@ -146,7 +146,7 @@ def worker(store, dao, output_root):
 @pytest.fixture
 def vcf_path(vcf_root, org_a):
     """The VCF, in org_a's directory under the approved root (the only place the worker will read it from)."""
-    return place_vcf(vcf_root, org_a["org_id"], VCF_TEXT)
+    return place_vcf(vcf_root, org_a["org_id"], VCF_TEXT, sample=org_a["sample_id"])
 
 
 def _submit(store, org, vcf_path, *, org_id=None, key="key-1"):
@@ -241,7 +241,9 @@ def test_requeue_after_success_does_not_rerun_or_duplicate(worker, store, clinic
     with patch("api.submission_worker.spawn_tracked", engine):
         worker.process_queued_submission(sub)
         first = store.get_submission(sub.id).interpretation_id
-        store.update_status(sub.id, "queued")
+        store.update_status(
+            sub.id, "queued", force=True
+        )  # JOB-13: forcing a completed row back is the scenario under test; the guard needs the explicit override
         worker.process_queued_submission(store.get_submission(sub.id))
 
     assert engine.runs == 1
@@ -345,20 +347,47 @@ def test_worker_death_after_the_record_is_reconciled_at_restart(
     assert (output_root / sub.id / "clinical_link.json").is_file()
 
 
-def test_interrupted_row_with_no_record_stays_interrupted(store_path, store, dao, clinical_conn, org_a, vcf_path):
+def test_interrupted_row_with_no_record_is_no_longer_stranded_it_fails_transiently_with_an_exception(
+    store_path, store, dao, clinical_conn, org_a, vcf_path
+):
+    """JOB-03 (was: `..._stays_interrupted`, which pinned the defect). Nothing was recorded, so the run is safe to repeat:
+    the row fails with the TRANSIENT `clinical_record_write_failed` reason, the order gets an exception, and a second
+    startup finds nothing more to do."""
     sub = _submit(store, org_a, vcf_path)
     store.update_status(sub.id, "running")
     restarted_store = SubmissionStore(store_path)
     restarted = InterpretationWorker(restarted_store, dao)
-    assert restarted.reconcile_interrupted_submissions() == 0
-    assert restarted_store.get_submission(sub.id).status == "interrupted"
+    assert restarted.reconcile_interrupted_submissions() == 0  # none COMPLETED from a record
+    row = restarted_store.get_submission(sub.id)
+    assert row.status == "failed"
+    with clinical_conn.cursor() as cur:
+        cur.execute("SELECT reason_code, category, status FROM exceptions WHERE order_id = %s", (org_a["order_id"],))
+        assert cur.fetchall() == [("clinical_record_write_failed", "transient_submission_failure", "open")]
+    clinical_conn.commit()
+    assert restarted.reconcile_interrupted_submissions() == 0  # idempotent
+    with clinical_conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM exceptions WHERE order_id = %s", (org_a["order_id"],))
+        assert cur.fetchone()[0] == 1
+    clinical_conn.commit()
+
+
+def test_every_interrupted_row_is_visited_not_only_the_oldest_hundred(
+    store_path, store, dao, clinical_conn, org_a, vcf_path
+):
+    subs = [_submit(store, org_a, vcf_path, key=f"k-{n}") for n in range(5)]
+    for sub in subs:
+        store.update_status(sub.id, "running")
+    restarted_store = SubmissionStore(store_path)
+    restarted = InterpretationWorker(restarted_store, dao)
+    assert restarted.reconcile_interrupted_submissions(limit=2) == 0
+    assert [restarted_store.get_submission(sub.id).status for sub in subs] == ["failed"] * 5
 
 
 def test_failed_precondition_blocks_the_run(worker, store, dao, clinical_conn, vcf_root):
     """QC not yet passed: validate_order_for_submission refuses and records
     its own exception; the engine never runs; nothing is recorded."""
     org = _organisation(dao, clinical_conn, "Org Pending", qc="pending")
-    sub = _submit(store, org, place_vcf(vcf_root, org["org_id"], VCF_TEXT))
+    sub = _submit(store, org, place_vcf(vcf_root, org["org_id"], VCF_TEXT, sample=org["sample_id"]))
     engine = _Engine()
     with patch("api.submission_worker.spawn_tracked", engine):
         worker.process_queued_submission(sub)
@@ -377,7 +406,9 @@ def test_another_organisations_order_is_refused_and_nothing_is_written(
     Org B's system principal cannot see them, so the run is refused before
     the engine starts, and neither organisation gains a row."""
     # the file is Org B's own (the path policy would refuse Org A's), so what is refused is the order, not the file
-    sub = _submit(store, org_a, place_vcf(vcf_root, org_b["org_id"], VCF_TEXT), org_id=org_b["org_id"])
+    sub = _submit(
+        store, org_a, place_vcf(vcf_root, org_b["org_id"], VCF_TEXT, sample=org_a["sample_id"]), org_id=org_b["org_id"]
+    )
     engine = _Engine()
     with patch("api.submission_worker.spawn_tracked", engine):
         worker.process_queued_submission(sub)
@@ -410,3 +441,113 @@ def test_unknown_sample_on_a_real_order_is_refused(worker, store, clinical_conn,
     assert engine.runs == 0
     assert store.get_submission(sub.id).status == "failed"
     assert _exception_codes(clinical_conn, org_a["order_id"]) == ["sample_unresolved"]
+
+
+# ═══ JOB-06: infrastructure faults are not engine failures ═══
+
+
+def _the_row_and_its_exceptions(store, clinical_conn, sub, org):
+    row = store.get_submission(sub.id)
+    with clinical_conn.cursor() as cur:
+        cur.execute("SELECT reason_code, category FROM exceptions WHERE order_id = %s", (org["order_id"],))
+        found = cur.fetchall()
+    clinical_conn.commit()
+    return row, found
+
+
+def test_a_clinical_database_fault_during_preflight_is_a_transient_infrastructure_failure_not_an_engine_error(
+    worker, store, dao, clinical_conn, org_a, vcf_path
+):
+    import psycopg
+
+    sub = _submit(store, org_a, vcf_path)
+    engine = _Engine()
+    with (
+        patch.object(
+            DataAccess,
+            "validate_order_for_submission",
+            side_effect=psycopg.OperationalError("server closed the connection unexpectedly"),
+        ),
+        patch("api.submission_worker.spawn_tracked", engine),
+    ):
+        worker.process_queued_submission(sub)
+    row, found = _the_row_and_its_exceptions(store, clinical_conn, sub, org_a)
+    assert engine.runs == 0
+    assert row.status == "failed" and "Infrastructure fault" in (row.error_message or "")
+    assert found == [("clinical_record_write_failed", "transient_submission_failure")]
+
+
+def test_a_full_output_volume_is_a_transient_infrastructure_failure_not_an_engine_error(
+    worker, store, clinical_conn, org_a, vcf_path, output_root
+):
+    import errno
+    import os as _os
+
+    sub = _submit(store, org_a, vcf_path)
+    real_makedirs = _os.makedirs
+
+    def full_disk(path, *a, **k):
+        if str(path).startswith(str(output_root)):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_makedirs(path, *a, **k)
+
+    engine = _Engine()
+    with patch("api.submission_worker.os.makedirs", full_disk), patch("api.submission_worker.spawn_tracked", engine):
+        worker.process_queued_submission(sub)
+    row, found = _the_row_and_its_exceptions(store, clinical_conn, sub, org_a)
+    assert engine.runs == 0 and row.status == "failed"
+    assert found == [("clinical_record_write_failed", "transient_submission_failure")]
+
+
+def test_any_other_unexpected_error_is_still_reported_as_an_engine_error_so_a_person_sees_a_real_defect(
+    worker, store, clinical_conn, org_a, vcf_path
+):
+    sub = _submit(store, org_a, vcf_path)
+    engine = _Engine()
+    with (
+        patch.object(DataAccess, "validate_order_for_submission", side_effect=RuntimeError("a genuine defect")),
+        patch("api.submission_worker.spawn_tracked", engine),
+    ):
+        worker.process_queued_submission(sub)
+    row, found = _the_row_and_its_exceptions(store, clinical_conn, sub, org_a)
+    assert row.status == "failed" and "Unexpected error: RuntimeError" in (row.error_message or "")
+    assert found == [("bij_ai_error_other", "interpretation_failure")]
+
+
+# ═══ JOB-08: engine stderr never sits in the worker's memory ═══
+
+
+def test_a_chatty_engine_does_not_grow_the_workers_memory_and_its_failure_names_the_tail_of_its_stderr(
+    store, dao, clinical_conn, org_a, vcf_path, output_root, tmp_path
+):
+    import resource
+    import sys
+
+    noisy = tmp_path / "noisy_engine.py"
+    noisy.write_text(
+        "import sys\n"
+        "chunk = 'x' * (1024 * 1024)\n"
+        "for _ in range(96):\n"
+        "    sys.stderr.write(chunk)\n"
+        "sys.stderr.write('\\nTRACEBACK-END: the engine gave up\\n')\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    worker = InterpretationWorker(store, dao)  # `output_root` is the fixture's (patched) default
+    worker.geper_main_path = str(noisy)
+    sub = _submit(store, org_a, vcf_path)
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # KiB on Linux
+    worker.process_queued_submission(sub)
+    grown_mib = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1024
+    row = store.get_submission(sub.id)
+    assert row.status == "failed"
+    assert "TRACEBACK-END" in row.error_message and len(row.error_message) < 700
+    log = Path(output_root) / sub.id / "engine_stderr.log"
+    # The file is bounded as well (JOB-08, second half): this test used to require that ALL 96 MiB stay on disk, which pinned
+    # the defect that a runaway engine can fill the output volume with log lines. Now the head, an omission marker and the
+    # END of the stream are kept, and the end is where the traceback is.
+    assert log.is_file() and log.stat().st_size < 5 * 1024 * 1024
+    kept = log.read_text(encoding="utf-8", errors="replace")
+    assert kept.startswith("xxxx") and "bytes omitted by GEPER" in kept and kept.rstrip().endswith("the engine gave up")
+    assert grown_mib < 40, f"the worker's memory grew by {grown_mib:.0f} MiB while the engine wrote 96 MiB to stderr"
+    assert sys.executable  # (the engine ran as a real subprocess, not a stand-in)

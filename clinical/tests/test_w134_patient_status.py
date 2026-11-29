@@ -54,6 +54,7 @@ import os
 import uuid
 
 import pytest
+from clinical.tests.second_approver import second_approver
 
 # Stage 3 follow-up: a patient sees a report only when it was released to the
 # patient portal, so the fixtures that stand in for "released" release to it.
@@ -326,7 +327,7 @@ def _advance(dao, org, patient_id, upto, vcf=None):
     if upto == "under_review":
         return order_id
 
-    dao.approve_report(staff, result.report_id)
+    dao.approve_report(second_approver(dao, org), result.report_id)  # two-person approval: not the preparer
     if upto == "approved":
         return order_id
 

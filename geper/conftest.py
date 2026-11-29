@@ -14,8 +14,24 @@ import sys
 from pathlib import Path
 
 import _fake_heavy_deps
+from _test_hygiene import _geper_block_network, pytest_runtest_makereport  # noqa: F401  (TST-07 / TST-12, opt-in)
 
 _fake_heavy_deps.install()
+
+
+def pytest_report_header(config):  # noqa: ARG001
+    """TST-09: say in the test header whether fake torch/transformers stubs are standing in for the real packages."""
+    return _fake_heavy_deps.stub_report_header_lines()
+
+
+def pytest_sessionstart(session):  # noqa: ARG001
+    """TST-09: opt-in guard (``GEPER_REQUIRE_REAL_HEAVY_DEPS=1``): refuse to run on stubs instead of reporting green."""
+    import pytest
+
+    message = _fake_heavy_deps.stub_guard_message(dict(os.environ))
+    if message is not None:
+        pytest.exit(message, returncode=3)
+
 
 # Ensure the repo root is on sys.path so `shared/` resolves to THIS
 # worktree's copy, not a different one.
@@ -61,3 +77,8 @@ if str(_repo_root) not in sys.path:
 # GEPER_CORS_ORIGINS/GEPER_DEV_INSECURE already in the environment (e.g. a
 # developer intentionally testing the auth-enabled path) is not clobbered.
 os.environ.setdefault("GEPER_DEV_INSECURE", "1")
+
+# TST-N14: a per-test ceiling (default 300 s, GEPER_TEST_TIMEOUT_SECONDS; `@pytest.mark.per_test_timeout(n)` per test), so a
+# hung thread / subprocess / lock fails ITS test with every thread's stack instead of holding the job to its ceiling.
+# Imported AFTER the repo root is on sys.path above, so this worktree's own shared/ is the one found.
+from shared.pytest_per_test_timeout import pytest_configure, pytest_runtest_protocol  # noqa: E402, F401

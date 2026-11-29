@@ -880,7 +880,17 @@ class TestPatientIdentityComesFromTheSession:
         shared = {}
         for cls in classes:
             for node in cls.body:
-                if isinstance(node, ast.Assign) and isinstance(node.value, (ast.Constant, ast.BinOp, ast.JoinedStr)):
+                # DATA-16 history: the shared portal statement used to be wrapped in `_PortalReleasedReportsSql(<text>)` (the default-OFF
+                # tombstone switch, now removed: the founder decided, see data_access `_PORTAL_REPORT_WITHDRAWN_SQL`). It is a plain
+                # string expression again; this allowance for the old wrapper is harmless and is kept so the guard cannot go blind.
+                wrapped = (
+                    isinstance(node, ast.Assign)
+                    and isinstance(node.value, ast.Call)
+                    and getattr(node.value.func, "id", "") == "_PortalReleasedReportsSql"
+                )
+                if isinstance(node, ast.Assign) and (
+                    wrapped or isinstance(node.value, (ast.Constant, ast.BinOp, ast.JoinedStr))
+                ):
                     for target in node.targets:
                         if isinstance(target, ast.Name):
                             shared[target.id] = node.value

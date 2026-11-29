@@ -1,0 +1,21 @@
+import json, sys
+a, b = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+skip = set(sys.argv[3:])
+bad = 0
+for k in sorted(set(a) | set(b)):
+    if k in skip: continue
+    norm=lambda v: sorted(json.dumps(x) for x in v) if isinstance(v,list) else v
+    if norm(a.get(k)) != norm(b.get(k)):
+        bad += 1
+        va, vb = a.get(k), b.get(k)
+        print(f"DIFF {k}")
+        if isinstance(va, dict) and isinstance(vb, dict):
+            for kk in sorted(set(va) | set(vb)):
+                if va.get(kk) != vb.get(kk): print("   ", kk, va.get(kk), "!=", vb.get(kk))
+        else:
+            sa, sb = {json.dumps(x) for x in va}, {json.dumps(x) for x in vb}
+            for x in sorted(sa - sb)[:12]: print("   only in A:", x[:200])
+            for x in sorted(sb - sa)[:12]: print("   only in B:", x[:200])
+    else:
+        print(f"same {k}")
+print("TOTAL DIFFERING SECTIONS:", bad)

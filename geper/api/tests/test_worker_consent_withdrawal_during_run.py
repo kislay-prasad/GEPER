@@ -124,7 +124,7 @@ def worker(store, dao, output_root):
 
 @pytest.fixture
 def vcf_path(vcf_root, org):
-    return place_vcf(vcf_root, org["org_id"], VCF_TEXT)
+    return place_vcf(vcf_root, org["org_id"], VCF_TEXT, sample=org["sample_id"])
 
 
 def _submit(store, org, vcf_path, key):
@@ -232,7 +232,9 @@ def test_a_withdrawal_before_the_attempt_starts_is_refused_at_preflight_and_the_
         assert worker.process_queued_submission(sub) is True
 
     updated = store.get_submission(sub.id)
-    assert updated.status == "failed"
+    # FOUNDER DECISION (cancellation: stop queued jobs): a job whose consent was withdrawn while it waited is CANCELLED
+    # (terminal), not "failed" (this row used to pin "failed"). The exception below is the audit trail and is kept.
+    assert updated.status == "cancelled"
     assert engine.runs == 0
     assert _count(clinical_conn, "interpretations", org["org_id"]) == 0
     assert _exception_codes(clinical_conn, org["order_id"]) == ["consent_withdrawn"]
@@ -253,11 +255,13 @@ def test_a_requeue_after_a_completed_run_and_a_later_withdrawal_is_refused_at_pr
         worker.process_queued_submission(sub)
         assert store.get_submission(sub.id).status == "complete"
         dao.withdraw_consent(org["staff"], org["consent_id"])
-        store.update_status(sub.id, "queued")
+        store.update_status(
+            sub.id, "queued", force=True
+        )  # JOB-13: forcing a completed row back is the scenario under test; the guard needs the explicit override
         worker.process_queued_submission(store.get_submission(sub.id))
 
     again = store.get_submission(sub.id)
-    assert again.status == "failed"
+    assert again.status == "cancelled"  # founder decision (cancellation): was "failed"
     assert _exception_codes(clinical_conn, org["order_id"]) == ["consent_withdrawn"]
     assert engine.runs == 1
     # The record from the first attempt is still there, unchanged.

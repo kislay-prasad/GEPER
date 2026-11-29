@@ -120,7 +120,7 @@ No candidate is therefore presented as viable today. A mechanism needs its own d
 |---|---|---|
 | Is `review_status` required? | Yes: exactly `"reviewed"`, else `LIMSExportBlockedError` (audited) | `test_an_unsigned_linked_run_is_still_refused_for_review` (read); `test_export_lims.py` and `test_review_status_governance.py` are named by `export_lims.py`'s docstring as guarding this, bodies not read |
 | Is the local content hash checked? | Yes, **if present**; a mismatch refuses | `tests/test_content_verification.py` |
-| Is a **missing** local content hash refused? | **No: it is allowed**, with audit entry `content_not_verified_no_hash_predates_phase_6` (a deliberate legacy path) | `tests/test_content_verification.py` (~494 to 520) |
+| Is a **missing** local content hash refused? | **No for a document read on its own (legacy path). Since the 2026-11-29 closure sprint (RPT-22) a document beside a manifest must carry `content_hash`, and so must the manifest: refused at the export gate, `require_reviewed` with a directory and `list_pending`.** Earlier text: allowed, with audit entry `content_not_verified_no_hash_predates_phase_6` (a deliberate legacy path) | `tests/test_content_verification.py` (~494 to 520) |
 | Is the **manifest** checked? | **No.** `export_lims.py` has zero references to it. `list_pending` uses the manifest's presence (per its docstring), so the two disagree on a run with a reviewed JSON and no manifest. | none |
 | Is any **PDF** checked? | **No** | none |
 | Linked run: is the clinical status required? | Yes, fail closed (no status, failed login, unreadable/inconsistent revision, or a different report/organisation each refuse) | `TestLimsExportCannotShipARetractedReportWithoutItsStatus` |

@@ -213,6 +213,18 @@ def _get(port, target, headers=None):
         return e.code
 
 
+def _logged(out, ready, timeout=15.0):
+    """TST-N14: poll the server's log until `ready(text)` holds (or the deadline), instead of sleeping a fixed half second
+    and reading whatever has arrived. A negative assertion on the returned text is only meaningful once the line it is
+    about has been written, which is what `ready` waits for; if it never is, the caller's assertions fail on the text."""
+    deadline = time.time() + timeout
+    text = out()
+    while time.time() < deadline and not ready(text):
+        time.sleep(0.05)
+        text = out()
+    return text
+
+
 class TestRealUvicornProcess:
     def test_access_log_has_no_query_value_and_keeps_operational_fields(self, server):
         port, out = server("tiny:app")
@@ -224,8 +236,7 @@ class TestRealUvicornProcess:
             "/orders/3dd25e4e-f762-4e13-8272-567942cb2735",
         ):
             assert _get(port, target, {"Authorization": f"Bearer {MARK}", "Cookie": f"s={MARK}"}) == 200
-        time.sleep(0.5)
-        text = out()
+        text = _logged(out, lambda t: len([x for x in t.splitlines() if ' - "GET ' in x]) >= 5)
         assert MARK not in text, text
         lines = [line for line in text.splitlines() if ' - "GET ' in line]
         assert len(lines) == 5, text
@@ -239,14 +250,13 @@ class TestRealUvicornProcess:
         with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
             s.sendall(f"GET /x?owner={MARK}%0aINFO:%20forged HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode())
             s.recv(4096)
-        time.sleep(0.5)
-        assert MARK not in out(), out()
+        text = _logged(out, lambda t: "GET /x" in t)
+        assert MARK not in text, text
 
     def test_the_real_clinical_app_is_covered_too(self, server):
         port, out = server("clinical.app:app")
         assert _get(port, f"/healthz?owner={MARK}") == 200
-        time.sleep(0.5)
-        text = out()
+        text = _logged(out, lambda t: "/healthz?owner=" in t)
         assert MARK not in text, text
         assert "/healthz?owner=<redacted>" in text
 

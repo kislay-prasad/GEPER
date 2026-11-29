@@ -125,7 +125,7 @@ _REPORT_FILE_GEPER_PINS = {
     "report/summary.py": (
         'canvas.drawString(_MARGIN, _PAGE_H - 12 * mm, f"{SHORT_NAME} Clinical Genomic Report -- {header_label}")',
         'title = Paragraph(f"{SHORT_NAME} Clinical Genomic Analysis Report", styles["ReportTitle"])',
-        """Paragraph(f"<b>{SHORT_NAME} code version:</b> {document.get('code_version') or 'unknown'}", styles["BodyText"]),""",
+        """Paragraph(f"<b>{SHORT_NAME} code version:</b> {esc(document.get('code_version') or 'unknown')}", styles["BodyText"]),""",  # RPT-18: the value is now escaped; the pinned part (SHORT_NAME) is unchanged
         'f"(positions {min(positions)}-{max(positions)}). {SHORT_NAME} has no phase data and does not infer "',
         'esc(out_of_scope.get("reason")) or f"This variant is out of scope for this {SHORT_NAME} build.",',
     ),

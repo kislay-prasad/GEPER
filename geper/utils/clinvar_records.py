@@ -236,6 +236,25 @@ def conflict_clause(clinvar_result: Optional[Dict[str, Any]]) -> str:
     )
 
 
+def lookup_failure_detail(clinvar_result: Optional[Dict[str, Any]]) -> Optional[str]:
+    """
+    The recorded failure detail when the ClinVar lookup ITSELF failed, else None.
+
+    The ClinVar stage reports a failure as `{"query": None, "found": False, "error": <text>}`
+    (`pipeline/orchestrator.py::_run_clinvar_stage`). A failed lookup says nothing about whether
+    ClinVar holds a record, so wording must never present it as "no record found". `is not None`,
+    not truthiness: an empty-string error is still a failure (same rule as
+    `report/report_generator.py::_render_clinvar`). A missing or empty result (`None`, `{}`) is NOT a
+    failure here and keeps whatever wording it always had. Wording only: no caller scores from this.
+    """
+    if not isinstance(clinvar_result, dict):
+        return None
+    error = clinvar_result.get("error")
+    if error is None:
+        return None
+    return str(error).strip() or "no detail returned"
+
+
 def record_type_warning(record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """
     Structured warning for ONE parsed ClinVar record that contains the queried allele but whose record

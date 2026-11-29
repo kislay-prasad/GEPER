@@ -1,0 +1,44 @@
+# .gitleaksignore -- reviewed allow-list for the CI "secret scan (gitleaks)" job (.github/workflows/pytest.yml, gitleaks v8.30.1).
+#
+# RULES OF THIS FILE
+#   * One entry per finding fingerprint, each with the reason it is NOT a secret. Nothing is added to make the job green: an entry is
+#     added only after the matched text was inspected and classified (B2, 2026-11-29: classification by structure, no value printed).
+#   * The fingerprint form below is gitleaks' "global" fingerprint, `path:rule-id:line` (no commit hash), so that one entry covers the
+#     finding in every commit of the history, in a checkout of the uncommitted work and in the commit that will contain it. The
+#     price: an entry suppresses the rule for THAT LINE of THAT FILE, so a real secret later pasted onto the same line would be
+#     hidden. Lines are therefore pinned by number: moving the line makes the job report it again, for another review.
+#   * REVIEW: each entry needs a named human reviewer. "Reviewed by:" is deliberately BLANK in this file; the founder (or the security
+#     reviewer the founder names) signs the review below before the first push. An entry with a blank reviewer has been classified by
+#     the engineer who prepared it, not approved.
+#   * A finding that LOOKS real is never listed here: remove it from the tree, and (history cannot be rewritten) rotate it. None of the
+#     12 findings of the 2026-11-29 scan looked real (docs/review/CI_READINESS_PACKAGE.md, section "Secret scan").
+#
+# Reviewed by: ______________________   Date: ____________   (founder / named security reviewer)
+
+# 1. SYNTHETIC / PUBLIC DATA IN A TEST FIXTURE: a SHA-256 content hash (64 hex characters) stored under the key "clinvar_key_absent" in the
+#    C2 legacy-content-hash fixture. A hash of a synthetic ClinVar record, not a credential. Present in history (commit 26864ae) and in the tree.
+geper/tests/fixtures/c2_content_hash_legacy_documents.json:generic-api-key:169
+
+# 2. PUBLIC GENE/VARIANT LABELS: the C2 ClinVar record-type fixture is ONE line of JSON whose "key" fields are variant labels of the form
+#    GENE_c<position><change> / GENE_star<allele> (BRCA1_c68_69del, CYP2C19_star23, SLC26A2_c1957TA, ...). gitleaks reports four matches
+#    with ONE fingerprint (same file, rule and line), so this single entry covers all four. They are public nomenclature, not keys.
+#    Present in history (commit 26864ae) and in the tree.
+geper/tests/fixtures/c2_clinvar_record_types.json:generic-api-key:1
+
+# 3. SYNTHETIC TEST PASSWORDS for patient-login accounts created inside an in-process test against a throw-away test database
+#    (hostile-input bounds test: over-long and NUL-containing e-mail addresses). The literal occurs only in this file and is never
+#    configured anywhere. Untracked file of the closure sprint.
+clinical/tests/test_stab_auth09_route_census_hostile_inputs.py:generic-api-key:225
+clinical/tests/test_stab_auth09_route_census_hostile_inputs.py:generic-api-key:226
+
+# 4. NAME, NOT A VALUE: the match is the NAME of a stand-in environment variable ("GEPER_NCBI_API_KEY" in a tuple of names that the engine
+#    environment must still receive). The value used in that test is the placeholder "n01-ncbi-key".
+geper/api/tests/test_ops_n01_engine_environment.py:generic-api-key:107
+
+# 5. PUBLIC MODEL-HOSTING PINS: lines 35-36 pair a file name with a 40-hex git blob SHA-1 of a public HuggingFace repository file (an
+#    integrity pin, public by design); lines 42-43 are base64 of the PUBLIC tokenizer/config JSON of the same repository (decoded: keys
+#    model_max_length/tokenizer_class and cls_token/eos_token/mask_token/pad_token/unk_token). Untracked file of the closure sprint.
+geper/tests/test_pipe12_w4_esm2_evo2_pins.py:generic-api-key:35
+geper/tests/test_pipe12_w4_esm2_evo2_pins.py:generic-api-key:36
+geper/tests/test_pipe12_w4_esm2_evo2_pins.py:generic-api-key:42
+geper/tests/test_pipe12_w4_esm2_evo2_pins.py:generic-api-key:43

@@ -1,5 +1,15 @@
 # =============================================================================
-# clinical/Dockerfile -- THE CLINICAL SERVICE IMAGE
+# clinical/Dockerfile -- THE LEGACY, SUPERSEDED CLINICAL SERVICE IMAGE.  DO NOT DEPLOY.
+# =============================================================================
+# OPS-N14. This file is kept only for history and DELIBERATELY REFUSES TO BUILD unless you pass
+#     --build-arg I_UNDERSTAND_THIS_IS_SUPERSEDED=1
+# because it is WEAKER than the documented image (clinical/Dockerfile.slim, run by docker-compose.clinical.yml): it runs as
+# root, bypasses docker-entrypoint.sh (so no `*_FILE` secrets: the database DSN has to be a plain environment variable),
+# starts uvicorn without the access-log redaction config (query-string values reach the log), copies the whole clinical/
+# directory including clinical/tests, and inherits the whole multi-gigabyte pipeline image. Retiring it altogether is the
+# owner's decision (docs/CLINICAL_DEPLOYMENT.md). Use clinical/Dockerfile.slim.
+#
+# The original header follows unchanged.
 # =============================================================================
 # A SEPARATE FILE, AND THAT IS THE DECISION THIS HEADER EXISTS TO EXPLAIN.
 #
@@ -36,6 +46,14 @@
 
 ARG BASE_IMAGE=geper:latest
 FROM ${BASE_IMAGE}
+
+# OPS-N14: the build refuses unless the superseded status was acknowledged (see the header). Placed first, so nothing else is
+# done for a build that is going to be refused.
+ARG I_UNDERSTAND_THIS_IS_SUPERSEDED=0
+RUN if [ "$I_UNDERSTAND_THIS_IS_SUPERSEDED" != "1" ]; then \
+        echo "clinical/Dockerfile is SUPERSEDED and weaker than clinical/Dockerfile.slim (root, no file secrets, no log redaction). Build clinical/Dockerfile.slim instead, or pass --build-arg I_UNDERSTAND_THIS_IS_SUPERSEDED=1." >&2; \
+        exit 1; \
+    fi
 
 # The base image installs geper/requirements.txt, which already carries
 # fastapi, uvicorn[standard] and psycopg[binary]. This line exists for what it

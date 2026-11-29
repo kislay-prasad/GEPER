@@ -39,6 +39,7 @@ import pytest
 from pypdf import PdfReader
 
 from api.tests import test_signoff_clinical_link as _base
+from tests.signing_helpers import sign as _signed_for_test
 from clinical.data_access import AuthenticationError, BrokenRevisionRecordError
 from report import export_lims as lims
 from review import signoff as s
@@ -50,6 +51,8 @@ dao = _base.dao
 clinical = _base.clinical
 run_dir = _base.run_dir
 linked_run_dir = _base.linked_run_dir
+draft_linked_run_dir = _base.draft_linked_run_dir
+preparer_creds = _base.preparer_creds
 creds = _base.creds
 
 SIGNED_FILES = (
@@ -169,7 +172,7 @@ def _second_organisation(dao, conn):
     admin_id = dao.create_user(org_id, "admin@org-b.test", "password")
     test_id = uuid.uuid4()
     with conn.cursor() as cur:
-        for role in ("Administrator", "Orderer", "Lab technician"):
+        for role in ("Administrator", "Orderer", "Lab technician", "Interpreter"):
             cur.execute(
                 "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
                 "VALUES (%s, %s, %s, %s, %s)",
@@ -224,7 +227,7 @@ def _relink(directory, report_id, interpretation_id):
     manifest = json.loads(_read(manifest_path))
     manifest["clinical"]["report_id"] = str(report_id)
     with open(manifest_path, "w", encoding="utf-8") as fh:
-        json.dump(manifest, fh)
+        json.dump(_signed_for_test(manifest, directory), fh)  # RPT-22: re-signed with the test's key (see geper/tests/signing_helpers.py)
 
 
 def _write_link(directory, **fields):
@@ -364,17 +367,31 @@ class TestRetractionReachesTheDerivedArtefacts:
 
 def _approved_amendment(clinical, dao, reason="updated findings"):
     """An amendment taken all the way to 'approved' -- only an approved amendment supersedes its original."""
+    # Mandatory two-person approval: the signatory CREATES the amendment, the Interpreter records the concurrence and
+    # submits it, and a THIRD person (a second Approver) approves -- none of the three roles is played twice.
     signatory = clinical["signatory"]
     amendment_report_id, _notification = dao.create_amendment(signatory, clinical["report_id"], reason)
+    interpreter = clinical["interpreter_only"]
     dao.record_sole_signatory_claim(
-        signatory,
+        interpreter,
         interpretation_id=clinical["interpretation_id"],
         report_id=amendment_report_id,
         reason="Sole signatory concurrence.",
     )
-    dao.submit_for_review(signatory, amendment_report_id)
-    dao.approve_report(signatory, amendment_report_id)
+    dao.submit_for_review(interpreter, amendment_report_id)
+    dao.approve_report(_second_approver_of(clinical, dao), amendment_report_id)
     return amendment_report_id
+
+
+def _second_approver_of(clinical, dao):
+    """A separate Approver for the organisation (created once)."""
+    session = clinical.get("second_approver")
+    if session is None:
+        session = _base._login_with_roles(
+            dao, None, clinical["org_id"], clinical["admin"], "second-approver@org-a.test", ("Approver",)
+        )
+        clinical["second_approver"] = session
+    return session
 
 
 class TestAmendmentAndReanalysisWordingFromTheRealRecord:
@@ -559,7 +576,7 @@ class TestFailuresNeverProduceMisleadingOutput:
         manifest = json.loads(_read(manifest_path))
         manifest["clinical"]["report_id"] = str(uuid.uuid4())
         with open(manifest_path, "w", encoding="utf-8") as fh:
-            json.dump(manifest, fh)
+            json.dump(_signed_for_test(manifest, signed), fh)  # RPT-22: re-signed, so the test reaches the cross-check it is about
         before = self._before(signed)
         with pytest.raises(SignoffError, match="disagree about which report"):
             _refresh(signed, dao, creds)
@@ -640,7 +657,11 @@ class TestSignOffOperationsReadTheStatusAndFailClosed:
             _sign(linked_run_dir, dao, creds)
         assert _snapshot(linked_run_dir, os.listdir(linked_run_dir)) == before
         assert not os.path.exists(os.path.join(linked_run_dir, s.MANIFEST_FILENAME))
-        assert _report_state(clinical_conn, clinical["report_id"]) == "draft" and _reviewer_claims(clinical_conn) == 0
+        # still as the Interpreter left it (prepared: under review, with its one concurrence claim); nothing approved
+        assert (
+            _report_state(clinical_conn, clinical["report_id"]) == "under_review"
+            and _reviewer_claims(clinical_conn) == 1
+        )
 
     def test_approve_states_a_reanalysis_in_the_signed_pdfs_but_not_in_the_signed_json(
         self, linked_run_dir, clinical, dao, creds, clinical_conn
@@ -671,16 +692,16 @@ class TestSignOffOperationsReadTheStatusAndFailClosed:
             assert banner not in text.upper()
 
     def test_override_with_an_unreadable_status_records_no_claim_and_changes_no_file(
-        self, linked_run_dir, clinical, dao, creds, clinical_conn, monkeypatch
+        self, draft_linked_run_dir, clinical, dao, creds, clinical_conn, monkeypatch
     ):
         self._broken(dao, monkeypatch)
-        document = json.loads(_read(os.path.join(linked_run_dir, s.RESULTS_FILENAME)))
+        document = json.loads(_read(os.path.join(draft_linked_run_dir, s.RESULTS_FILENAME)))
         variant = document["variants"][0]["variant"]
         key = f"{variant['chrom']}:{variant['pos']}:{variant['ref']}>{variant['alt']}"
-        before = _snapshot(linked_run_dir, os.listdir(linked_run_dir))
+        before = _snapshot(draft_linked_run_dir, os.listdir(draft_linked_run_dir))
         with pytest.raises(RevisionStatusError):
             s.override(
-                linked_run_dir,
+                draft_linked_run_dir,
                 key,
                 "Likely Benign",
                 "population frequency too high",
@@ -688,17 +709,17 @@ class TestSignOffOperationsReadTheStatusAndFailClosed:
                 clinical_credentials=creds,
                 clinical_data_access=dao,
             )
-        assert _snapshot(linked_run_dir, os.listdir(linked_run_dir)) == before
+        assert _snapshot(draft_linked_run_dir, os.listdir(draft_linked_run_dir)) == before
         assert _reviewer_claims(clinical_conn) == 0
 
     def test_override_on_a_linked_draft_still_records_its_claim_when_the_status_is_readable(
-        self, linked_run_dir, clinical, dao, creds, clinical_conn
+        self, draft_linked_run_dir, clinical, dao, creds, clinical_conn
     ):
-        document = json.loads(_read(os.path.join(linked_run_dir, s.RESULTS_FILENAME)))
+        document = json.loads(_read(os.path.join(draft_linked_run_dir, s.RESULTS_FILENAME)))
         variant = document["variants"][0]["variant"]
         key = f"{variant['chrom']}:{variant['pos']}:{variant['ref']}>{variant['alt']}"
         record = s.override(
-            linked_run_dir,
+            draft_linked_run_dir,
             key,
             "Likely Benign",
             "population frequency too high",
@@ -761,28 +782,30 @@ class TestLimsExportCannotShipARetractedReportWithoutItsStatus:
         lims._main()
         return out
 
-    def test_a_retracted_report_is_exported_with_its_retraction_and_replacement_state(
+    def test_a_retracted_report_is_never_exported_to_a_lims_RPT12(
         self, signed, clinical, dao, creds, monkeypatch, tmp_path, clinical_conn
     ):
+        """FOUNDER DECISION (RPT-12): block all LIMS exports of retracted reports; fail closed. (This test used to assert the
+        opposite -- that a retracted report was exported WITH a retraction flag -- which is the behaviour the decision removes.)"""
         replacement = _draft_report(clinical, dao)
         _retract(clinical, dao, replacement)
         _tombstone(clinical_conn, replacement, clinical["signatory"].user_id)
-        out = self._export(signed, dao, creds, monkeypatch, tmp_path)
-        data = json.loads(_read(out))
-        rs = data["report_status"]
-        assert data["export_format_version"] == "1.1.0"
-        assert rs["is_retracted"] is True and rs["report_id"] == str(clinical["report_id"])
-        assert rs["retraction"]["reason"] == REASON
-        assert rs["retraction"]["replacement"] == {"report_id": str(replacement), "retained": False}
-        # and the signed JSON the export was read from is untouched
+        with pytest.raises(LIMSExportBlockedError, match="retracted"):
+            self._export(signed, dao, creds, monkeypatch, tmp_path)
+        assert not (tmp_path / "export.json").exists(), "nothing may be written for a retracted report"
+        # the blocked attempt is audited next to the (never written) output file, as for every blocked export
+        assert _audit(str(tmp_path))[-1]["action"] == "export_blocked"
+        # and the signed JSON that the export would have read is untouched
         manifest = json.loads(_read(os.path.join(signed, s.MANIFEST_FILENAME)))
         assert manifest["results_json_sha256"] == _sha(os.path.join(signed, s.RESULTS_FILENAME))
 
-    def test_csv_carries_the_retraction_in_every_row(self, signed, clinical, dao, creds, monkeypatch, tmp_path):
+    def test_csv_export_of_a_retracted_report_is_refused_too_RPT12(
+        self, signed, clinical, dao, creds, monkeypatch, tmp_path
+    ):
         _retract(clinical, dao)
-        out = self._export(signed, dao, creds, monkeypatch, tmp_path, fmt="csv")
-        lines = _read(out).decode("utf-8").splitlines()
-        assert "report_is_retracted" in lines[0] and all(",True," in line for line in lines[1:] if line)
+        with pytest.raises(LIMSExportBlockedError, match="retracted"):
+            self._export(signed, dao, creds, monkeypatch, tmp_path, fmt="csv")
+        assert not (tmp_path / "export.csv").exists()
 
     def test_an_unretracted_linked_report_exports_under_the_existing_rules_with_an_explicit_status(
         self, signed, dao, creds, monkeypatch, tmp_path

@@ -595,9 +595,9 @@ withdrawal interact with either?
 
 **Current behaviour [FACT].** `create_amendment` (line 11480) requires the Approver role and a report in approved or
 released state; `retract_report` (line 11337) writes a retraction row and creates a notification debt for every prior
-recipient. Neither reads consent. A retracted report stays listed for the patient with a retraction flag; the retraction
-reason is not shown to the patient. Test: `test_after_retraction_the_portal_still_shows_the_report_flagged` (Phase 1,
-class at line 582).
+recipient. Neither reads consent. A retracted report USED TO stay listed for the patient with a retraction flag (superseded by the founder decision of
+2026-11-28, DATA-16 / RPT-19: it is now withdrawn from the portal and replaced by one fixed notice; the retraction reason is
+never shown to the patient). Test: `test_after_retraction_the_portal_shows_the_withdrawal_notice_not_the_report`.
 
 **The exact unresolved question.** After withdrawal, may a report be amended, must a released report be retracted,
 and what notices go to prior recipients?

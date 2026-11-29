@@ -190,6 +190,18 @@ AUTHENTICATED_STAFF_ROUTES = (
     # cleanest demonstration that the session dependency is solved before any
     # body is looked at.
     ("POST", f"/admin/users/{_UNKNOWN_UUID}/totp", None),
+    # AUTH-14. The credential lifecycle: the staff self-service change and the five Administrator routes. Each is behind
+    # `_get_session`, which is solved before any body is looked at, so none of them can write anything for a dead or absent session.
+    ("POST", "/auth/password", None),
+    ("POST", "/admin/users", None),
+    ("POST", f"/admin/users/{_UNKNOWN_UUID}/password", {"password": "a-valid-password-1"}),
+    ("POST", f"/admin/users/{_UNKNOWN_UUID}/unlock", None),
+    # AUTH-15: the enrolment-code issue and the two halves of the two-custodian recovery (Administrator-only; none has a body)
+    ("POST", f"/admin/users/{_UNKNOWN_UUID}/mfa-enrolment-code", None),
+    ("POST", f"/admin/users/{_UNKNOWN_UUID}/mfa-recovery/request", None),
+    ("POST", f"/admin/users/{_UNKNOWN_UUID}/mfa-recovery/approve", None),
+    ("POST", f"/admin/patient-logins/{_UNKNOWN_UUID}/password", {"password": "a-valid-password-1"}),
+    ("POST", f"/admin/patient-logins/{_UNKNOWN_UUID}/unlock", None),
     # Stage 2. The six catalogue and order routes, here for the reason every
     # row above is: the derived comparison below reported them as unprobed the
     # moment they were served. Every case this class runs carries a dead or
@@ -245,6 +257,53 @@ AUTHENTICATED_STAFF_ROUTES = (
     ("GET", "/auth/me/signing-identity", None),
     ("POST", f"/review/reports/{_UNKNOWN_UUID}/approval", None),
     ("POST", f"/review/reports/{_UNKNOWN_UUID}/release", None),
+    # Overnight sprint (RPT-06 / RPT-21 / RPT-11 / RPT-01): nine more staff routes on the review surface.
+    ("POST", f"/review/reports/{_UNKNOWN_UUID}/return", {"reason": "w139", "required_corrections": "w139"}),
+    ("GET", f"/review/reports/{_UNKNOWN_UUID}/disagreements", None),
+    ("GET", f"/review/reports/{_UNKNOWN_UUID}/review-history", None),
+    ("POST", f"/review/claims/{_UNKNOWN_UUID}/acknowledgement", {"note": "w139"}),
+    ("POST", f"/review/claims/{_UNKNOWN_UUID}/resolution", {"outcome": "claim_upheld", "note": "w139"}),
+    (
+        "POST",
+        f"/review/reports/{_UNKNOWN_UUID}/presented-artifacts",
+        {
+            "document_sha256": "0" * 64,
+            "results_json_sha256": "0" * 64,
+            "full_pdf_sha256": "0" * 64,
+            "short_pdf_sha256": "0" * 64,
+        },
+    ),
+    ("POST", f"/review/reports/{_UNKNOWN_UUID}/presented-artifacts/verification", {}),
+    ("GET", "/review/retraction-notifications", None),
+    ("POST", f"/review/retraction-notifications/{_UNKNOWN_UUID}/events", {"event": "delivered"}),
+    # RPT-04 / RPT-01 follow-up: eight more staff routes on the review surface.
+    ("GET", "/review/retraction-reviews", None),
+    ("GET", f"/review/retractions/{_UNKNOWN_UUID}/review-history", None),
+    ("POST", f"/review/retractions/{_UNKNOWN_UUID}/review-assignment", {"assignee_id": _UNKNOWN_UUID}),
+    ("POST", f"/review/retractions/{_UNKNOWN_UUID}/review-completion", {"outcome": "confirmed", "note": "w139"}),
+    ("GET", "/review/final-report/renderer-status", None),
+    ("POST", f"/review/reports/{_UNKNOWN_UUID}/final-report", None),
+    ("GET", f"/review/reports/{_UNKNOWN_UUID}/final-report-record", None),
+    ("GET", f"/review/reports/{_UNKNOWN_UUID}/final-report/{_UNKNOWN_UUID}", None),
+    ("GET", f"/review/reports/{_UNKNOWN_UUID}/retracted-final-report/{_UNKNOWN_UUID}", None),  # RPT-13: audit-only read of a retracted report
+    # D-07: five more staff routes (legal holds and the final-artefact reconciliation).
+    ("POST", f"/review/reports/{_UNKNOWN_UUID}/legal-holds", {"reason": "w139", "scope": "w139"}),
+    ("POST", f"/review/legal-holds/{_UNKNOWN_UUID}/release-request", {"reason": "w139"}),
+    ("POST", f"/review/legal-holds/{_UNKNOWN_UUID}/release-review", {"authorise": True, "reason": "w139"}),
+    ("GET", "/review/legal-holds", None),
+    ("GET", "/review/final-artifacts/reconciliation", None),
+    # HOSPITAL ONBOARDING (migration 0024, WP4): the Administrator's invitation routes, the directory with invitation state, the administration
+    # activity, the profile edit and the printed identity. Each sits behind `_get_session` (solved before any body is looked at), so a dead, absent,
+    # malformed or patient credential meets the one refusal on every one of them: the derived comparison below is what demanded these rows.
+    ("POST", "/admin/invitations", {"email": "x@y.example", "roles": ["Orderer"]}),
+    ("GET", "/admin/invitations", None),
+    ("POST", f"/admin/invitations/{_UNKNOWN_UUID}/revocation", None),
+    ("POST", f"/admin/invitations/{_UNKNOWN_UUID}/resend", None),
+    ("POST", f"/admin/users/{_UNKNOWN_UUID}/password-reset-invitation", {"totp_code": "123456"}),
+    ("PATCH", f"/admin/users/{_UNKNOWN_UUID}", {"full_name": "x", "registration_number": "1", "hospital": "h"}),
+    ("PATCH", "/admin/organisation", {"city": "x"}),
+    ("GET", "/admin/staff", None),
+    ("GET", "/admin/activity", None),
 )
 
 # The administrative paths whose role gate is NOT Administrator. The fixture
@@ -471,8 +530,11 @@ def _staff_authenticated_paths():
     into the wrapper `include_router` leaves, or the walk reports two.
     """
     from clinical.app import app
-    from clinical.endpoints import _get_session
+    from clinical.endpoints import _get_session, _get_session_password_change_allowed
 
+    # AUTH-14 (enforced password reset): `POST /auth/password` and `POST /auth/logout` carry the `..._password_change_allowed` variant,
+    # which is the same staff validation without the forced-change gate; they are still staff-authenticated routes.
+    staff_dependencies = {_get_session, _get_session_password_change_allowed}
     found = set()
 
     def walk(routes):
@@ -488,7 +550,7 @@ def _staff_authenticated_paths():
             dependant = getattr(route, "dependant", None)
             if dependant is None:
                 continue
-            if _get_session in [d.call for d in dependant.dependencies]:
+            if staff_dependencies & {d.call for d in dependant.dependencies}:
                 found.add(route.path)
 
     walk(app.routes)
@@ -755,6 +817,8 @@ class TestEveryFailurePathSpendsTheSamePasswordWork:
             "user_disabled",
             "system_account",
             "invalid_totp",
+            # AUTH-15: the password was right and the account has no second factor (mandatory): it spends the same one verification
+            "second_factor_enrolment_required",
         }
 
     def test_the_census_of_patient_failure_reasons_is_the_six_that_exist(self):
@@ -790,14 +854,24 @@ class TestEveryFailurePathSpendsTheSamePasswordWork:
             "user_disabled": (world["org_a"], "disabled@a.example", PASSWORD, None),
             "system_account": (world["org_a"], "system@a.example", PASSWORD, None),
             "invalid_totp": (world["org_a"], "mfa@a.example", PASSWORD, None),
+            # AUTH-15 (mandatory second factor): right password, no factor. It is only reachable with the policy ON, which the suite
+            # pins OFF for everything else, so it is switched on for this one probe and restored.
+            "second_factor_enrolment_required": (world["org_a"], "admin@a.example", PASSWORD, None),
         }
+
+        import clinical.data_access as data_access_module
 
         counts = {}
         for name, (org_id, email, password, totp) in cases.items():
             hasher = _CountingHasher()
             probe = _dao_with(conn, hasher)
-            with pytest.raises((AuthenticationError, ConfigurationError)):
-                probe.login(email, uuid.UUID(str(org_id)), password, totp)
+            previous = data_access_module._STAFF_MFA_MANDATORY
+            data_access_module._STAFF_MFA_MANDATORY = name == "second_factor_enrolment_required"
+            try:
+                with pytest.raises((AuthenticationError, ConfigurationError)):
+                    probe.login(email, uuid.UUID(str(org_id)), password, totp)
+            finally:
+                data_access_module._STAFF_MFA_MANDATORY = previous
             counts[name] = hasher.calls
         return counts
 
@@ -844,7 +918,7 @@ class TestEveryFailurePathSpendsTheSamePasswordWork:
         that fail.
         """
         counts = self._staff_counts(conn, world)
-        assert len(counts) == 8, counts
+        assert len(counts) == 9, counts  # eight before AUTH-15; the ninth is "right password, no second factor"
         assert set(counts) == _failure_reasons_of("login"), (set(counts), _failure_reasons_of("login"))
         assert set(counts.values()) == {1}, (
             "the password work is not uniform across login()'s failure paths -- the cheap branch is "
@@ -1443,7 +1517,9 @@ class TestTheOrgIdInTheLoginBodyIsLoadBearingAndNotAnOracle:
         for cookie in (a_cookie, b_cookie):
             response = client.get("/exceptions/worklist?owner=someone", cookies={STAFF_COOKIE: cookie})
             assert (response.status_code, response.content) != THE_REFUSAL
-            assert response.status_code == 200, response.text
+            # AUTH-01: these accounts hold no role, so the worklist answers 403 (authenticated, not permitted); it used to be
+            # 200. What is asserted is unchanged: the credential is accepted, i.e. NOT the 401 anonymous refusal.
+            assert response.status_code == 403, response.text
 
     def test_the_positive_twin_a_correct_login_in_each_principal_is_not_refused(self, client, world):
         staff = _post_login(client, "/auth/login", world["org_a"], "admin@a.example", PASSWORD)
@@ -1696,7 +1772,13 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 37: the two read-only Explorer map routes (Phase 2).
         # 45: the eight read-only staff routes for patients, orders, consents and samples (Milestone 1).
         # 48: the three read-only staff-directory routes (Milestone 2, Phase A).
-        assert len(AUTHENTICATED_STAFF_ROUTES) == 48, "a staff route left the list without being probed"
+        # 57: the nine overnight-sprint review routes.
+        # 62 (D-07): the five legal-hold and final-artefact reconciliation routes (70 staff routes in all, including the earlier additions).
+        # 76 (AUTH-14): the six credential-lifecycle staff routes.
+        # 79 (AUTH-15): the enrolment-code route and the two recovery routes.
+        # 80 (RPT-13): the audit-only read of a retracted report's original artefact.
+        # 89 (HOSPITAL ONBOARDING, migration 0024, WP4): the nine invitation / directory / activity / profile / identity probes above.
+        assert len(AUTHENTICATED_STAFF_ROUTES) == 89, "a staff route left the list without being probed"
         assert any(path.startswith("/auth/logout") for _, path, _ in AUTHENTICATED_STAFF_ROUTES), (
             "the logout route left the list -- it is the entire reason this class exists"
         )
@@ -1726,7 +1808,9 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # five review routes; 280 from Genome Analysis Phase 1's two staff GETs; 296 from Phase 2's two.
         # The product, not a hand-kept number.
         # 360 from Milestone 1's eight staff read routes; 384 from Milestone 2 Phase A's three directory routes.
-        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 384, observed
+        # 608 from AUTH-14's six credential-lifecycle staff routes (76 x 8); 632 with AUTH-15's three Administrator routes (79 x 8); 640 with RPT-13's audit-only read route (80 x 8).
+        # 712 with HOSPITAL ONBOARDING's nine staff probes (89 x 8; extended, never loosened).
+        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 712, observed
         assert len(set(observed.values())) == 1, {k: (s, b[:120]) for k, (s, b) in observed.items()}
         assert set(observed.values()) == {THE_REFUSAL}, observed
 
@@ -1816,6 +1900,35 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
                 continue
             if method == "GET" and path in ("/admin/users", "/admin/organisation"):
                 continue  # Milestone 2 Phase A: Administrator-only reads with their own success shape, asserted below
+            # HOSPITAL ONBOARDING (migration 0024, WP4). The new Administrator routes that name no target (or whose success is the point) are held to their
+            # OWN shape, and "not the refusal pair" still applies to each: a live Administrator is never answered with the anonymous 401. `admin@a.example` is
+            # an Administrator WITHOUT an enrolled authenticator, so the one route that needs a fresh code (the password-reset invitation) answers its own
+            # fixed 403 `step_up_failed` -- distinguishable from the anonymous refusal and from the role refusal.
+            own_shape = {
+                ("POST", "/admin/invitations"): 201,
+                ("GET", "/admin/invitations"): 200,
+                ("GET", "/admin/staff"): 200,
+                ("GET", "/admin/activity"): 200,
+                ("PATCH", "/admin/organisation"): 200,
+            }
+            if (method, path) in own_shape:
+                made = _call(client, method, path, credential, body)
+                assert (made.status_code, made.content) != THE_REFUSAL, (path, made.text)
+                assert made.status_code == own_shape[(method, path)], (method, path, made.text)
+                continue
+            if method == "POST" and path.endswith("/password-reset-invitation"):
+                needs_code = _call(client, method, path, credential, body)
+                assert (needs_code.status_code, needs_code.content) != THE_REFUSAL, needs_code.text
+                assert (needs_code.status_code, needs_code.json()) == (403, {"detail": "step_up_failed"}), needs_code.text
+                continue
+            if (method, path) == ("POST", "/admin/users"):
+                # AUTH-14. Like `POST /admin/tests` it names no target: with a valid body an Administrator CREATES an account, so
+                # 404 cannot be its shape. Held to its own: a live Administrator who sends no body is a 422, never the refusal pair
+                # (a created account is asserted in test_stab_auth14_credential_lifecycle.py).
+                created = _call(client, method, path, credential, body)
+                assert (created.status_code, created.content) != THE_REFUSAL, created.text
+                assert created.status_code == 422, created.text
+                continue
             response = _call(client, method, path, credential, body)
             assert (response.status_code, response.content) != THE_REFUSAL, (path, response.text)
             if any(marker in path for marker in _ADMIN_ROUTES_NOT_GATED_ON_ADMINISTRATOR):
@@ -1913,7 +2026,9 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         organisation = _call(client, "GET", "/admin/organisation", credential, None)
         assert (organisation.status_code, organisation.content) != THE_REFUSAL
         assert organisation.status_code == 200, organisation.text
-        assert set(organisation.json()) == {"org_id", "name", "created_at", "disabled"}, organisation.text
+        # HOSPITAL ONBOARDING (migration 0024, WP4): the original four fields stay and the profile fields are added; the operator-only columns are not.
+        assert {"org_id", "name", "created_at", "disabled", "org_code", "status", "editable"} <= set(organisation.json()), organisation.text
+        assert not {"deployment_label", "deployment_notes", "status_reason"} & set(organisation.json()), organisation.text
 
         logout = client.post("/auth/logout", cookies=credential)
         assert (logout.status_code, logout.content) != THE_REFUSAL

@@ -102,6 +102,9 @@ class ExceptionReasonCode(str, enum.Enum):
 
     # Validation failures (lab_operator owns) — VCF sample column checks
     VCF_SAMPLE_COLUMN_MISSING = "vcf_sample_column_missing"
+    # D-02 (founder decision): the VCF's single sample column IS the platform-controlled sample UUID
+    VCF_MULTI_SAMPLE = "vcf_multi_sample"
+    VCF_SAMPLE_MISMATCH = "vcf_sample_mismatch"
     # Test-expected alias
     SAMPLE_COLUMN_MISSING = "sample_column_missing"
 
@@ -121,6 +124,17 @@ class ExceptionReasonCode(str, enum.Enum):
     # longer be read from its approved path). The result describes bytes we cannot vouch for, so nothing is recorded
     # and nothing retries it: a person looks at who touched the file.
     VCF_CHANGED_DURING_RUN = "vcf_changed_during_run"
+
+    # FOUNDER DECISION (DATA-01): a patient born on 29 February is routed to MANUAL REVIEW until Clinical and Legal/Privacy
+    # approve an age-calculation policy (which day is the 18th birthday of a 29-February birth is a policy choice, not an
+    # engineering one). A precondition failure, NOT a transient one: the retry scheduler retries only the transient category,
+    # so this is never retried automatically and the engine is never run for it.
+    MANUAL_REVIEW_REQUIRED = "manual_review_required"
+
+    # DATA-15: the FASTQ scanner found a pair of files whose bytes are already recorded under a DIFFERENT sample id of the same
+    # organisation. Identical sequencing data under two sample ids is a sample mix-up or a duplicate submission until a person says
+    # otherwise; the second sample is never given a FASTQ set automatically.
+    FASTQ_DUPLICATE_CONTENT_OTHER_SAMPLE = "fastq_duplicate_content_other_sample"
 
     # The submitted vcf_path was refused by the storage policy (geper/api/vcf_paths.py) when the worker re-checked it
     # before touching the file. The path is deliberately NOT in the exception text. VCF_ROOT_NOT_CONFIGURED is the
@@ -158,6 +172,8 @@ REASON_CODE_TO_OWNER = {
     ExceptionReasonCode.VCF_BUILD_MISMATCH: "lab_operator",
     ExceptionReasonCode.ASSEMBLY_MISMATCH: "lab_operator",
     ExceptionReasonCode.VCF_SAMPLE_COLUMN_MISSING: "lab_operator",
+    ExceptionReasonCode.VCF_MULTI_SAMPLE: "lab_operator",
+    ExceptionReasonCode.VCF_SAMPLE_MISMATCH: "lab_operator",
     ExceptionReasonCode.SAMPLE_COLUMN_MISSING: "lab_operator",
     ExceptionReasonCode.VCF_NO_VARIANTS: "lab_operator",
     ExceptionReasonCode.VARIANT_COUNT_ZERO: "lab_operator",
@@ -166,6 +182,8 @@ REASON_CODE_TO_OWNER = {
     ExceptionReasonCode.BIJ_AI_ERROR_OTHER: "lab_operator",
     ExceptionReasonCode.CLINICAL_RECORD_WRITE_FAILED: "lab_operator",
     ExceptionReasonCode.VCF_CHANGED_DURING_RUN: "lab_operator",
+    ExceptionReasonCode.MANUAL_REVIEW_REQUIRED: "lab_operator",
+    ExceptionReasonCode.FASTQ_DUPLICATE_CONTENT_OTHER_SAMPLE: "lab_operator",
     ExceptionReasonCode.VCF_ROOT_NOT_CONFIGURED: "lab_operator",
     ExceptionReasonCode.VCF_PATH_INVALID: "lab_operator",
     ExceptionReasonCode.VCF_PATH_TRAVERSAL: "lab_operator",
@@ -205,6 +223,8 @@ REASON_CODE_TO_CATEGORY = {
     ExceptionReasonCode.ASSEMBLY_MISMATCH: ExceptionCategory.VALIDATION_FAILURE,
     # Validation failures (data quality issues) — VCF sample column
     ExceptionReasonCode.VCF_SAMPLE_COLUMN_MISSING: ExceptionCategory.VALIDATION_FAILURE,
+    ExceptionReasonCode.VCF_MULTI_SAMPLE: ExceptionCategory.VALIDATION_FAILURE,
+    ExceptionReasonCode.VCF_SAMPLE_MISMATCH: ExceptionCategory.VALIDATION_FAILURE,
     ExceptionReasonCode.SAMPLE_COLUMN_MISSING: ExceptionCategory.VALIDATION_FAILURE,
     # Validation failures (data quality issues) — VCF variant count
     ExceptionReasonCode.VCF_NO_VARIANTS: ExceptionCategory.VALIDATION_FAILURE,
@@ -218,6 +238,8 @@ REASON_CODE_TO_CATEGORY = {
     ExceptionReasonCode.CLINICAL_RECORD_WRITE_FAILED: ExceptionCategory.TRANSIENT_SUBMISSION_FAILURE,
     # Not transient: re-running on a file someone is changing would not make the record trustworthy.
     ExceptionReasonCode.VCF_CHANGED_DURING_RUN: ExceptionCategory.INTERPRETATION_FAILURE,
+    ExceptionReasonCode.MANUAL_REVIEW_REQUIRED: ExceptionCategory.PRECONDITION_FAILURE,
+    ExceptionReasonCode.FASTQ_DUPLICATE_CONTENT_OTHER_SAMPLE: ExceptionCategory.VALIDATION_FAILURE,
     # Permanent until a person fixes the file's location or the deployment: never scheduled for automatic retry.
     ExceptionReasonCode.VCF_ROOT_NOT_CONFIGURED: ExceptionCategory.VALIDATION_FAILURE,
     ExceptionReasonCode.VCF_PATH_INVALID: ExceptionCategory.VALIDATION_FAILURE,

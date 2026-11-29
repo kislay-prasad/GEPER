@@ -28,10 +28,12 @@ import subprocess
 import sys
 import time
 
-import psutil
 import pytest
 
-from ..process_control import (
+# TST-08: skip the module cleanly where psutil is absent, instead of failing collection and hiding it.
+psutil = pytest.importorskip("psutil")
+
+from ..process_control import (  # noqa: E402 -- must follow the importorskip above
     _CURRENT_KILL_CALLBACK,
     kill_process_tree_now,
     request_termination_async,

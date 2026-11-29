@@ -8,6 +8,8 @@ GEPER's own cache-detection, retry, and error-sanitization logic, not
 the upstream package or a real network call.
 """
 
+import _fake_heavy_deps
+import pytest
 import argparse
 import pickle
 import sys
@@ -33,6 +35,37 @@ from utils.exceptions import ModelLoadError
 from utils.auto_install import PackageCheckStatus
 
 
+def setUpModule():
+    # PIPE-12: every test in this file feeds `_load_pretrained_with_fallback` SYNTHETIC weight files, which can never match a pinned
+    # SHA-256, and what they exercise is the cache/mirror/retry/unpickling-allowlist logic, not the digest. The digest gate (including
+    # its cache, mirror and upstream-endpoint wiring) is tested in test_pipe12_checkpoint_integrity_wiring.py. The gate is stood aside
+    # for THIS module only and restored by tearDownModule.
+    global _integrity_patches
+    from pipeline.models import checkpoint_integrity
+
+    _integrity_patches = [
+        mock.patch.object(checkpoint_integrity, "require_pinned", return_value={}),
+        mock.patch.object(checkpoint_integrity, "verify_file", return_value="0" * 64),
+    ]
+    for patcher in _integrity_patches:
+        patcher.start()
+
+
+def tearDownModule():
+    for patcher in _integrity_patches:
+        patcher.stop()
+
+
+# TST-N12 (founder decision): the tests marked with this decorator need REAL torch tensor computation. When the fake torch
+# stub is active (the heavy dependencies are not installed, as in a bare local environment) they cannot exercise anything
+# real, so they are SKIPPED with a visible reason instead of failing. With real torch installed (CI) the condition is False and
+# every one of them runs. Only tests that fail under the stub carry it; the rest of each file runs in both environments.
+requires_real_torch = pytest.mark.skipif(
+    "torch" in _fake_heavy_deps.active_stubs(),
+    reason="needs real torch; the fake torch stub is active in this environment (TST-N12)",
+)
+
+
 def _fake_alphabet():
     alphabet = mock.Mock()
     alphabet.get_batch_converter.return_value = mock.Mock()
@@ -47,11 +80,13 @@ def _fake_model():
 
 
 class TestCacheDetection(unittest.TestCase):
+    @requires_real_torch
     def test_no_cache_returns_none_for_missing_file(self):
         with tempfile.TemporaryDirectory() as hub_dir:
             with mock.patch("torch.hub.get_dir", return_value=hub_dir):
                 self.assertIsNone(_cached_weights_path("rna_fm_t12"))
 
+    @requires_real_torch
     def test_cache_hit_when_file_exists(self):
         with tempfile.TemporaryDirectory() as hub_dir:
             checkpoints = Path(hub_dir) / "checkpoints"
@@ -63,11 +98,13 @@ class TestCacheDetection(unittest.TestCase):
                 found = _cached_weights_path("rna_fm_t12")
                 self.assertEqual(found, weight_file)
 
+    @requires_real_torch
     def test_unknown_variant_never_claims_a_cache_hit(self):
         with tempfile.TemporaryDirectory() as hub_dir:
             with mock.patch("torch.hub.get_dir", return_value=hub_dir):
                 self.assertIsNone(_cached_weights_path("some_future_variant"))
 
+    @requires_real_torch
     def test_checkpoint_path_matches_torch_hub_convention(self):
         with tempfile.TemporaryDirectory() as hub_dir:
             with mock.patch("torch.hub.get_dir", return_value=hub_dir):
@@ -116,6 +153,7 @@ class TestOfficialHFMirror(unittest.TestCase):
             result = _fetch_from_official_hf_mirror("rna_fm_t12", logger)
         self.assertIsNone(result)
 
+    @requires_real_torch
     def test_successful_fetch_copies_file_to_torch_hub_cache_location(self):
         logger = mock.Mock()
         with tempfile.TemporaryDirectory() as hub_dir, tempfile.TemporaryDirectory() as hf_cache_dir:
@@ -136,12 +174,16 @@ class TestOfficialHFMirror(unittest.TestCase):
             self.assertEqual(result, expected_dest)
             self.assertTrue(expected_dest.is_file())
             self.assertEqual(expected_dest.read_bytes(), b"real-weights")
+            # PIPE-12 follow-up: the fetch is pinned to an immutable HuggingFace commit (literal on purpose: an independent
+            # statement of the pin, not a re-import of the constant under test), never to the movable `main` branch.
             fake_hf_hub.hf_hub_download.assert_called_once_with(
                 repo_id=_HF_MIRROR_REPO_ID,
                 filename="RNA-FM_pretrained.pth",
+                revision="91d4a46d28d8054a7b429955e8fc0c253ba0afd6",
                 etag_timeout=mock.ANY,
             )
 
+    @requires_real_torch
     def test_network_failure_returns_none_and_is_never_fatal(self):
         logger = mock.Mock()
         fake_hf_hub = types.ModuleType("huggingface_hub")
@@ -157,6 +199,7 @@ class TestOfficialHFMirror(unittest.TestCase):
 
         self.assertIsNone(result)
 
+    @requires_real_torch
     def test_load_pretrained_prefers_mirror_over_upstream_endpoint(self):
         """The primary end-to-end behavior change: when nothing is
         cached yet, a successful mirror fetch must be used, and the
@@ -182,6 +225,7 @@ class TestOfficialHFMirror(unittest.TestCase):
         self.assertEqual(result, good_result)
         loader.assert_called_once_with(model_location=str(mirror_path))
 
+    @requires_real_torch
     def test_mirror_load_failure_falls_back_to_upstream_endpoint(self):
         instance = RNAFMModel.__new__(RNAFMModel)
         instance.logger = mock.Mock()
@@ -214,6 +258,7 @@ class TestRNAFMLoadFallback(unittest.TestCase):
         self.instance.logger = mock.Mock()
         self.instance.device = "cpu"
 
+    @requires_real_torch
     def test_uses_cached_weights_without_network_call(self):
         loader = mock.Mock(return_value=(_fake_model(), _fake_alphabet()))
         with tempfile.TemporaryDirectory() as hub_dir:
@@ -229,6 +274,7 @@ class TestRNAFMLoadFallback(unittest.TestCase):
         self.assertIsNotNone(alphabet)
         loader.assert_called_once_with(model_location=str(weight_file))
 
+    @requires_real_torch
     def test_corrupted_cache_falls_back_to_network_attempt(self):
         good_result = (_fake_model(), _fake_alphabet())
 
@@ -319,6 +365,7 @@ class TestFallbackDoesNotMaskAnAllowlistGap(unittest.TestCase):
         self.instance.logger = mock.Mock()
         self.instance.device = "cpu"
 
+    @requires_real_torch
     def test_cache_hit_allowlist_gap_raises_loudly_and_never_reaches_the_wide_path(self):
         with tempfile.TemporaryDirectory() as hub_dir:
             checkpoints = Path(hub_dir) / "checkpoints"
@@ -351,6 +398,7 @@ class TestFallbackDoesNotMaskAnAllowlistGap(unittest.TestCase):
             "is recognised as an allowlist gap rather than corruption",
         )
 
+    @requires_real_torch
     def test_hf_mirror_allowlist_gap_gets_the_same_treatment(self):
         with tempfile.TemporaryDirectory() as hub_dir:
             checkpoints = Path(hub_dir) / "checkpoints"
@@ -390,6 +438,7 @@ class TestFallbackDoesNotMaskAnAllowlistGap(unittest.TestCase):
         self.assertIn("allowlist", message.lower())
         self.assertEqual(wide_path_called, [])
 
+    @requires_real_torch
     def test_genuinely_corrupted_cached_file_is_quarantined_before_the_retry(self):
         """Honest corruption, not a fake exception: a real torch
         checkpoint truncated mid-archive -- measured (this file's own
@@ -429,6 +478,7 @@ class TestFallbackDoesNotMaskAnAllowlistGap(unittest.TestCase):
             quarantined = list(checkpoints.glob("RNA-FM_pretrained.pth.corrupted-*"))
             self.assertEqual(len(quarantined), 1, f"expected exactly one quarantined file, found {quarantined}")
 
+    @requires_real_torch
     def test_http_403_is_sanitized_and_not_retried(self):
         http_403 = urllib.error.HTTPError(
             url="https://proj.cse.cuhk.edu.hk/rnafm/api/download?filename=RNA-FM_pretrained.pth",
@@ -457,6 +507,7 @@ class TestFallbackDoesNotMaskAnAllowlistGap(unittest.TestCase):
         loader.assert_called_once()
         mock_sleep.assert_not_called()
 
+    @requires_real_torch
     def test_transient_error_is_retried_then_gracefully_skipped(self):
         transient = urllib.error.URLError("Connection reset by peer")
         loader = mock.Mock(side_effect=transient)
@@ -474,6 +525,7 @@ class TestFallbackDoesNotMaskAnAllowlistGap(unittest.TestCase):
         self.assertEqual(loader.call_count, 3)  # _MAX_DOWNLOAD_ATTEMPTS
         self.assertEqual(mock_sleep.call_count, 2)
 
+    @requires_real_torch
     def test_transient_error_recovers_on_retry(self):
         good_result = (_fake_model(), _fake_alphabet())
         transient = urllib.error.URLError("temporary DNS failure")
@@ -491,6 +543,7 @@ class TestFallbackDoesNotMaskAnAllowlistGap(unittest.TestCase):
         self.assertEqual(loader.call_count, 2)
         mock_sleep.assert_called_once()
 
+    @requires_real_torch
     def test_unrecognized_error_is_not_retried(self):
         loader = mock.Mock(side_effect=RuntimeError("Error(s) in loading state_dict"))
 
@@ -543,6 +596,7 @@ class TestFreshDownloadForcesStrictUnpickling(unittest.TestCase):
         self.instance.logger = mock.Mock()
         self.instance.device = "cpu"
 
+    @requires_real_torch
     def test_unlisted_class_is_refused_on_the_fresh_download_path(self):
         with tempfile.TemporaryDirectory() as hub_dir:
             checkpoints = Path(hub_dir) / "checkpoints"
@@ -566,6 +620,7 @@ class TestFreshDownloadForcesStrictUnpickling(unittest.TestCase):
         self.assertIn("allowlist", message.lower())
         self.assertIn("_allow_argparse_namespace_in_checkpoints", message)
 
+    @requires_real_torch
     def test_ordinary_legitimate_checkpoint_still_loads_on_the_fresh_download_path(self):
         with tempfile.TemporaryDirectory() as hub_dir:
             checkpoints = Path(hub_dir) / "checkpoints"
@@ -603,6 +658,7 @@ class TestRNAFMLoadImplIntegration(unittest.TestCase):
         self.patched_modules.start()
         self.addCleanup(self.patched_modules.stop)
 
+    @requires_real_torch
     def test_load_impl_skips_gracefully_on_403(self):
         http_403 = urllib.error.HTTPError(
             url="https://proj.cse.cuhk.edu.hk/rnafm/api/download?filename=RNA-FM_pretrained.pth",
@@ -676,6 +732,7 @@ class TestAllowArgparseNamespaceIsLoadBearing(unittest.TestCase):
         if self._saved_safe_globals:
             torch.serialization.add_safe_globals(self._saved_safe_globals)
 
+    @requires_real_torch
     def test_without_the_allowlist_call_loading_fails_with_the_right_error(self):
         """THE NEGATIVE CONTROL. `argparse.Namespace` is deliberately left
         un-allowlisted (setUp already cleared it, and this test never
@@ -696,6 +753,7 @@ class TestAllowArgparseNamespaceIsLoadBearing(unittest.TestCase):
             "not prove the allowlist is what matters here).",
         )
 
+    @requires_real_torch
     def test_calling_the_real_function_makes_the_identical_file_load(self):
         """THE CONTROL. Same synthetic file, same process -- only
         difference is calling the real, unmodified production function
@@ -710,6 +768,7 @@ class TestAllowArgparseNamespaceIsLoadBearing(unittest.TestCase):
         self.assertIsInstance(loaded["args"], argparse.Namespace)
         self.assertEqual(loaded["args"].arch, "test_arch")
 
+    @requires_real_torch
     def test_torch_load_is_not_monkeypatched_by_the_allowlist_call(self):
         """`add_safe_globals` must register a permitted class, never
         replace `torch.load` itself -- a monkeypatch here would silently

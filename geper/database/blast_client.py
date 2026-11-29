@@ -130,6 +130,70 @@ def _cache_key(mode_identity: str, program: str, database: str, max_hits: int, s
     return hashlib.sha256(payload).hexdigest()
 
 
+class _RemoteBlastDeadline(Exception):
+    """The overall wall-clock limit for a remote BLAST search was reached (PIPE-16)."""
+
+
+def _call_with_deadline(function, seconds: Optional[float]):
+    """
+    Run `function()` and return its result, or raise `_RemoteBlastDeadline` if it has not finished within `seconds` (None or
+    <= 0 remaining after the budget is spent still raises; None means no limit). The call runs in a DAEMON thread: Python cannot
+    interrupt a thread blocked in a network poll, so a call that overruns is ABANDONED (it ends by itself when NCBI answers or
+    its own request times out) and can neither block this search nor keep the process from exiting.
+    """
+    if seconds is None:
+        return function()
+    if seconds <= 0:
+        raise _RemoteBlastDeadline()
+    box: Dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            box["value"] = function()
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the caller's thread
+            box["error"] = exc
+
+    thread = threading.Thread(target=run, name="blast-remote-search", daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        raise _RemoteBlastDeadline()
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+_BLAST_DB_SUFFIXES = frozenset(
+    {"nhr", "nin", "nsq", "ndb", "nos", "not", "ntf", "nto", "nal", "nvl", "njs", "nog", "nnd", "nni", "phr", "pin", "psq"}
+)
+
+
+def _local_db_fingerprint(db_path: Optional[str]) -> str:
+    """
+    PIPE-16: a short, stable fingerprint of a local BLAST database's FILES (name, size, modification time of each index/sequence
+    volume sharing the database prefix). It changes when `makeblastdb` is re-run or a volume is replaced, and not otherwise.
+    'unfingerprinted' when no database file is found at the path (the search itself will then fail or skip as it always did).
+    """
+    if not db_path:
+        return "unfingerprinted"
+    try:
+        directory = os.path.dirname(db_path) or "."
+        prefix = os.path.basename(db_path)
+        parts = []
+        for entry in sorted(os.scandir(directory), key=lambda e: e.name):
+            if not entry.name.startswith(prefix):
+                continue
+            suffix = entry.name.rsplit(".", 1)[-1].lower()
+            if suffix in _BLAST_DB_SUFFIXES and entry.is_file():
+                info = entry.stat()
+                parts.append(f"{entry.name}:{info.st_size}:{info.st_mtime_ns}")
+        if not parts:
+            return "unfingerprinted"
+        return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()[:16]
+    except OSError:
+        return "unfingerprinted"
+
+
 # ---------------------------------------------------------------------------
 # Local BLAST+ database detection / auto-build / tool verification
 # ---------------------------------------------------------------------------
@@ -303,8 +367,10 @@ class _BlastDiskCache:
     otherwise have succeeded.
     """
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, max_age_seconds: Optional[float] = None):
         self.path = path
+        # EVD-26(f): None or <= 0 means a row never ages out (the behaviour before this parameter existed).
+        self.max_age_seconds = max_age_seconds if max_age_seconds and max_age_seconds > 0 else None
         self._lock = threading.Lock()
         self._enabled = True
         try:
@@ -317,6 +383,10 @@ class _BlastDiskCache:
                     "  created_at REAL NOT NULL"
                     ")"
                 )
+                # PIPE-16: rows past the maximum age are DELETED, not just ignored: the file holds patient-derived
+                # reference-plus-alt windows and must not keep them for ever.
+                if self.max_age_seconds is not None:
+                    conn.execute("DELETE FROM blast_cache WHERE created_at < ?", (time.time() - self.max_age_seconds,))
         except Exception as exc:  # noqa: BLE001 - cache must never block BLAST
             logger.warning(
                 f"Could not initialize BLAST disk cache at '{path}' ({exc}); "
@@ -335,9 +405,13 @@ class _BlastDiskCache:
             return None
         try:
             with self._lock, self._connect() as conn:
-                row = conn.execute("SELECT result_json FROM blast_cache WHERE cache_key = ?", (key,)).fetchone()
+                row = conn.execute(
+                    "SELECT result_json, created_at FROM blast_cache WHERE cache_key = ?", (key,)
+                ).fetchone()
             if row is None:
                 return None
+            if self.max_age_seconds is not None and (time.time() - float(row[1])) > self.max_age_seconds:
+                return None  # past its maximum age: a miss, so the search is run again
             return json.loads(row[0])
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"BLAST disk cache read failed ({exc}); treating as a cache miss.")
@@ -594,7 +668,9 @@ class BLASTClient:
         self._disk_cache: Optional[_BlastDiskCache] = None
         if enable_disk_cache and not disabled:
             cache_path = os.path.join(cache_dir or CONFIG.CACHE_DIR, "blast_cache.sqlite")
-            self._disk_cache = _BlastDiskCache(cache_path)
+            self._disk_cache = _BlastDiskCache(
+                cache_path, max_age_seconds=CONFIG.api.BLAST_DISK_CACHE_MAX_AGE_DAYS * 86400
+            )
 
         # Bounds how many *distinct* sequences search_many() will
         # submit concurrently. Remote BLAST is a shared NCBI service,
@@ -627,9 +703,14 @@ class BLASTClient:
         return "local" if _has_local_db_files(local_db_path) else "remote"
 
     def _mode_identity(self) -> str:
-        """See `_cache_key` docstring: 'local' identity includes the DB path."""
+        """See `_cache_key` docstring: 'local' identity includes the DB path AND (PIPE-16) a fingerprint of the database's
+        files, so a database rebuilt or updated at the same path is a different cache key, not a stale hit."""
         if self.mode == "local":
-            return f"local:{self.local_db_path}"
+            if getattr(self, "_db_fingerprint", None) is None:
+                self._db_fingerprint = _local_db_fingerprint(self.local_db_path)
+            return f"local:{self.local_db_path}:{self._db_fingerprint}"
+        # The remote `nt` has no version a client can read cheaply; its results are bounded by the cache's maximum age
+        # (CONFIG.api.BLAST_DISK_CACHE_MAX_AGE_DAYS, default 30) instead.
         return "remote"
 
     # ------------------------------------------------------------------
@@ -814,20 +895,33 @@ class BLASTClient:
         from Bio.Blast import NCBIWWW, NCBIXML
 
         last_error: Optional[Exception] = None
+        # PIPE-16: one wall-clock budget for the whole search, retries included.
+        overall = float(CONFIG.api.BLAST_REMOTE_TIMEOUT_SECS or 0)
+        deadline = time.monotonic() + overall if overall > 0 else None
         for attempt in range(1, CONFIG.api.MAX_RETRIES + 1):
             try:
                 logger.info(
                     f"Submitting remote BLAST ({program} vs {database}) for a "
                     f"{len(sequence)}bp sequence (attempt {attempt})..."
                 )
-                result_handle = NCBIWWW.qblast(program, database, sequence, hitlist_size=max_hits)
-                record = NCBIXML.read(result_handle)
+
+                def _submit_and_read():
+                    result_handle = NCBIWWW.qblast(program, database, sequence, hitlist_size=max_hits)
+                    return NCBIXML.read(result_handle)
+
+                record = _call_with_deadline(_submit_and_read, None if deadline is None else deadline - time.monotonic())
                 return self._normalize_biopython_record(record, max_hits)
+            except _RemoteBlastDeadline:
+                logger.warning(f"Remote BLAST exceeded its {overall:.0f}s overall limit (attempt {attempt}); giving up.")
+                raise ExternalAPIError(f"Remote BLAST did not finish within {overall:.0f}s")
             except Exception as exc:  # noqa: BLE001 - network/service errors vary widely
                 last_error = exc
                 logger.warning(f"Remote BLAST attempt {attempt} failed: {exc}")
                 if attempt < CONFIG.api.MAX_RETRIES:
-                    time.sleep(CONFIG.api.RETRY_BACKOFF_SECS * attempt)
+                    pause = CONFIG.api.RETRY_BACKOFF_SECS * attempt
+                    if deadline is not None and time.monotonic() + pause >= deadline:
+                        break
+                    time.sleep(pause)
 
         logger.warning(
             f"Remote BLAST failed after {CONFIG.api.MAX_RETRIES} attempts: {last_error}",

@@ -115,6 +115,9 @@ def dsn():
     boot = psycopg.connect(target, autocommit=False)
     ensure_roles(boot, app_password=PASSWORDS["clinical_app"], retention_password=PASSWORDS["clinical_retention"])
     apply_schema(boot)
+    from clinical.tests import precutover
+
+    precutover.apply(boot)  # DATA-11: this module runs as clinical_app / clinical_retention under their real grants (see precutover.py)
     boot.commit()
     boot.close()
     yield target

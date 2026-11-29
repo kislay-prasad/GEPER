@@ -62,8 +62,10 @@ import dataclasses
 import hashlib
 import os
 import pathlib
+import random
 import re
 import sys
+import time
 from typing import Dict, Optional, Sequence, Tuple
 
 MIGRATIONS_DIR = pathlib.Path(__file__).resolve().parent / "migrations"
@@ -93,9 +95,10 @@ SENTINEL_TABLE = "sessions"
 # own comment names `--workers`, so more than one process against one database
 # is an expected deployment, not a hypothetical.
 #
-# A Postgres ADVISORY lock, not a row lock and not a table: it is held by the
-# SESSION rather than by a transaction, which is what lets each migration have
-# its own transaction while one lock spans the whole run. Derived rather than
+# A Postgres ADVISORY lock, not a row lock and not a table. Since 2026-11 it is taken as a TRANSACTION-scoped lock
+# (`pg_advisory_xact_lock`) inside each migration's own transaction (see `_take_xact_lock` for why: a session lock
+# is not safe behind a transaction pooler). The legacy session-level helpers `_acquire`/`_release` remain, used by
+# tests as a lock holder; the two kinds conflict on this key. Derived rather than
 # picked so the derivation is checkable -- the first 8 bytes of
 # SHA-256("clinical.schema_migrations") read as a signed 64-bit integer, which
 # is what pg_advisory_lock takes. Pinned by
@@ -111,6 +114,33 @@ ADVISORY_LOCK_KEY = int.from_bytes(hashlib.sha256(b"clinical.schema_migrations")
 # at the timeout. Without the timeout a runner queued behind a forgotten open
 # transaction waits for ever with nothing in its output saying so.
 DEFAULT_LOCK_TIMEOUT = "30s"
+
+# REMEDIATION OF THE LOCK-QUEUE CONVOY (2026-11, found by measurement, not by reading).
+#
+# `DEFAULT_LOCK_TIMEOUT` above also used to be the wait for every TABLE lock a migration's DDL needs, because the
+# session setting made by `_acquire` applied to them too. An `ALTER TABLE ... ADD CONSTRAINT` needs a lock that
+# conflicts with an open write transaction, and while it WAITS, every NEW writer queues behind it (PostgreSQL grants
+# locks in queue order). MEASURED on PostgreSQL 16.15: with one uncommitted writer on `orders`, three new writers each
+# stalled for the whole of the migration's wait. At 30 s that is a 30 s write outage on a hot table, and raising or
+# lowering the number only changes how long the stall is, not that it exists.
+#
+# THE STRATEGY, which keeps the exposure short and bounded instead of long and hopeful:
+#   * each migration's TABLE locks get their own short timeout, set LOCAL to that migration's transaction
+#     (`ddl_lock_timeout`, 5 s). Writers queued behind a waiting migration are released after at most that long;
+#   * a migration that times out on a lock (SQLSTATE 55P03) has rolled back COMPLETELY (one migration, one
+#     transaction, history row inside it), so retrying it is exactly as safe as running it the first time. It is retried
+#     up to `ddl_lock_attempts` times with a jittered, growing pause between attempts, during which NOTHING is queued;
+#   * when every attempt fails the runner raises `MigrationLockContention` naming the cause (open transactions: pid,
+#     role, state and AGE, never their query text, which can carry patient data), and states that nothing was applied by
+#     that migration and that repeating the command is safe;
+#   * the advisory-lock wait (another RUNNER) keeps its own, longer `lock_timeout`.
+# Only 55P03 is retried. Every other error, including a migration's own RAISE, propagates on the first attempt.
+# SQLSTATEs that mean "this attempt rolled back COMPLETELY because of lock contention, nothing was applied": lock_not_available
+# (the table-lock wait expired) and deadlock_detected (PostgreSQL chose this transaction as the victim). Both are safe to retry
+# for the same reason: one migration is one transaction, so a victim leaves nothing behind.
+RETRYABLE_SQLSTATES = frozenset({"55P03", "40P01"})
+DEFAULT_DDL_LOCK_TIMEOUT = "5s"
+DEFAULT_DDL_LOCK_ATTEMPTS = 5
 
 _FILENAME = re.compile(r"^(\d{4})_([a-z0-9][a-z0-9_]*)\.sql$")
 
@@ -516,6 +546,10 @@ class MigrationLockUnavailable(MigrationError):
     """Another process is migrating this database."""
 
 
+class MigrationLockContention(MigrationError):
+    """A migration could not get its table locks within the bounded wait, on every attempt. It applied nothing."""
+
+
 class MigrationChecksumMismatch(MigrationError):
     """An already-applied migration file has been edited since it ran."""
 
@@ -721,6 +755,50 @@ def _evaluate(connection, expression: str) -> bool:
     return bool(row and row[0] is True)
 
 
+# ─── SUPERSEDED POST-CONDITIONS ─────────────────────────────────────────────
+#
+# `inspect_state` re-evaluates every applied migration's post-conditions on every call, so a LATER migration that deliberately
+# takes back something an EARLIER one asserted would turn the earlier migration's post-condition false and report the database as
+# drifted. Editing the earlier file is not an option (its checksum is recorded in every history table and in schema.sql's stamp).
+# So the retraction is declared HERE, by exact expression, naming the migration that retracts it: the assertion stops being
+# evaluated once -- and only once -- that migration is recorded as applied. Nothing else about the earlier migration changes.
+#
+# 0023 retires the legacy `clinical_app` login (data-isolation cutover): 0017 and 0021 asserted privileges that role no longer holds.
+SUPERSEDED_POST_CONDITIONS: dict = {
+    (21, "tenant_isolation_and_least_privilege"): (
+        23,
+        frozenset(
+            {
+                "has_column_privilege('clinical_app', 'users', 'failed_login_attempts', 'UPDATE')",
+                "has_column_privilege('clinical_app', 'samples', 'qc_status', 'UPDATE')",
+                "has_column_privilege('clinical_app', 'exceptions', 'status', 'UPDATE')",
+            }
+        ),
+    ),
+    (17, "least_privilege_grants"): (
+        23,
+        frozenset(
+            {
+                "has_column_privilege('clinical_app', 'consents', 'withdrawn_at', 'UPDATE')",
+                "has_column_privilege('clinical_app', 'orders', 'state', 'UPDATE')",
+            }
+        ),
+    ),
+}
+
+
+def _superseded_expressions(connection, migration: Migration) -> frozenset:
+    entry = SUPERSEDED_POST_CONDITIONS.get((migration.version, migration.name))
+    if entry is None:
+        return frozenset()
+    superseding_version, expressions = entry
+    if not _evaluate(connection, "to_regclass('schema_migrations') IS NOT NULL"):
+        return frozenset()
+    if not _evaluate(connection, f"EXISTS (SELECT 1 FROM schema_migrations WHERE version = {int(superseding_version)})"):
+        return frozenset()
+    return expressions
+
+
 def _failed_assertions(connection, migration: Migration) -> Tuple[str, ...]:
     """
     Which of this migration's catalog post-conditions are NOT true.
@@ -741,10 +819,11 @@ def _failed_assertions(connection, migration: Migration) -> Tuple[str, ...]:
     evaluated at all -- see `_evaluate`. "Not true" and "not checkable" are
     different findings and are not collapsed into one another.
     """
+    superseded = _superseded_expressions(connection, migration)
     return tuple(
         invariant.description
         for invariant in post_conditions(migration)
-        if not _evaluate(connection, invariant.expression)
+        if invariant.expression not in superseded and not _evaluate(connection, invariant.expression)
     )
 
 
@@ -957,7 +1036,7 @@ def _record(cur, migration: Migration) -> None:
     )
 
 
-def _apply(connection, migration: Migration) -> None:
+def _apply(connection, migration: Migration, *, ddl_lock_timeout: Optional[str] = None) -> None:
     """
     ONE MIGRATION, ONE TRANSACTION, THE DDL AND THE HISTORY ROW INSIDE IT.
 
@@ -980,9 +1059,220 @@ def _apply(connection, migration: Migration) -> None:
     needs one today.
     """
     with connection.cursor() as cur:
+        if ddl_lock_timeout is not None:
+            # `true` = is_local: the bound ends with THIS transaction, so the session's longer advisory-lock wait is
+            # untouched for the next migration. See DEFAULT_DDL_LOCK_TIMEOUT for why the table-lock wait is short.
+            cur.execute("SELECT set_config('lock_timeout', %s, true)", (ddl_lock_timeout,))
         cur.execute(migration.sql)
         _record(cur, migration)
     connection.commit()
+
+
+def _history_table_exists_now(connection) -> bool:
+    """
+    Does the history table exist, as of THIS STATEMENT, read from the catalog TABLE rather than through `to_regclass`.
+
+    ADDED AFTER THE EXISTING RACE TESTS FAILED INTERMITTENTLY with DuplicateTable (a runner that had waited on the
+    transaction lock re-ran migration 1). The suspected cause was a stale `to_regclass` negative catalog-cache entry
+    surviving the wait. THAT MECHANISM COULD NOT BE REPRODUCED DETERMINISTICALLY on PostgreSQL 16.15 (`to_regclass`
+    accepts invalidation messages itself), so the cause is NOT PROVEN; what is proven is that the race tests stopped
+    failing once the probe became a plain pg_class scan, which uses the statement's own MVCC snapshot. Kept as a
+    defence; `test_rem_runner_ordering_and_retry.py` pins its observable behaviour.
+    """
+    with connection.cursor() as cur:
+        cur.execute(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE c.relname = %s AND c.relkind IN ('r', 'p') AND n.nspname = ANY (current_schemas(false)))",
+            (HISTORY_TABLE,),
+        )
+        return bool(cur.fetchone()[0])
+
+
+def _take_xact_lock(connection, lock_timeout: str) -> None:
+    """
+    THE RUNNER LOCK, TRANSACTION-SCOPED. `pg_advisory_xact_lock` is held until the CURRENT TRANSACTION ends and is then
+    released by PostgreSQL itself: no unlock call, no leak after a crash, no dependence on which server connection a
+    later statement lands on.
+
+    WHY NOT THE SESSION LOCK THIS MODULE USED TO TAKE (`_acquire`). Measured through PgBouncer 1.22.0 in TRANSACTION
+    pooling mode (pool of one server connection): runner A took the session lock, runner B asked for it and ALSO got it,
+    because both clients were served by the same server session and a session lock is re-entrant within a session.
+    Mutual exclusion silently did not exist, and with a larger pool `pg_advisory_unlock` can land on a different server
+    connection than the lock and leave it held. A transaction is the one unit a transaction pooler never splits, so a
+    lock scoped to it is correct under direct connections, session pooling and transaction pooling alike. It conflicts
+    with the old session lock on the same key, so a runner of either kind excludes the other during a rolling upgrade.
+    """
+    with connection.cursor() as cur:
+        cur.execute("SELECT set_config('lock_timeout', %s, true)", (lock_timeout,))
+        try:
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (ADVISORY_LOCK_KEY,))
+        except Exception as exc:  # noqa: BLE001 -- re-raised unless it is the lock timeout
+            if getattr(exc, "sqlstate", None) != "55P03":  # lock_not_available
+                raise
+            connection.rollback()
+            raise MigrationLockUnavailable(
+                "another process holds the clinical migration lock "
+                f"(pg_advisory_xact_lock {ADVISORY_LOCK_KEY}) and did not release it within "
+                f"{lock_timeout}. Exactly one migration runner may touch a database at a "
+                "time; this one applied nothing."
+            ) from exc
+
+
+def _apply_one(
+    connection,
+    migration: Migration,
+    *,
+    lock_timeout: str,
+    ddl_lock_timeout: str,
+    predecessors: Tuple[int, ...] = (),
+) -> bool:
+    """
+    ONE TRANSACTION: take the runner lock, RE-READ whether this migration is already recorded, then (only if not) run it
+    and record it. Returns True if it was applied, False if another runner had already applied it while this one waited.
+
+    The re-read INSIDE the lock is what makes two concurrent runners safe without holding anything across migrations:
+    the loser of the lock wakes up, sees the history row the winner committed, and skips. A recorded migration whose
+    checksum differs from the file is refused here too (an applied migration is immutable).
+    """
+    try:
+        _take_xact_lock(connection, lock_timeout)
+        if _history_table_exists_now(connection):
+            with connection.cursor() as cur:
+                cur.execute(f"SELECT checksum FROM {HISTORY_TABLE} WHERE version = %s", (migration.version,))
+                row = cur.fetchone()
+            if row is not None:
+                if row[0] != migration.checksum:
+                    raise MigrationChecksumMismatch(
+                        f"migration {migration.version} ({migration.name}) is recorded as applied from checksum "
+                        f"{row[0][:12]}..., but the file on disk hashes to {migration.checksum[:12]}.... An applied "
+                        "migration is immutable; add a new one instead. Nothing was applied."
+                    )
+                connection.rollback()
+                return False
+        if predecessors:
+            # VF-08 / B4: NEVER APPLY A MIGRATION WHOSE PREDECESSOR IS NOT RECORDED, checked INSIDE the runner lock so that two
+            # runners (one of them staged with --only/--up-to) cannot leave a hole in the history between a pre-check and the write.
+            missing = _unrecorded(connection, predecessors)
+            if missing:
+                raise MigrationStateError(
+                    f"refusing to apply migration {migration.version} ({migration.name}): its predecessor(s) "
+                    + ", ".join(f"{v:04d}" for v in missing)
+                    + " are not recorded as applied. Migrations are applied in order and never skipped; apply the earlier "
+                    "ones first (--up-to applies them in order). Nothing was applied by this step."
+                )
+        with connection.cursor() as cur:
+            cur.execute("SELECT set_config('lock_timeout', %s, true)", (ddl_lock_timeout,))
+            cur.execute(migration.sql)
+            _record(cur, migration)
+        connection.commit()
+        return True
+    except BaseException:
+        # THE TRANSACTION-SCOPED LOCK IS HELD UNTIL THE TRANSACTION ENDS, so a failure must end it HERE. The session
+        # design released in a `finally` (`_release`); without this a library caller whose migration failed would keep
+        # the runner lock, and an aborted transaction, until it remembered to roll back. Found in review, not by a test.
+        try:
+            connection.rollback()
+        except Exception:  # noqa: BLE001 -- a broken connection has already lost its locks
+            pass
+        raise
+
+
+def _unrecorded(connection, versions: Sequence[int]) -> Tuple[int, ...]:
+    """The given versions that the history table does not hold (all of them when the table does not exist yet)."""
+    if not versions:
+        return ()
+    if not _history_table_exists_now(connection):
+        return tuple(versions)
+    with connection.cursor() as cur:
+        cur.execute(f"SELECT version FROM {HISTORY_TABLE} WHERE version = ANY(%s)", (list(versions),))
+        recorded = {row[0] for row in cur.fetchall()}
+    return tuple(v for v in versions if v not in recorded)
+
+
+def _backoff_seconds(attempt: int) -> float:
+    """Growing, jittered pause between attempts (1: ~1-2 s ... capped at 15 s). Jitter keeps two operators' retries
+    from marching in step."""
+    return min(2**attempt, 15) * random.uniform(0.5, 1.0)
+
+
+def _describe_blockers(connection) -> str:
+    """
+    BEST-EFFORT, READ-ONLY, AND DELIBERATELY WITHOUT QUERY TEXT. Lists the open transactions on this database that
+    could be holding the locks a migration needs: pid, role, state, age, wait. `pg_stat_activity.query` is not read:
+    it can contain literals, and here the literals can be patient data. A role that is neither a superuser nor a
+    member of pg_read_all_stats sees no transaction details for other roles, which the text says rather than hiding.
+    """
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                "SELECT pid, usename, application_name, state, "
+                "EXTRACT(EPOCH FROM (now() - xact_start))::int, wait_event_type "
+                "FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() "
+                "AND xact_start IS NOT NULL ORDER BY xact_start LIMIT 5"
+            )
+            rows = cur.fetchall()
+        connection.rollback()
+    except Exception:  # noqa: BLE001 -- diagnostics must never mask the real refusal
+        try:
+            connection.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return "open transactions could not be listed by this role."
+    if not rows:
+        return (
+            "no open transaction is visible to this role (a role that is not a superuser or a member of "
+            "pg_read_all_stats cannot see other roles' transactions; check as an administrator)."
+        )
+    return "oldest open transactions: " + "; ".join(
+        f"pid {pid} role {user} app {app or '-'} state {state} open {age}s wait {wait or '-'}"
+        for pid, user, app, state, age, wait in rows
+    )
+
+
+def _apply_bounded(
+    connection,
+    migration: Migration,
+    *,
+    ddl_lock_timeout: str,
+    attempts: int,
+    sleep=time.sleep,
+    lock_timeout: str = DEFAULT_LOCK_TIMEOUT,
+    predecessors: Tuple[int, ...] = (),
+) -> bool:
+    """
+    Apply one migration under the transaction-scoped runner lock with a short table-lock wait, retrying ONLY the two
+    contention outcomes in RETRYABLE_SQLSTATES (a table-lock timeout, or being chosen as a deadlock victim): both roll the
+    whole migration back. Returns True if applied, False if already applied by a concurrent runner. A wait for the RUNNER
+    lock is not retried: it raises MigrationLockUnavailable.
+    """
+    attempts = max(1, int(attempts))
+    deadlocks = 0
+    for attempt in range(1, attempts + 1):
+        try:
+            return _apply_one(
+                connection,
+                migration,
+                lock_timeout=lock_timeout,
+                ddl_lock_timeout=ddl_lock_timeout,
+                predecessors=predecessors,
+            )
+        except Exception as exc:  # noqa: BLE001 -- only SQLSTATE 55P03 is handled; the rest is re-raised unchanged
+            if getattr(exc, "sqlstate", None) not in RETRYABLE_SQLSTATES:
+                raise
+            connection.rollback()
+            if getattr(exc, "sqlstate", None) == "40P01":
+                deadlocks += 1
+            if attempt < attempts:
+                sleep(_backoff_seconds(attempt))
+    raise MigrationLockContention(
+        f"migration {migration.version} ({migration.name}) could not obtain its table locks within "
+        f"{ddl_lock_timeout} on any of {attempts} attempts, because other transactions held conflicting locks"
+        + (f" ({deadlocks} attempt(s) were chosen as a deadlock victim)" if deadlocks else "")
+        + ". It "
+        f"rolled back each time and APPLIED NOTHING; the database is at the version it was at before this migration. "
+        f"{_describe_blockers(connection)} Let or make those transactions finish (or schedule a quieter moment), then "
+        f"re-run `--migrate`: repeating it is safe."
+    )
 
 
 def migrate(
@@ -990,9 +1280,25 @@ def migrate(
     migrations: Optional[Sequence[Migration]] = None,
     *,
     lock_timeout: str = DEFAULT_LOCK_TIMEOUT,
+    ddl_lock_timeout: str = DEFAULT_DDL_LOCK_TIMEOUT,
+    ddl_lock_attempts: int = DEFAULT_DDL_LOCK_ATTEMPTS,
+    sleep=time.sleep,
+    up_to: Optional[int] = None,
+    only: Optional[int] = None,
 ) -> Tuple[int, ...]:
     """
     Apply every pending migration, in order. Returns the versions applied.
+
+    STAGED EXECUTION (VF-08 / B4, for a hospital DBA who applies one stage at a time and verifies between stages):
+      * `up_to=N` applies the pending migrations whose version is <= N, in order, and stops. The ones above N stay pending.
+      * `only=N` applies exactly migration N, and REFUSES (nothing applied) unless every lower version is already recorded: a
+        stage can be taken alone but never out of order, and never skipped.
+      * The two are mutually exclusive; a version that is not in the migration set is refused (nothing applied). Re-running a
+        stage that is already applied is a no-op. Both keep every other rule below (undeclared set, checksum, locking, retry).
+      * Whatever the mode, a migration is never applied while a lower-version one is unrecorded; that is re-checked inside the
+        runner lock (`_apply_one`).
+      * When a migration in the middle of a run fails, the exception carries `applied_in_run`: the versions this run had
+        already COMMITTED (each migration is its own transaction and stays applied). `main` says so in its message.
 
     Refuses, rather than guesses, on the one ambiguous state there is: a
     database that already holds the clinical schema but has no migration
@@ -1009,6 +1315,14 @@ def migrate(
     """
     on_disk = tuple(migrations) if migrations is not None else discover()
     _refuse_undeclared(on_disk)
+    if up_to is not None and only is not None:
+        raise MigrationSetError("--up-to and --only are mutually exclusive. Nothing was applied.")
+    target = up_to if up_to is not None else only
+    if target is not None and target not in {m.version for m in on_disk}:
+        raise MigrationSetError(
+            f"version {target} is not in the migration set (known: {', '.join(str(m.version) for m in on_disk)}). "
+            "Nothing was applied."
+        )
 
     if not history_table_exists(connection) and schema_is_present(connection):
         raise MigrationStateError(
@@ -1018,28 +1332,57 @@ def migrate(
             "the baseline it is already at, then migrate. Nothing was applied."
         )
 
-    _acquire(connection, lock_timeout)
-    try:
-        applied = {a.version: a for a in read_history(connection)} if history_table_exists(connection) else {}
-        for migration in on_disk:
-            recorded = applied.get(migration.version)
-            if recorded is not None and recorded.checksum != migration.checksum:
-                raise MigrationChecksumMismatch(
-                    f"migration {migration.version} ({migration.name}) is recorded as "
-                    f"applied from checksum {recorded.checksum[:12]}..., but the file on "
-                    f"disk hashes to {migration.checksum[:12]}.... An applied migration is "
-                    "immutable; add a new one instead. Nothing was applied."
-                )
+    # NO SESSION-LEVEL LOCK IS TAKEN HERE ANY MORE (see `_take_xact_lock`): each migration takes the runner lock for its
+    # own transaction and re-checks the history inside it. The pre-check below is advisory -- it makes the whole set
+    # refuse BEFORE anything is applied if a recorded file has been edited -- and `_apply_one` repeats it under the lock.
+    applied = {a.version: a for a in read_history(connection)} if history_table_exists(connection) else {}
+    connection.rollback()  # end the read-only transaction: nothing may be held between the pre-check and the first lock
+    for migration in on_disk:
+        recorded = applied.get(migration.version)
+        if recorded is not None and recorded.checksum != migration.checksum:
+            raise MigrationChecksumMismatch(
+                f"migration {migration.version} ({migration.name}) is recorded as "
+                f"applied from checksum {recorded.checksum[:12]}..., but the file on "
+                f"disk hashes to {migration.checksum[:12]}.... An applied migration is "
+                "immutable; add a new one instead. Nothing was applied."
+            )
 
-        done = []
+    if only is not None and only not in applied:
+        missing = tuple(m.version for m in on_disk if m.version < only and m.version not in applied)
+        if missing:
+            raise MigrationStateError(
+                f"refusing to apply only migration {only:04d}: its predecessor(s) "
+                + ", ".join(f"{v:04d}" for v in missing)
+                + " are not recorded as applied. Migrations are applied in order and never skipped; use --up-to "
+                f"{only} to apply them in order. Nothing was applied."
+            )
+
+    done: list = []
+    try:
         for migration in on_disk:
             if migration.version in applied:
                 continue
-            _apply(connection, migration)
-            done.append(migration.version)
-        return tuple(done)
-    finally:
-        _release(connection)
+            if up_to is not None and migration.version > up_to:
+                break
+            if only is not None and migration.version != only:
+                continue
+            if _apply_bounded(
+                connection,
+                migration,
+                ddl_lock_timeout=ddl_lock_timeout,
+                attempts=ddl_lock_attempts,
+                sleep=sleep,
+                lock_timeout=lock_timeout,
+                predecessors=tuple(m.version for m in on_disk if m.version < migration.version),
+            ):
+                done.append(migration.version)
+    except BaseException as exc:
+        try:
+            exc.applied_in_run = tuple(done)  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 -- an exception type that refuses attributes still propagates unchanged
+            pass
+        raise
+    return tuple(done)
 
 
 def adopt_existing(
@@ -1108,8 +1451,16 @@ def adopt_existing(
         )
 
     baseline = by_version[BASELINE_VERSION]
-    _acquire(connection, lock_timeout)
+    # Transaction-scoped runner lock (see `_take_xact_lock`), then the two state refusals are RE-CHECKED inside it: a
+    # concurrent runner may have created the history between the checks above and the lock.
     try:
+        _take_xact_lock(connection, lock_timeout)
+        if _history_table_exists_now(connection):
+            connection.rollback()
+            raise MigrationStateError(
+                f"{HISTORY_TABLE} already exists; this database has a migration history and "
+                "does not need adopting. Nothing was changed."
+            )
         with connection.cursor() as cur:
             cur.execute(by_version[1].sql)
             _record(cur, by_version[1])
@@ -1129,8 +1480,13 @@ def adopt_existing(
             )
         connection.commit()
         return (1, BASELINE_VERSION)
-    finally:
-        _release(connection)
+    except BaseException:
+        # as in `_apply_one`: the transaction-scoped lock is held until the transaction ends, so end it on ANY failure
+        try:
+            connection.rollback()
+        except Exception:  # noqa: BLE001 -- a broken connection has already lost its locks
+            pass
+        raise
 
 
 # ─── CLI ────────────────────────────────────────────────────────────────────
@@ -1151,6 +1507,149 @@ def _print_state(state: MigrationState) -> None:
         print(f"  {state.detail}")
 
 
+def preflight(connection, migrations: Optional[Sequence[Migration]] = None, *, min_open_seconds: int = 30) -> str:
+    """The text of `preflight_report`; kept for callers that want only the report."""
+    return preflight_report(connection, migrations, min_open_seconds=min_open_seconds)[0]
+
+
+def preflight_report(
+    connection, migrations: Optional[Sequence[Migration]] = None, *, min_open_seconds: int = 30
+) -> Tuple[str, int]:
+    """
+    READ-ONLY readiness report for an upgrade, to run BEFORE `--migrate` (and printed by `--preflight`). It changes
+    nothing and takes no lock. It answers the questions an operator has before a window: what is pending, is another
+    runner active, and is any transaction old enough to stall a migration's table locks. Open transactions are
+    reported by pid, role, state and age only, never by query text (which can carry patient data).
+
+    It also runs the READ-ONLY DATA CHECKS of every pending migration that can refuse because existing rows would break a
+    new key (`clinical/migration_preflight.py`) and reports how many groups would block each one, by count only. Returns
+    (text, blocking_count): violating rows/groups plus outstanding prerequisites (an operator step not done, or an
+    object in the way). A non-zero count means a pending migration WILL refuse; nothing here repairs a row: data findings
+    are for authorised human review, prerequisites never involve editing rows.
+    """
+    on_disk = tuple(migrations) if migrations is not None else discover()
+    state = inspect_state(connection, on_disk)
+    lines = [
+        f"pending migrations : {', '.join(str(v) for v in state.pending) or '(none)'}",
+        f"database verdict   : {'OK' if state.ok else state.reason}",
+    ]
+    with connection.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid <> pg_backend_pid() "
+            "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
+            "AND ((classid::bigint << 32) | objid::bigint) = %s",
+            (ADVISORY_LOCK_KEY,),
+        )
+        runners = cur.fetchone()[0]
+        cur.execute(
+            "SELECT count(*), COALESCE(max(EXTRACT(EPOCH FROM (now() - xact_start)))::int, 0) FROM pg_stat_activity "
+            "WHERE datname = current_database() AND pid <> pg_backend_pid() AND xact_start IS NOT NULL "
+            "AND now() - xact_start > make_interval(secs => %s)",
+            (min_open_seconds,),
+        )
+        old_count, oldest = cur.fetchone()
+    connection.rollback()
+    lines.append(f"another runner     : {'YES - wait for it' if runners else 'no'}")
+    lines.append(
+        f"open transactions older than {min_open_seconds}s : {old_count}"
+        + (
+            f" (oldest {oldest}s) - they can stall a migration's table locks; {_describe_blockers(connection)}"
+            if old_count
+            else ""
+        )
+    )
+    from clinical import migration_preflight
+
+    data_results = migration_preflight.run_data_preflight(connection, state.pending)
+    applicable = [r for r in data_results if r.violations is not None]
+    violations = sum(r.violations or 0 for r in applicable)
+    for result in data_results:
+        if result.violations is None:
+            lines.append(f"data check {result.version:04d}: NOT EVALUATED: {result.label}: {result.note}")
+        elif result.violations:
+            lines.append(
+                f"data check {result.version:04d}: BLOCKS the migration: {result.violations} {result.unit}(s): {result.label}"
+            )
+    if data_results:
+        if not applicable:
+            lines.append(
+                f"data checks for pending migrations: 0 of {len(data_results)} could be evaluated (the tables they read "
+                "do not exist yet). This is NOT a pass: run --preflight again once the schema is at the version the "
+                "migration expects."
+            )
+        else:
+            lines.append(
+                f"data checks for pending migrations: {len(applicable)} of {len(data_results)} evaluated, "
+                + (f"{violations} violating row(s)/group(s) in total" if violations else "none would block")
+                + ("" if len(applicable) == len(data_results) else " (the rest NOT EVALUATED)")
+            )
+    prerequisites = migration_preflight.prerequisite_findings(connection, state.pending)
+    for item in prerequisites:
+        lines.append(f"prerequisite {item.version:04d}: {item.severity}: {item.label}. Remedy: {item.remedy}")
+    if prerequisites:
+        lines.append(
+            f"prerequisites for pending migrations: {len(prerequisites)} outstanding (they make --migrate refuse)"
+        )
+    elif state.pending:
+        lines.append("prerequisites for pending migrations: none outstanding (audit index, name collisions)")
+    if violations:
+        lines.append(
+            "STOP (data): existing rows would make a pending migration refuse. They are NOT repaired by any command. Give "
+            "`python -m clinical.migration_preflight --details VERSION` (identifiers only) to the authorised data owner "
+            "or clinical governance, and do not run --migrate until they have decided."
+        )
+    if prerequisites:
+        lines.append(
+            "STOP (operator): complete or resolve the prerequisites above before --migrate; none of them involves editing rows."
+        )
+    if not (violations or prerequisites):
+        if not state.pending:
+            lines.append("nothing to apply.")
+        elif old_count:
+            lines.append("RECOMMENDATION: let those transactions finish (or pick a quieter moment) before --migrate.")
+        else:
+            lines.append("no stalling transaction visible to this role (see the caveat in the deployment guide).")
+    return "\n".join(lines), violations + len(prerequisites)
+
+
+def _report_state_after_failure(dsn: str) -> None:
+    """After a failed run, say plainly where the database is, on a FRESH connection (the failed one is gone). Best effort."""
+    try:
+        import psycopg
+
+        with psycopg.connect(dsn, autocommit=False, connect_timeout=10) as connection:
+            state = inspect_state(connection)
+        print(
+            "database state after the failure (every migration is all-or-nothing, so this is a clean state):",
+            file=sys.stderr,
+        )
+        print(
+            f"  applied {', '.join(str(v) for v in state.applied) or '(none)'}; pending "
+            f"{', '.join(str(v) for v in state.pending) or '(none)'}; verdict {'OK' if state.ok else state.reason}",
+            file=sys.stderr,
+        )
+    except Exception:  # noqa: BLE001 -- the original failure is what matters
+        print("  (the database state could not be read after the failure; run --status)", file=sys.stderr)
+
+
+def _say_what_the_run_applied(exc: BaseException) -> None:
+    """VF-08 / B4: a run that stops part-way must SAY that the earlier migrations of the same run are applied and stay applied
+    (each migration is its own committed transaction), so nobody reads the failure as "nothing happened"."""
+    done = getattr(exc, "applied_in_run", None)
+    if done is None:
+        return
+    if done:
+        print(
+            "clinical.migrate: PARTIAL RUN: before this failure the run had already applied and COMMITTED migration(s) "
+            + ", ".join(f"{v:04d}" for v in done)
+            + "; they STAY applied. The failing migration changed nothing (it is all-or-nothing). Re-run to continue "
+            "from the next pending one, or restore the pre-stage backup if the stage must be undone.",
+            file=sys.stderr,
+        )
+    else:
+        print("clinical.migrate: this run applied nothing before the failure.", file=sys.stderr)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m clinical.migrate",
@@ -1165,12 +1664,47 @@ def main(argv=None) -> int:
         help="record the baseline on a database created before this mechanism (once)",
     )
     group.add_argument(
+        "--preflight",
+        action="store_true",
+        help="READ-ONLY upgrade readiness report: pending migrations, other runners, stalling transactions",
+    )
+    group.add_argument(
         "--verify",
         action="store_true",
         help="exit non-zero unless the database matches the migration set (for CI and deploys)",
     )
-    parser.add_argument("--lock-timeout", default=DEFAULT_LOCK_TIMEOUT)
+    stage = parser.add_mutually_exclusive_group()
+    stage.add_argument(
+        "--up-to",
+        type=int,
+        metavar="N",
+        help="with --migrate: apply pending migrations in order up to and including version N, then stop (staged upgrade)",
+    )
+    stage.add_argument(
+        "--only",
+        type=int,
+        metavar="N",
+        help="with --migrate: apply exactly migration N; refuses unless every lower version is already recorded",
+    )
+    parser.add_argument(
+        "--lock-timeout",
+        default=DEFAULT_LOCK_TIMEOUT,
+        help="how long to wait for ANOTHER RUNNER (the advisory lock)",
+    )
+    parser.add_argument(
+        "--ddl-lock-timeout",
+        default=DEFAULT_DDL_LOCK_TIMEOUT,
+        help="how long ONE ATTEMPT of a migration waits for table locks (short on purpose: queued writers wait too)",
+    )
+    parser.add_argument(
+        "--ddl-lock-attempts",
+        type=int,
+        default=DEFAULT_DDL_LOCK_ATTEMPTS,
+        help="attempts per migration when table locks are contended (each rolls back completely)",
+    )
     args = parser.parse_args(argv)
+    if (args.up_to is not None or args.only is not None) and not args.migrate:
+        parser.error("--up-to and --only apply to --migrate only")
 
     dsn = os.environ.get(_BOOTSTRAP_DSN_ENV)
     if not dsn:
@@ -1184,18 +1718,82 @@ def main(argv=None) -> int:
     import psycopg
 
     try:
-        with psycopg.connect(dsn, autocommit=False) as connection:
+        # prepare_threshold=None: no server-side prepared statements. A transaction pooler (PgBouncer with
+        # max_prepared_statements=0, the default before 1.21 and still the default unless configured) hands a later
+        # statement to a server connection that never saw the PREPARE, which fails with InvalidSqlStatementName.
+        # A one-shot administrative command gains nothing from prepared statements.
+        with psycopg.connect(dsn, autocommit=False, prepare_threshold=None) as connection:
+            if args.preflight:
+                text, violations = preflight_report(connection)
+                print(text)
+                return 5 if violations else 0
             if args.migrate:
-                done = migrate(connection, lock_timeout=args.lock_timeout)
+                done = migrate(
+                    connection,
+                    lock_timeout=args.lock_timeout,
+                    ddl_lock_timeout=args.ddl_lock_timeout,
+                    ddl_lock_attempts=args.ddl_lock_attempts,
+                    up_to=args.up_to,
+                    only=args.only,
+                )
                 print(f"applied: {', '.join(str(v) for v in done) or '(nothing pending)'}")
             elif args.adopt_existing:
                 done = adopt_existing(connection, lock_timeout=args.lock_timeout)
                 print(f"adopted: baseline recorded as {', '.join(str(v) for v in done)}")
-            state = inspect_state(connection)
-            _print_state(state)
+            staged = args.migrate and (args.up_to is not None or args.only is not None)
+            if staged:
+                # A STAGED RUN is judged against the stage, not the whole set: the database is expected to be behind the code by
+                # exactly the migrations above the stage. Everything at or below the stage (history, checksums, catalogue
+                # post-conditions) is verified exactly as for a full run; the remaining migrations are listed, not failed.
+                limit = args.up_to if args.up_to is not None else args.only
+                full = discover()
+                state = inspect_state(connection, tuple(m for m in full if m.version <= limit))
+                later = tuple(m.version for m in full if m.version > limit)
+                _print_state(state)
+                print(
+                    f"stage: {'reached' if state.ok else 'NOT reached'} version {limit}; "
+                    f"not yet applied (above this stage): {', '.join(str(v) for v in later) or '(none)'}"
+                )
+            else:
+                state = inspect_state(connection)
+                _print_state(state)
     except MigrationError as exc:
+        _say_what_the_run_applied(exc)
         print(f"clinical.migrate: {exc}", file=sys.stderr)
+        if isinstance(exc, MigrationLockContention):
+            _report_state_after_failure(dsn)
         return 2
+    except psycopg.errors.RaiseException as exc:
+        _say_what_the_run_applied(exc)
+        # A migration's own deliberate refusal (RAISE EXCEPTION, SQLSTATE P0001): operator-readable, no traceback.
+        # The migration ran in ONE transaction, so it applied nothing; earlier migrations in this run stay applied.
+        print(f"clinical.migrate: a migration REFUSED and changed nothing: {exc.diag.message_primary}", file=sys.stderr)
+        _report_state_after_failure(dsn)
+        print(
+            "  Resolve the stated cause, then re-run --migrate; repeating it is safe. If it names rows, they are NOT "
+            "repaired by any command: report them to the authorised data owner (`--preflight`, then "
+            "`python -m clinical.migration_preflight --details VERSION`) and do not edit them to make this pass.",
+            file=sys.stderr,
+        )
+        return 2
+    except psycopg.Error as exc:
+        _say_what_the_run_applied(exc)
+        # Any other database error: the SQLSTATE and the server's primary message, never a traceback. The migration
+        # that was running rolled back, so the database is at a clean version. Exit 4 = unexpected database error.
+        print(
+            f"clinical.migrate: database error (SQLSTATE {exc.sqlstate or '?'}): "
+            f"{(exc.diag.message_primary if exc.diag and exc.diag.message_primary else str(exc).splitlines()[0])}",
+            file=sys.stderr,
+        )
+        if exc.sqlstate == "42501":  # insufficient_privilege
+            print(
+                "  This role lacks a privilege the migration needs. Run migrations as the role that OWNS the clinical "
+                "tables (normally the database owner that applied the earlier migrations), not as clinical_app or an "
+                "unrelated administrative role; see docs/CLINICAL_DEPLOYMENT.md, 'Privilege model'.",
+                file=sys.stderr,
+            )
+        _report_state_after_failure(dsn)
+        return 4
 
     # EXIT NON-ZERO WHENEVER THE DATABASE IS NOT AT THE VERSION THIS CODE
     # EXPECTS -- not only under --verify. A deploy step that runs `--migrate`

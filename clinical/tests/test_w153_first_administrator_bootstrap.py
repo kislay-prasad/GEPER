@@ -694,6 +694,7 @@ class TestTheShapeThatMakesItInert:
             "full_name",
             "registration_number",
             "hospital",
+            "enrolment_code",  # AUTH-15: the one-time code the first Administrator needs to enrol their mandatory second factor
         ], names
         assert annotations["operating_context"] == "str"
         assert annotations["full_name"] == "Optional[str]"
@@ -865,6 +866,9 @@ class TestTheShapeThatMakesItInert:
             # five review routes. Same reason as every entry above -- a module
             # missing from this tuple is not scanned at all.
             "clinical.review_endpoints",
+            # HOSPITAL ONBOARDING (migration 0024, WP4): the Administrator's invitation routes. A module missing from this tuple is not scanned
+            # at all, so the new one is named here (extended, never loosened).
+            "clinical.onboarding_endpoints",
         ):
             try:
                 module = __import__(module_name, fromlist=["*"])
@@ -879,7 +883,9 @@ class TestTheShapeThatMakesItInert:
         from clinical import admin_endpoints
 
         referenced = _referenced(admin_endpoints.__file__)
-        assert "assign_role" in referenced
+        # WP4 / migration 0024: the role route now calls the D5 variant `assign_role_confirmed` (which delegates to `assign_role`), so that is the name a
+        # CALL in this module carries; the instrument is the same and still tells a call from prose.
+        assert "assign_role_confirmed" in referenced
         assert "enrol_patient_login" in referenced
         assert "provision_organisation" in pathlib.Path(admin_endpoints.__file__).read_text(encoding="utf-8"), (
             "this file no longer MENTIONS provision_organisation, so the row above can no longer "

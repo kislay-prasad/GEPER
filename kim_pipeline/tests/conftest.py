@@ -5,8 +5,17 @@ Project-wide pytest fixtures.
 """
 
 import os
+import sys
+from pathlib import Path
 
 import pytest
+
+# TST-N14: a per-test ceiling (default 300 s; see shared/pytest_per_test_timeout.py). kim_pipeline/conftest.py already puts
+# the repo root on sys.path; this repeats it so the import does not depend on that file being collected first.
+_repo_root = Path(__file__).resolve().parent.parent.parent
+if str(_repo_root) not in sys.path:
+    sys.path.insert(0, str(_repo_root))
+from shared.pytest_per_test_timeout import pytest_configure, pytest_runtest_protocol  # noqa: E402, F401
 
 # FIX #3: api/main.py now refuses to import (sys.exit(1)) if
 # GEPER_API_KEYS/GEPER_CORS_ORIGINS are both unset and GEPER_DEV_INSECURE

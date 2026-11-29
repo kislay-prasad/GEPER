@@ -53,7 +53,12 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import shutil
 import time
+from pathlib import Path
+
+from pipeline.ai import model_integrity as integrity
 
 logger = logging.getLogger("geper.pipeline.ai.engine")
 
@@ -169,6 +174,111 @@ _DNABERT2_PINNED_REVISION = "7bce263b15377fc15361f52cfab88f8b586abda0"
 # geper/models/esm2.py's own pin for its ESM-2 checkpoint).
 _ESM2_PINNED_REVISION = "6fbf070e65b0b7291e7bbcd451118c216cff79d8"
 
+# VF-20: a revision pin names a commit but does not check the BYTES a cache holds (a cache entry altered after the download, or a
+# file planted next to the real ones, is loaded as is) and, for DNABERT-2, those bytes include python files that
+# `trust_remote_code=True` EXECUTES. Before `from_pretrained` runs, every file the default repos' loads read is fetched at the pinned
+# revision if absent and verified against `model_manifest.json` (SHA-256 and size; same mechanism as geper/models/esm2.py,
+# `pipeline/ai/model_integrity.py`), on EVERY load; the revision's snapshot directory must then hold nothing else (a planted
+# `added_tokens.json`, `bert_layers.py` replacement or extra module is refused). A failure raises `CheckpointIntegrityError`, which
+# `_load` turns into "model unavailable" (no score, nothing executed); there is no bypass switch.
+_DNABERT2_REPO = "zhihan1996/DNABERT-2-117M"
+# The four python files are EXECUTED code (config.json's `auto_map` names bert_layers/configuration_bert; those import the others).
+_DNABERT2_PINNED_FILES = (
+    "bert_layers.py",
+    "bert_padding.py",
+    "configuration_bert.py",
+    "flash_attn_triton.py",
+    "config.json",
+    "generation_config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "pytorch_model.bin",
+)
+_DNABERT2_IGNORABLE_SNAPSHOT_FILES = ("README.md", "LICENSE", ".gitattributes")
+_ESM2_REPO = "facebook/esm2_t12_35M_UR50D"
+_ESM2_PINNED_FILES = (
+    "config.json",
+    "model.safetensors",
+    "special_tokens_map.json",
+    "tokenizer_config.json",
+    "vocab.txt",
+)
+_ESM2_IGNORABLE_SNAPSHOT_FILES = ("README.md", ".gitattributes")
+# The only revisions a load may ask the hub for (a reviewed manifest change is needed to add one).
+_APPROVED_REVISIONS = {
+    _DNABERT2_REPO: frozenset({_DNABERT2_PINNED_REVISION}),
+    _ESM2_REPO: frozenset({_ESM2_PINNED_REVISION}),
+}
+
+
+def _hf_cache_dir() -> str:
+    """The HuggingFace hub cache `from_pretrained` uses when no `cache_dir` is given (HF_HUB_CACHE / HF_HOME aware)."""
+    from huggingface_hub import constants
+
+    return str(constants.HF_HUB_CACHE)
+
+
+def _hf_modules_cache_dir() -> Path:
+    """Where transformers keeps the COPIES of a hub repo's python files that `trust_remote_code=True` imports (HF_MODULES_CACHE)."""
+    explicit = os.environ.get("HF_MODULES_CACHE")
+    if explicit:
+        return Path(explicit)
+    from huggingface_hub import constants
+
+    return Path(constants.HF_HOME) / "modules"
+
+
+def _purge_executed_code_copies(repo_id: str, revision: str) -> list[str]:
+    """VF-20: make the python files that WILL BE EXECUTED be copies of the files this load just verified.
+
+    transformers does not execute the file in the hub snapshot: it copies it to `<HF_MODULES_CACHE>/transformers_modules/<org>/<name>/
+    <commit>/` and imports THAT copy, and it makes the copy only when none exists (measured on transformers 4.46.3 and 4.56.2: an
+    existence test, no content comparison; `__init__.py` files of the chain are imported too). So a modified copy left there by an
+    earlier run is executed although every snapshot file verifies (kim_pipeline/tests/test_vf20_model_integrity.py, `test_executed_code_copy_*`). The copy is a derived cache, so the pinned revision's directory is removed here and
+    transformers rebuilds it from the verified snapshot; the `__init__.py` files above it must be empty (transformers only ever
+    creates them empty), otherwise the load is refused. Returns the removed paths."""
+    root = _hf_modules_cache_dir() / "transformers_modules"
+    if not root.is_dir():
+        return []
+    repo_dir = root.joinpath(*repo_id.split("/"))
+    chain = [root, root / repo_id.split("/")[0], repo_dir]
+    for directory in chain:
+        init = directory / "__init__.py"
+        if init.is_symlink() or (init.exists() and (not init.is_file() or init.stat().st_size != 0)):
+            raise integrity.CheckpointUnlistedFileError(
+                f"'{init}' is not an empty package marker; transformers would import it before the pinned code of '{repo_id}'. "
+                "Refusing to load (remove it, or the whole transformers_modules cache, after finding out who wrote it)."
+            )
+    removed: list[str] = []
+    commit_dir = repo_dir / revision
+    if commit_dir.is_symlink() or commit_dir.exists():
+        if commit_dir.is_symlink() or not commit_dir.is_dir():
+            commit_dir.unlink()
+        else:
+            shutil.rmtree(commit_dir)
+        removed.append(str(commit_dir))
+    return removed
+
+
+def _verify_pinned_files(repo_id: str, revision: str, filenames, ignorable, *, executes_remote_code: bool = False) -> str:
+    """Fetch (if absent) and verify every pinned file of `repo_id` at `revision`, then refuse any other file in the snapshot.
+    Returns the cache directory that was verified, which the caller hands to `from_pretrained` so both read the same entry."""
+    cache_dir = _hf_cache_dir()
+    integrity.require_approved_reference(revision, _APPROVED_REVISIONS[repo_id], what=f"{repo_id} HuggingFace revision")
+    integrity.verify_hf_files(
+        repo_id,
+        revision,
+        cache_dir,
+        filenames,
+        strict_snapshot=True,
+        ignorable_snapshot_files=ignorable,
+    )
+    if executes_remote_code:
+        removed = _purge_executed_code_copies(repo_id, revision)
+        if removed:
+            logger.warning("VF-20: removed the derived executed-code copy %s; transformers rebuilds it from the verified files", removed)
+    return cache_dir
+
 
 class DnaBertEngine:
     """DNABERT-2 variant pathogenicity scorer.
@@ -213,16 +323,28 @@ class DnaBertEngine:
             # Only pin to the reviewed commit when loading the default repo —
             # an operator-supplied model_name (e.g. a local fork) is their
             # own responsibility and a stale pin would just break the load.
-            revision = (
-                _DNABERT2_PINNED_REVISION
-                if self._model_name == "zhihan1996/DNABERT-2-117M"
-                else None
-            )
+            is_default_repo = self._model_name == _DNABERT2_REPO
+            revision = _DNABERT2_PINNED_REVISION if is_default_repo else None
+            extra: dict = {}
+            if is_default_repo:
+                # VF-20: verify every file BEFORE from_pretrained runs -- in particular before transformers imports and executes
+                # the repo's python files (trust_remote_code). A refusal raises CheckpointIntegrityError (handled below).
+                # `local_files_only`: after the verification nothing further is fetched, so only verified bytes are read.
+                extra = {
+                    "cache_dir": _verify_pinned_files(
+                        _DNABERT2_REPO,
+                        _DNABERT2_PINNED_REVISION,
+                        _DNABERT2_PINNED_FILES,
+                        _DNABERT2_IGNORABLE_SNAPSHOT_FILES,
+                        executes_remote_code=True,
+                    ),
+                    "local_files_only": True,
+                }
             self._tokenizer = transformers.AutoTokenizer.from_pretrained(
-                self._model_name, trust_remote_code=True, revision=revision
+                self._model_name, trust_remote_code=True, revision=revision, **extra
             )
             self._model = transformers.AutoModel.from_pretrained(
-                self._model_name, trust_remote_code=True, revision=revision
+                self._model_name, trust_remote_code=True, revision=revision, **extra
             )
             self._model.eval()
             self._model.to(self._device)
@@ -234,6 +356,15 @@ class DnaBertEngine:
                 time.monotonic() - _t0,
             )
             return True
+        except integrity.CheckpointIntegrityError as exc:
+            # VF-20: not "a model that failed to download": the bytes are not the pinned bytes. Nothing was imported or executed.
+            logger.error("REFUSED to load DNABERT-2 (model-file integrity): %s", exc)
+            logger.info(
+                "[AI:DNABERT-2:LOAD] END (integrity refused) model=%s elapsed=%.2fs",
+                self._model_name,
+                time.monotonic() - _t0,
+            )
+            return False
         except Exception as exc:
             logger.error("Failed to load DNABERT-2: %s", exc)
             logger.info(
@@ -350,14 +481,22 @@ class Esm2Engine:
             # size, or a local fork) is their own responsibility, and a
             # stale pin would just break the load (same idiom as
             # DnaBertEngine._load above).
-            revision = (
-                _ESM2_PINNED_REVISION if self._model_name == "facebook/esm2_t12_35M_UR50D" else None
-            )
+            is_default_repo = self._model_name == _ESM2_REPO
+            revision = _ESM2_PINNED_REVISION if is_default_repo else None
+            extra: dict = {}
+            if is_default_repo:
+                # VF-20: the same verification as DNABERT-2 above (and as geper/models/esm2.py), before from_pretrained.
+                extra = {
+                    "cache_dir": _verify_pinned_files(
+                        _ESM2_REPO, _ESM2_PINNED_REVISION, _ESM2_PINNED_FILES, _ESM2_IGNORABLE_SNAPSHOT_FILES
+                    ),
+                    "local_files_only": True,
+                }
             self._tokenizer = transformers.AutoTokenizer.from_pretrained(
-                self._model_name, revision=revision
+                self._model_name, revision=revision, **extra
             )
             self._model = transformers.AutoModel.from_pretrained(
-                self._model_name, revision=revision
+                self._model_name, revision=revision, **extra
             )
             self._model.eval()
             self._model.to(self._device)
@@ -369,6 +508,14 @@ class Esm2Engine:
                 time.monotonic() - _t0,
             )
             return True
+        except integrity.CheckpointIntegrityError as exc:
+            logger.error("REFUSED to load ESM-2 (model-file integrity): %s", exc)
+            logger.info(
+                "[AI:ESM-2:LOAD] END (integrity refused) model=%s elapsed=%.2fs",
+                self._model_name,
+                time.monotonic() - _t0,
+            )
+            return False
         except Exception as exc:
             logger.error("Failed to load ESM-2: %s", exc)
             logger.info(

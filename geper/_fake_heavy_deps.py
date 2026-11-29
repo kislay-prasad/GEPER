@@ -66,6 +66,48 @@ def install() -> None:
     _install_transformers_stub()
 
 
+STUB_VERSION_MARKER = "0.0.0-fake-stub"
+REQUIRE_REAL_ENV = "GEPER_REQUIRE_REAL_HEAVY_DEPS"
+
+
+def active_stubs() -> list[str]:
+    """
+    TST-09: names of the heavy packages that are, right now, this module's fake stubs rather than the real
+    packages (empty when the real ones are installed). Reads `sys.modules` only; never imports anything.
+    """
+    return sorted(
+        name
+        for name in ("torch", "transformers")
+        if getattr(sys.modules.get(name), "__version__", None) == STUB_VERSION_MARKER
+    )
+
+
+def stub_report_header_lines() -> list[str]:
+    """TST-09: the line(s) a pytest header shows, so a stub-backed run is distinguishable from its output alone."""
+    stubs = active_stubs()
+    if not stubs:
+        return ["geper heavy dependencies: real torch/transformers in use (no stub active)"]
+    return [
+        f"geper heavy dependencies: FAKE STUB ACTIVE for {', '.join(stubs)} -- tests that need real tensor "
+        "computation are NOT exercising real model behaviour in this run"
+    ]
+
+
+def stub_guard_message(environ: "dict[str, str]") -> "str | None":
+    """
+    TST-09: when ``GEPER_REQUIRE_REAL_HEAVY_DEPS`` is exactly ``1`` and a stub is active, the message that should abort
+    the session; otherwise None. Opt-in on purpose: a developer without the multi-GB stack still gets stubs, while a run
+    that is supposed to use the real packages (CI) can refuse to report green on stubs.
+    """
+    stubs = active_stubs()
+    if environ.get(REQUIRE_REAL_ENV) == "1" and stubs:
+        return (
+            f"{REQUIRE_REAL_ENV}=1 but fake stubs are active for {', '.join(stubs)}: this run would report results "
+            "without real model dependencies. Install the real packages or unset the variable."
+        )
+    return None
+
+
 def _install_torch_stub() -> None:
     try:
         import torch  # noqa: F401

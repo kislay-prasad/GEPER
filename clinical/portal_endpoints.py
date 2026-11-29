@@ -105,11 +105,13 @@ WHAT IS NOT HERE, AND WHY EACH ABSENCE IS DELIBERATE:
 from __future__ import annotations
 
 import uuid
-from typing import List, Optional
+from typing import List, Literal, Optional, Union
 
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from clinical import password_policy as _password_policy
 from clinical.data_access import (
     GENERIC_AUTH_ERROR,
     AuthenticationError,
@@ -117,8 +119,9 @@ from clinical.data_access import (
     DataAccess,
     NotFoundError,
     PatientSession,
+    portal_report_is_withdrawn,
 )
-from clinical.endpoints import _anonymous_refusal, _clear_session_cookie, _get_data_access
+from clinical.endpoints import _anonymous_refusal, _clear_session_cookie, _credential, _get_data_access
 
 router = APIRouter(prefix="/portal", tags=["portal"])
 
@@ -233,6 +236,41 @@ class PortalReportItem(BaseModel):
     is_retracted: bool
 
 
+# RPT-19 (founder decision, final). What a patient is shown IN PLACE OF a report that has been withdrawn (retracted). ONE fixed text,
+# the same for every withdrawn report: it says the report was withdrawn and is no longer valid and where to turn. It is NOT built
+# from the report, the retraction reason, the retractor, the approver or any finding, so it cannot carry any of them.
+PORTAL_REPORT_WITHDRAWN_NOTICE = (
+    "This report has been withdrawn by the laboratory and is no longer valid. Please do not rely on it. "
+    "Contact the laboratory or your clinician for more information."
+)
+
+
+class PortalWithdrawnReportItem(BaseModel):
+    """
+    DATA-16 / RPT-19. The whole of what a patient is told about a WITHDRAWN report, on the list and on the single read alike.
+
+    FIVE FIELDS AND NO MORE: `status` (always "withdrawn"), the fixed `notice`, and the three non-clinical facts that let the patient
+    recognise WHICH report it was -- its `report_id`, the date it was first released to them and the date it was withdrawn.
+    There is NO order id, no `is_retracted` flag (the status says it), no classification, variant, gene, interpretation text, hash,
+    approver, retractor, reason or replacement id. The model has no field for any of them, and the handlers build it from the
+    three facts and the constant above, never from the report row.
+    """
+
+    status: Literal["withdrawn"] = "withdrawn"
+    report_id: str
+    released_at: str
+    withdrawn_at: str
+    notice: str = PORTAL_REPORT_WITHDRAWN_NOTICE
+
+
+def _withdrawn_item(item: dict) -> PortalWithdrawnReportItem:
+    return PortalWithdrawnReportItem(
+        report_id=str(item["report_id"]),
+        released_at=item["released_at"].isoformat(),
+        withdrawn_at=item["withdrawn_at"].isoformat(),
+    )
+
+
 class PortalTrendPoint(BaseModel):
     """
     One point in the patient's own report series (w136).
@@ -285,7 +323,7 @@ class PortalTrendPoint(BaseModel):
 def _presented_patient_session_id(
     authorization: str = Header(default=""),
     clinical_patient_session: str = Cookie(default="", alias=_PATIENT_SESSION_COOKIE),
-) -> uuid.UUID:
+):
     """
     The opaque patient session id the caller presented, or 401 — AND NOTHING
     ELSE HAPPENS HERE. w132 fix B, the patient mirror of
@@ -305,31 +343,28 @@ def _presented_patient_session_id(
         raw = authorization[len("bearer ") :].strip()
     if not raw:
         raise _anonymous_refusal()
-
-    try:
-        return uuid.UUID(raw)
-    except ValueError:
-        raise _anonymous_refusal()
+    return _credential(raw)
 
 
-def _get_patient_session(
-    session_id: uuid.UUID = Depends(_presented_patient_session_id),
+PASSWORD_CHANGE_REQUIRED = "password_change_required"
+
+
+def _get_patient_session_password_change_allowed(
+    session_id=Depends(_presented_patient_session_id),
     dao: DataAccess = Depends(_get_data_access),
 ) -> PatientSession:
     """
-    FastAPI dependency: the authenticated PATIENT session, or 401.
+    FastAPI dependency: the authenticated PATIENT session, or 401 -- and nothing else (it does not look at `password_reset_required`).
 
-    A DELIBERATE MIRROR of `_get_session`, against `patient_session_valid` and
-    a different cookie. EVERY FAILURE RETURNS THE SAME MESSAGE — the identical
-    `GENERIC_AUTH_ERROR` constant staff authentication uses, so a malformed id,
-    an unknown id, an expired one, a terminated one, AND A PERFECTLY VALID
-    STAFF SESSION ID are indistinguishable to the caller.
+    A DELIBERATE MIRROR of `_get_session_password_change_allowed`, against `patient_session_valid` and a different cookie. EVERY FAILURE
+    RETURNS THE SAME MESSAGE -- the identical `GENERIC_AUTH_ERROR` constant staff authentication uses, so a malformed id, an unknown
+    id, an expired one, a terminated one, AND A PERFECTLY VALID STAFF SESSION ID are indistinguishable to the caller. That last one
+    matters: a portal that answered differently for a valid staff session id would confirm that the id names a real session somewhere.
 
-    That last one matters: a portal that answered differently for a valid staff
-    session id would confirm that the id names a real session somewhere.
+    AUTH-14: used by exactly two routes -- `POST /portal/password` and `POST /portal/logout` -- and by `_get_patient_session`. A patient
+    whose password an Administrator chose may do nothing else until they have replaced it.
 
-    `_get_session` IS NOT IMPORTED AND IS NOT WIDENED. This function exists so
-    that it does not have to be.
+    `_get_session` IS NOT IMPORTED AND IS NOT WIDENED. This function exists so that it does not have to be.
     """
     try:
         return dao.patient_session_valid(session_id)
@@ -337,8 +372,30 @@ def _get_patient_session(
         raise _anonymous_refusal()
 
 
+def _get_patient_session(
+    patient_session: PatientSession = Depends(_get_patient_session_password_change_allowed),
+    dao: DataAccess = Depends(_get_data_access),
+) -> PatientSession:
+    """
+    FastAPI dependency: the authenticated PATIENT session whose login may use the portal normally, or 401, or 403 `password_change_required`.
+
+    AUTH-14 (founder decision): enforced password reset before normal access, centrally, for the portal. When the patient login's
+    `password_reset_required` is set the answer is 403 with the fixed body `password_change_required` and the route body never runs.
+    The flag is read from the patient's own `patient_logins` row by a separate read (`patient_session_valid` itself still reads only
+    the sessions tables, the w133 ruling). A no-op while the policy pin is off (the older suites).
+    """
+    if _password_policy.PASSWORD_POLICY_ENFORCED:
+        try:
+            required = dao.patient_password_change_required(patient_session)
+        except AuthenticationError:
+            raise _anonymous_refusal()
+        if required:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=PASSWORD_CHANGE_REQUIRED)
+    return patient_session
+
+
 @router.get("/me", response_model=PortalPatientResponse, summary="The authenticated patient's own record")
-async def get_my_record(
+def get_my_record(
     patient_session: PatientSession = Depends(_get_patient_session),
     dao: DataAccess = Depends(_get_data_access),
 ) -> PortalPatientResponse:
@@ -365,7 +422,7 @@ async def get_my_record(
 
 
 @router.get("/me/tests", response_model=List[PortalOrderItem], summary="The authenticated patient's own test orders")
-async def list_my_tests(
+def list_my_tests(
     patient_session: PatientSession = Depends(_get_patient_session),
     dao: DataAccess = Depends(_get_data_access),
 ) -> List[PortalOrderItem]:
@@ -393,14 +450,17 @@ async def list_my_tests(
 
 @router.get(
     "/me/reports",
-    response_model=List[PortalReportItem],
-    summary="The authenticated patient's own RELEASED reports",
+    response_model=List[Union[PortalReportItem, PortalWithdrawnReportItem]],
+    summary="The authenticated patient's own RELEASED reports (a withdrawn report is a notice item)",
 )
-async def list_my_reports(
+def list_my_reports(
     patient_session: PatientSession = Depends(_get_patient_session),
     dao: DataAccess = Depends(_get_data_access),
-) -> List[PortalReportItem]:
+) -> List[Union[PortalReportItem, PortalWithdrawnReportItem]]:
     """
+    DATA-16 / RPT-19: a report that has been WITHDRAWN (retracted) is listed as a `PortalWithdrawnReportItem` -- the fixed notice and
+    the report id and two dates, nothing else. Every other report is exactly the `PortalReportItem` it always was.
+
     NO IDENTIFIER OF ANY KIND. Same shape as `list_my_tests`, same reason: a
     caller has no way to name a patient, so an invented one is ignored by
     construction rather than by a check somebody has to remember to write.
@@ -420,7 +480,9 @@ async def list_my_reports(
         raise _anonymous_refusal()
 
     return [
-        PortalReportItem(
+        _withdrawn_item(r)
+        if portal_report_is_withdrawn(r)
+        else PortalReportItem(
             report_id=str(r["report_id"]),
             order_id=str(r["order_id"]),
             released_at=r["released_at"].isoformat(),
@@ -437,13 +499,19 @@ async def list_my_reports(
 @router.get(
     "/me/reports/{report_id}",
     response_model=PortalReportItem,
-    summary="One RELEASED report of the authenticated patient's own",
+    summary="One RELEASED report of the authenticated patient's own (410 with the withdrawal notice once it is withdrawn)",
+    responses={
+        410: {
+            "model": PortalWithdrawnReportItem,
+            "description": "The report has been withdrawn and is no longer valid: the fixed notice, and nothing of the report",
+        }
+    },
 )
-async def get_my_report(
+def get_my_report(
     report_id: str,
     patient_session: PatientSession = Depends(_get_patient_session),
     dao: DataAccess = Depends(_get_data_access),
-) -> PortalReportItem:
+) -> Union[PortalReportItem, JSONResponse]:
     """
     THE ONE ROUTE ON THIS SURFACE THAT TAKES AN IDENTIFIER FROM THE CALLER,
     and it is a RESOURCE identifier, never an IDENTITY one. The patient is
@@ -483,6 +551,12 @@ async def get_my_report(
     except (NotFoundError, AuthorizationError):
         raise _anonymous_refusal()
 
+    if portal_report_is_withdrawn(report):
+        # DATA-16 / RPT-19. 410 GONE with the SAME fixed notice item the list carries, whether the id was typed, bookmarked or
+        # followed from a link issued before the withdrawal. Nothing of the report is in it, and the access has been audited
+        # by the data layer. It is reachable only for the caller's OWN report: every other id is the anonymous refusal above.
+        return JSONResponse(status_code=status.HTTP_410_GONE, content=_withdrawn_item(report).model_dump(mode="json"))
+
     return PortalReportItem(
         report_id=str(report["report_id"]),
         order_id=str(report["order_id"]),
@@ -496,7 +570,7 @@ async def get_my_report(
     response_model=List[PortalTrendPoint],
     summary="The authenticated patient's own released reports AS A SERIES",
 )
-async def list_my_trends(
+def list_my_trends(
     patient_session: PatientSession = Depends(_get_patient_session),
     dao: DataAccess = Depends(_get_data_access),
 ) -> List[PortalTrendPoint]:
@@ -549,8 +623,8 @@ async def list_my_trends(
         401: {"description": "Not authenticated"},
     },
 )
-async def patient_logout(
-    patient_session: PatientSession = Depends(_get_patient_session),
+def patient_logout(
+    patient_session: PatientSession = Depends(_get_patient_session_password_change_allowed),  # AUTH-14: may log out while required
     dao: DataAccess = Depends(_get_data_access),
 ) -> Response:
     """

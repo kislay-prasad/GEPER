@@ -69,6 +69,7 @@ from config import CONFIG
 from models.base_model import BaseGenomicModel
 from utils.auto_install import PackageCheckStatus, check_pip_package_availability, ensure_pip_package_available
 from utils.device_utils import get_cuda_compute_capability
+from pipeline.models import checkpoint_integrity as integrity
 from utils.exceptions import ModelLoadError
 
 # FlashAttention-2's CUDA backend requires Ampere or newer (compute
@@ -79,6 +80,15 @@ from utils.exceptions import ModelLoadError
 # instead. `evo2` depends on flash-attn directly for its
 # StripedHyena-2 attention kernels, so this floor is evo2's floor too.
 _MIN_FLASH_ATTN_COMPUTE_CAPABILITY = (8, 0)
+
+
+# variant -> (HuggingFace repo, immutable revision, weights file). The manifest ids are `hf:<repo>:<file>` (see
+# pipeline/models/checkpoint_manifest.json; tests keep these equal). Revision 074097e9 is the tip of `main` of arcinstitute/evo2_7b_base
+# as of 2026-11-29; the weights file's LFS oid has not changed since it was uploaded (commit e88bdccc, 2025-02-16).
+EVO2_PINNED_WEIGHTS = {
+    "evo2_7b_base": ("arcinstitute/evo2_7b_base", "074097e9dc788e8bfe045d6495b9f6153a7c6bfc", "evo2_7b_base.pt"),
+}
+APPROVED_EVO2_REVISIONS = frozenset(revision for _repo, revision, _file in EVO2_PINNED_WEIGHTS.values())
 
 
 class Evo2Model(BaseGenomicModel):
@@ -181,6 +191,11 @@ class Evo2Model(BaseGenomicModel):
         from evo2 import Evo2
 
         variant = CONFIG.models.EVO2_VARIANT
+        # PIPE-12 (closure W4): only a variant listed in EVO2_PINNED_WEIGHTS is loaded; any other variant has no manifest entry and is
+        # refused before anything is fetched. The weights file (a torch pickle) is fetched by GEPER itself at the pinned immutable
+        # revision (never by the evo2 package), verified against the manifest on EVERY load, and only then handed to the package through
+        # `local_path`, so the package never downloads or opens a file GEPER has not checked.
+        weights_path = self._verified_weights_path(variant)
         # The Evo2 wrapper object itself is directly callable
         # (`evo2_model(input_ids, ...)`) and is not itself a plain
         # nn.Module (no named_parameters()/named_buffers()), so it's
@@ -189,10 +204,37 @@ class Evo2Model(BaseGenomicModel):
         # self.model/self.tokenizer are still set (to the wrapper and
         # its tokenizer) so any generic logging elsewhere in the base
         # class has something real to point at.
-        self._evo2 = Evo2(variant)
+        self._evo2 = Evo2(variant, local_path=weights_path)
         self.model = self._evo2
         self.tokenizer = self._evo2.tokenizer
         self._dtype = torch.bfloat16
+
+    @staticmethod
+    def _verified_weights_path(variant: str) -> str:
+        """Fetches (if absent) and verifies the pinned weights of `variant`; returns the verified local path. Raises
+        `CheckpointNotPinnedError` for any variant that is not pinned (before any network access) and a `CheckpointIntegrityError`
+        subclass when the bytes are not the pinned bytes."""
+        pin = EVO2_PINNED_WEIGHTS.get(variant)
+        if pin is None:
+            raise integrity.CheckpointNotPinnedError(
+                f"Evo 2 variant '{variant}' has no pinned weights in pipeline/models/checkpoint_manifest.json (pinned: "
+                f"{sorted(EVO2_PINNED_WEIGHTS)}): refusing to download or load it. Pin it through the reviewed procedure in "
+                "docs/MODEL_CHECKPOINT_INTEGRITY.md."
+            )
+        repo_id, revision, filename = pin
+        integrity.require_approved_reference(revision, APPROVED_EVO2_REVISIONS, what="Evo 2 HuggingFace revision")
+        integrity.verify_hf_files(repo_id, revision, CONFIG.CACHE_DIR, (filename,))
+        from huggingface_hub import hf_hub_download
+
+        return str(
+            hf_hub_download(
+                repo_id=repo_id,
+                filename=filename,
+                revision=revision,
+                cache_dir=str(CONFIG.CACHE_DIR),
+                local_files_only=True,
+            )
+        )
 
     def _verify_materialized(self) -> None:
         # See _load_impl: the Evo2 wrapper is not an nn.Module, so the

@@ -69,3 +69,22 @@ pyotp==2.10.0
 # `default_secret_cipher()` returns None and the import is never reached -- the
 # same measurement that job's own comment already records.
 cryptography==50.0.2
+
+# ── The final signed report (RPT-01) ─────────────────────────────────────────
+# The service renders the FINAL results JSON and both PDFs itself after sign-off (clinical/final_report.py runs
+# geper/report/final_render_cli.py in a separate process). These are what that renderer imports beyond the packages above:
+# reportlab (the PDF writer), Pillow (the header logo is cropped before use) and requests (imported at module level by the
+# gnomAD provider the report stack loads; no request is made while rendering). The renderer's own source is copied into the
+# image by explicit file name (see clinical/Dockerfile.slim); this declares only what it needs from PyPI. Versions are the
+# ones the clinical suite's real-renderer test ran against. Their transitive packages are pinned in requirements.lock.
+reportlab==5.1.2
+Pillow==13.0.0
+requests==2.34.2
+
+# ── The final-artefact object store (D-07) ──────────────────────────────────
+# The FINAL signed artefacts live in immutable, versioned object storage with object lock (clinical/artifact_store.py); Amazon S3 is the
+# first provider. boto3 is imported lazily by S3ObjectStore, so a deployment that does not configure the store never touches it. It is
+# declared and locked here because a dependency that is not declared will be absent somewhere. Only S3 is supported: no other
+# S3-compatible or on-premises provider is claimed until the provider contract (scripts/run_artifact_store_contract.py) has passed
+# against it. Its own transitive packages (botocore, jmespath, s3transfer, python-dateutil, six) are pinned in requirements.lock.
+boto3==1.44.13

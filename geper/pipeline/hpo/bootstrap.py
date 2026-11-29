@@ -10,7 +10,7 @@ configured, this fetches HPO's own official
 Unlike ClinGen's two downloads (which both needed a preamble-skipping
 parser -- see that module's docstring), this file is a plain TSV with
 a single header row and no preamble, verified live against
-http://purl.obolibrary.org/obo/hp/hpoa/genes_to_phenotype.txt during
+https://purl.obolibrary.org/obo/hp/hpoa/genes_to_phenotype.txt during
 development (332,600+ rows, header
 `ncbi_gene_id  gene_symbol  hpo_id  hpo_name  frequency  disease_id`).
 
@@ -53,8 +53,34 @@ def genes_to_phenotype_cache_path() -> str:
     return os.path.join(_cache_dir(), _CACHE_FILENAME)
 
 
+def _cache_matches_its_recorded_hash(path: str) -> bool:
+    """
+    OPS-N02. The download records the SHA-256 of what it fetched in the provenance sidecar. Before a cached file is TRUSTED
+    again (reused as fresh, or used as the stale fallback), it must still hash to that value: a file that was truncated, edited or
+    swapped on disk since it was fetched is not used. A cache with no sidecar or no recorded hash (provisioned by hand, or from
+    before this check) cannot be checked and is accepted exactly as before.
+    """
+    from pipeline.provenance import compute_file_sha256, read_dataset_provenance_sidecar
+
+    sidecar = read_dataset_provenance_sidecar(path)
+    if not sidecar or sidecar.get("hash_algorithm") != "sha256" or not sidecar.get("content_hash"):
+        return True
+    try:
+        actual = compute_file_sha256(path)
+    except OSError:
+        return False
+    if actual != sidecar["content_hash"]:
+        logger.warning(
+            f"HPO dataset cache '{path}' no longer matches the SHA-256 recorded when it was fetched; not using it."
+        )
+        return False
+    return True
+
+
 def _is_fresh(path: str) -> bool:
     if not os.path.exists(path) or os.path.getsize(path) == 0:
+        return False
+    if not _cache_matches_its_recorded_hash(path):
         return False
     age_hours = (time.time() - os.path.getmtime(path)) / 3600.0
     return age_hours < CONFIG.hpo.AUTO_FETCH_TTL_HOURS
@@ -67,6 +93,12 @@ def _download(url: str, dest_path: str) -> bool:
     partially-written cache file if this process is killed mid-download.
     Returns whether it succeeded; never raises.
     """
+    if not str(url).lower().startswith("https://"):
+        # OPS-N02: this file feeds phenotype evidence and is parsed without a hash, so a plain-HTTP fetch (anyone on the path
+        # can substitute it) is refused rather than trusted. The default is https; an operator who really needs another
+        # scheme must provision the file themselves (provider.py reads a local path).
+        logger.warning(f"HPO dataset fetch refused: '{url}' is not an https URL.")
+        return False
     try:
         response = requests.get(url, timeout=CONFIG.hpo.AUTO_FETCH_TIMEOUT_SECS)
         response.raise_for_status()
@@ -118,7 +150,7 @@ def ensure_genes_to_phenotype_file() -> Optional[str]:
     # Fetch failed -- an existing stale copy is still better than
     # nothing (HPO releases roughly monthly; a week-old file is far
     # more useful than silently returning "not found" for every gene).
-    if os.path.exists(dest_path) and os.path.getsize(dest_path) > 0:
+    if os.path.exists(dest_path) and os.path.getsize(dest_path) > 0 and _cache_matches_its_recorded_hash(dest_path):
         logger.warning(f"Using stale cached HPO dataset at '{dest_path}' after a failed refresh.")
         record_stale_fallback(source="HPO (gene-to-phenotype)", path=dest_path, reason="failed refresh")
         return dest_path

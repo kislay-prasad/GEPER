@@ -1,0 +1,72 @@
+#!/bin/bash
+# Logical backup/restore rehearsal on a SEPARATE fresh PG16 cluster (port 54372) with NO clinical roles at start.
+. /tmp/claude-0/-home-user-GEPER/8416f4ea-02fc-517a-b82d-6729309942d3/scratchpad/verify/v3/env.sh
+cd /home/user/GEPER
+export PGPASSWORD=stabpw16; B=/usr/lib/postgresql/16/bin; P=54372; H="-h 127.0.0.1 -p $P -U postgres"
+ADMIN_DSN() { echo "postgresql://postgres:stabpw16@127.0.0.1:$P/$1"; }
+t(){ s=$(date +%s.%N); "$@"; rc=$?; e=$(date +%s.%N); printf "  [rc=%s %.2fs]\n" $rc $(echo "$e - $s" | bc); return $rc; }
+verify(){ CLINICAL_BOOTSTRAP_DSN=$(ADMIN_DSN $1) $PY -m clinical.migrate --verify 2>&1 | sed 's/^/    /'; echo "    exit: ${PIPESTATUS[0]}"; }
+status(){ CLINICAL_BOOTSTRAP_DSN=$(ADMIN_DSN $1) $PY -m clinical.migrate --status 2>&1 | sed 's/^/    /'; }
+snapcmp(){ $PY $V3/snap.py "$(ADMIN_DSN $1)" $V3/bk/snap_$1.json >/dev/null && $PY $V3/snapdiff.py $V3/snap_src.json $V3/bk/snap_$1.json "${@:2}" | sed 's/^/    /'; }
+dbs(){ psql $H -Atc "select datname from pg_database where datname like 'v3_%' order by 1" | tr '\n' ' '; echo; }
+
+echo "### S1 restore into a fresh cluster that has NO clinical roles (pg_restore, no --exit-on-error)"
+echo "roles present at start:"; psql $H -Atc "select rolname from pg_roles where rolname like 'clinical%'" | sed 's/^/    /'; echo "    (none above = none)"
+psql $H -qc "CREATE DATABASE v3_s1"
+t $B/pg_restore $H -d v3_s1 $V3/bk/src.dump > $V3/bk/s1.out 2>&1; echo "  errors ignored by pg_restore: $(grep -c 'error:' $V3/bk/s1.out)"; grep -E "error:|errors ignored" $V3/bk/s1.out | sed 's/^/    /' | sort | uniq -c | sort -rn | head -8
+echo "  (with --exit-on-error:)"; psql $H -qc "CREATE DATABASE v3_s1b"
+t $B/pg_restore $H -d v3_s1b --exit-on-error $V3/bk/src.dump 2>&1 | head -4 | sed 's/^/    /'
+
+echo; echo "### S2 documented procedure: bootstrap roles, pg_restore --exit-on-error, verify (before and after the TEMPORARY step)"
+CLINICAL_BOOTSTRAP_DSN=$(ADMIN_DSN postgres) CLINICAL_APP_PASSWORD=v3app-pass CLINICAL_RETENTION_PASSWORD=v3ret-pass CLINICAL_WEB_PASSWORD=v3web-pass CLINICAL_WORKER_PASSWORD=v3wrk-pass CLINICAL_AUTH_PASSWORD=v3auth-pass $PY -m clinical.bootstrap 2>&1 | sed 's/^/    /'
+psql $H -qc "CREATE DATABASE v3_s2"
+t $B/pg_restore $H -d v3_s2 --exit-on-error $V3/bk/src.dump
+echo "  verify BEFORE the TEMPORARY step:"; verify v3_s2
+echo "  PUBLIC TEMPORARY on restored db:"; psql $H -d v3_s2 -Atc "select exists(select 1 from aclexplode((select coalesce(datacl, acldefault('d', datdba)) from pg_database where datname=current_database())) a where a.grantee=0 and a.privilege_type='TEMPORARY')" | sed 's/^/    /'
+echo "  documented step 4:"; psql $H -d v3_s2 -v ON_ERROR_STOP=1 -q <<'SQL' | sed 's/^/    /'
+SELECT format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC, clinical_app, clinical_retention', current_database()) \gexec
+SQL
+echo "  verify AFTER the TEMPORARY step:"; verify v3_s2
+echo "  snapshot comparison source vs v3_s2 (ignoring server_version):"; snapcmp v3_s2 server_version
+echo "  does the restored DB accept a clinical_app login? (clinical_app password was reset by bootstrap)"
+PGPASSWORD=v3app-pass psql -h 127.0.0.1 -p $P -U clinical_app -d v3_s2 -Atc "select 'clinical_app login ok', count(*) from patients" 2>&1 | sed 's/^/    /'
+echo "  clinical_app cannot UPDATE/DELETE audit_log:"; PGPASSWORD=v3app-pass psql -h 127.0.0.1 -p $P -U clinical_app -d v3_s2 -Atc "delete from audit_log" 2>&1 | sed 's/^/    /'
+
+echo; echo "### S3 plain SQL dump restored with psql -v ON_ERROR_STOP=1 (the dump contains CREATE DATABASE v3_src)"
+t psql $H -d postgres -v ON_ERROR_STOP=1 -q -f $V3/bk/src_plain.sql > $V3/bk/s3.out 2>&1; tail -2 $V3/bk/s3.out | sed 's/^/    /'
+echo "  verify:"; verify v3_src; echo "  snapshot comparison:"; snapcmp v3_src server_version
+
+echo; echo "### S4 pg_restore --create (-C) from the --create dump, database must not exist"
+psql $H -qc "DROP DATABASE v3_src WITH (FORCE)"
+t $B/pg_restore $H -d postgres --create --exit-on-error $V3/bk/src_create.dump
+echo "  verify:"; verify v3_src; echo "  PUBLIC TEMPORARY after --create restore:"; psql $H -d v3_src -Atc "select exists(select 1 from aclexplode((select coalesce(datacl, acldefault('d', datdba)) from pg_database where datname=current_database())) a where a.grantee=0 and a.privilege_type='TEMPORARY')" | sed 's/^/    /'
+echo "  snapshot comparison:"; snapcmp v3_src server_version
+
+echo; echo "### S5 FAILURE INJECTION"
+SZ=$(stat -c %s $V3/bk/src.dump)
+head -c $((SZ/2)) $V3/bk/src.dump > $V3/bk/trunc_half.dump
+head -c $((SZ-300)) $V3/bk/src.dump > $V3/bk/trunc_tail.dump
+python3 - <<PY
+b=bytearray(open("$V3/bk/src.dump","rb").read()); i=len(b)//3
+for k in range(i,i+64): b[k]^=0xFF
+open("$V3/bk/corrupt_mid.dump","wb").write(b)
+PY
+head -c $(( $(stat -c %s $V3/bk/src_plain.sql)/2 )) $V3/bk/src_plain.sql > $V3/bk/trunc_plain.sql
+for f in trunc_half.dump trunc_tail.dump corrupt_mid.dump; do
+  echo "  -- pg_restore of $f ($(stat -c %s $V3/bk/$f) of $SZ bytes), --exit-on-error:"
+  psql $H -qc "DROP DATABASE IF EXISTS v3_f WITH (FORCE)" -c "CREATE DATABASE v3_f"
+  $B/pg_restore $H -d v3_f --exit-on-error $V3/bk/$f > $V3/bk/f.out 2>&1; rc=$?; echo "    exit code: $rc"; head -3 $V3/bk/f.out | sed 's/^/    /'
+  echo "    tables restored in v3_f: $(psql $H -d v3_f -Atc "select count(*) from pg_tables where schemaname='public'")  rows in patients: $(psql $H -d v3_f -Atc 'select count(*) from patients' 2>&1 | head -1)"
+  echo "    migrate --verify on the failed restore:"; verify v3_f | tail -4
+done
+echo "  -- pg_restore of corrupt_mid.dump WITHOUT --exit-on-error (the dangerous default): "
+psql $H -qc "DROP DATABASE IF EXISTS v3_f WITH (FORCE)" -c "CREATE DATABASE v3_f"
+$B/pg_restore $H -d v3_f $V3/bk/corrupt_mid.dump > $V3/bk/f.out 2>&1; echo "    exit code: $?"; head -3 $V3/bk/f.out | sed 's/^/    /'
+echo "    migrate --verify on that:"; verify v3_f | tail -4
+echo "  -- psql -v ON_ERROR_STOP=1 of a TRUNCATED plain dump:"
+psql $H -qc "DROP DATABASE IF EXISTS v3_src WITH (FORCE)"
+psql $H -d postgres -v ON_ERROR_STOP=1 -q -f $V3/bk/trunc_plain.sql > $V3/bk/f2.out 2>&1; echo "    exit code: $?"; tail -2 $V3/bk/f2.out | sed 's/^/    /'
+echo "    verify on the partially restored db:"; verify v3_src | tail -4
+echo "  -- restore into a NON-EMPTY database (v3_s2) with --exit-on-error:"
+$B/pg_restore $H -d v3_s2 --exit-on-error $V3/bk/src.dump > $V3/bk/f3.out 2>&1; echo "    exit code: $?"; head -2 $V3/bk/f3.out | sed 's/^/    /'
+echo; dbs

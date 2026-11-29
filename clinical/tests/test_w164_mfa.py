@@ -1086,6 +1086,9 @@ class TestMigration0006IsCheckable:
         from clinical import migrate
         from clinical.tests.migration_db import connect, scratch_database
 
+        # TST-N13: the snapshot is taken BEFORE the copy-and-strip. The assertion below used to compare the directory with itself
+        # (always true), so a bug that edited the real migrations directory would have passed.
+        real_before = {p.name: p.read_bytes() for p in migrate.MIGRATIONS_DIR.iterdir() if p.is_file()}
         directory = tmp_path / "migrations"
         directory.mkdir(parents=True)
         for path in sorted(migrate.MIGRATIONS_DIR.iterdir()):
@@ -1098,9 +1101,7 @@ class TestMigration0006IsCheckable:
         target.write_text(stripped + "\n", encoding="utf-8")
 
         silent = migrate.discover(directory)
-        assert {p.name: p.read_bytes() for p in migrate.MIGRATIONS_DIR.iterdir() if p.is_file()} == {
-            p.name: p.read_bytes() for p in migrate.MIGRATIONS_DIR.iterdir() if p.is_file()
-        }
+        assert {p.name: p.read_bytes() for p in migrate.MIGRATIONS_DIR.iterdir() if p.is_file()} == real_before
         with scratch_database("w164_silent") as dsn, connect(dsn) as connection:
             with pytest.raises(migrate.MigrationNotVerifiable) as raised:
                 migrate.migrate(connection, silent)

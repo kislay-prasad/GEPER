@@ -1,0 +1,8 @@
+import json, sys, os, hashlib
+from clinical import final_report
+os.environ["GEPER_REPORT_ROOT"]="/tmp/v3_slimtree/app/geper"
+p=json.load(open(sys.argv[1]))
+r=final_report.render_final_report(p)
+out=sys.argv[2]; os.makedirs(out,exist_ok=True)
+for n,b in (("signed_results.json",r.results_json),("full.pdf",r.full_pdf),("short.pdf",r.short_pdf)): open(os.path.join(out,n),"wb").write(b)
+print(sys.executable, "content_hash", r.content_hash[:16], r.renderer_version, {n:(len(b),hashlib.sha256(b).hexdigest()[:12]) for n,b in (("json",r.results_json),("full",r.full_pdf),("short",r.short_pdf))})

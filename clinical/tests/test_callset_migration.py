@@ -76,7 +76,11 @@ def _public_has_temp(connection) -> bool:
 class TestOrderAndDependencies:
     def test_0010_is_the_next_version_after_0009(self):
         versions = [m.version for m in migrate.discover()]
-        assert versions == sorted(versions) and versions[-3:] == [9, 10, 11]  # 0011 (the consents index) follows
+        assert versions == sorted(versions) and versions[8:11] == [
+            9,
+            10,
+            11,
+        ]  # 0011 (the consents index) follows; later migrations may follow it
         assert {m.version: m.name for m in migrate.discover()}[10] == "call_sets"
 
     def test_it_declares_its_own_post_conditions(self):
@@ -150,7 +154,88 @@ class TestOwnershipAndPrivileges:
                 cur.execute(
                     "SELECT p.proname FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef ORDER BY 1"
                 )
-                assert [r[0] for r in cur.fetchall()] == ["call_sets_require_redaction_audit"]
+                # DATA-11 (migration 0022, founder-approved): the database-authenticated tenant isolation adds a small, named set of
+                # SECURITY DEFINER functions (session minting, the tenant binders, session refresh and end). They are pinned here
+                # by name so a tenth cannot appear unnoticed; each pins its search_path and none is executable by PUBLIC
+                # (clinical/tests/test_stab_data11_database_authenticated_isolation.py).
+                # DATA-11 cutover (migration 0023) adds the tenant-bound session-administration functions, the retention binder and
+                # the worker's organisation list; the final closure adds the hash-taking binders, worker jobs and the authenticator's session-ending
+                # functions; the list stays pinned by name for the same reason.
+                # MIGRATION 0024 (hospital onboarding, design docs/review/ONBOARDING_DESIGN.md 2b/6) adds 38 more (31 -> 69; the 38th, platform_operator_is_bound, is WP1b's
+                # read-policy predicate): the platform plane, the tenant
+                # invitation functions and the authenticator's activation functions, plus 8 internal helpers; each is pinned by name, role-by-role, in
+                # clinical/tests/test_onb_db_privileges.py, and a function nobody classified fails there.
+                assert [r[0] for r in cur.fetchall()] == [
+                    "_invitation_expire_stale",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
+                    "_operator_bind",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
+                    "_organisation_apply_patch",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
+                    "_platform_audit",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
+                    "_platform_operator",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
+                    "_platform_operator_admin",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
+                    "_tenant_admin",
+                    "_tenant_bind",
+                    "auth_invitation_activate",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "auth_invitation_lookup",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "auth_password_reset_complete",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "auth_patient_sessions_end_login",
+                    "auth_recovery_request_details",  # 0023 (VF-14): custodian 1's recorded attestation for an MFA recovery, the one audit row the authenticator reads
+                    "auth_role_assignments",  # 0023 (VF-14): the authenticator's one narrow read of a user's roles; it holds no privilege on the table
+                    "auth_sessions_end_user",
+                    "bind_retention_tenant",
+                    "bind_system_tenant",
+                    "bind_tenant",
+                    "bind_tenant_by_hash",
+                    "bound_principal",
+                    "bound_tenant",
+                    "call_sets_require_redaction_audit",
+                    "mint_patient_session",
+                    "mint_session",
+                    "platform_audit_login_failure",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_bind_session",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_bootstrap_create_operator",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_invite_initial_administrator",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_mint_session",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_operator_activate",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_operator_approve",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_operator_change_password",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_operator_is_bound",  # 0024 as amended by WP1b: the predicate of the platform role's read policies (EXECUTE for clinical_platform only; pinned in test_onb_db_privileges.py)
+                    "platform_operator_issue_activation",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_operator_propose",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_operator_recovery_approve",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_operator_recovery_request",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_operator_set_disabled",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_organisation_request_reactivation",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_register_organisation",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_revoke_invitation",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_rotate_invitation",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_session_end",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_session_touch",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_set_organisation_status",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_update_organisation",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "provisioning_may_insert",  # 0023 (V1 finding R-7): admits a provisioning INSERT only for an organisation with no users / assignments yet
+                    "purge_operator_binding",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
+                    "purge_tenant_binding",
+                    "retention_policy_schedule",
+                    "session_end",
+                    "session_end_by_hash",
+                    "session_patient_by_hash",
+                    "session_touch",
+                    "session_touch_by_hash",
+                    "sessions_require_active_organisation",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
+                    "tenant_invitation_create",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "tenant_invitation_revoke",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "tenant_invitation_rotate",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "tenant_organisation_update_profile",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "tenant_password_reset_invite",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "tenant_patient_sessions_terminate_login",
+                    "tenant_session_terminate",
+                    "tenant_sessions_terminate_all",
+                    "tenant_sessions_terminate_user",
+                    "tenant_totp_enrol",
+                    "worker_active_organisations",
+                    "worker_job_bind",
+                    "worker_job_end",
+                ]
             for role in ("clinical_app", "clinical_retention"):
                 assert (
                     _scalar(
@@ -183,15 +268,18 @@ class TestOwnershipAndPrivileges:
     def test_the_application_roles_hold_exactly_the_documented_table_grants(self, migrated):
         with connect(migrated) as c:
             for t in NEW_TABLES:
-                # call_sets is granted INSERT column by column (every column but the generated `seq`)
-                assert _scalar(c, "SELECT has_table_privilege('clinical_app', %s, 'INSERT')", (f"public.{t}",)) is (
-                    t != "call_sets"
-                )
-                assert _scalar(c, "SELECT has_table_privilege('clinical_app', %s, 'SELECT')", (f"public.{t}",)) is True
-                for priv in ("UPDATE", "DELETE", "TRUNCATE"):
-                    assert (
-                        _scalar(c, "SELECT has_table_privilege('clinical_app', %s, %s)", (f"public.{t}", priv)) is False
-                    ), (t, priv)
+                # DATA-11 cutover: "the application" is the request role and the worker; the legacy `clinical_app` holds nothing here.
+                for role in ("clinical_web", "clinical_worker"):
+                    # call_sets is granted INSERT column by column (every column but the generated `seq`)
+                    assert _scalar(c, "SELECT has_table_privilege(%s, %s, 'INSERT')", (role, f"public.{t}")) is (
+                        t != "call_sets"
+                    )
+                    assert _scalar(c, "SELECT has_table_privilege(%s, %s, 'SELECT')", (role, f"public.{t}")) is True
+                    for priv in ("UPDATE", "DELETE", "TRUNCATE"):
+                        assert (
+                            _scalar(c, "SELECT has_table_privilege(%s, %s, %s)", (role, f"public.{t}", priv)) is False
+                        ), (role, t, priv)
+                assert _scalar(c, "SELECT has_table_privilege('clinical_app', %s, 'SELECT')", (f"public.{t}",)) is False
                 for priv in ("INSERT", "DELETE", "TRUNCATE"):
                     assert (
                         _scalar(c, "SELECT has_table_privilege('clinical_retention', %s, %s)", (f"public.{t}", priv))

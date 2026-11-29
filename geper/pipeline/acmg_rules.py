@@ -50,7 +50,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple, cast
 
 from config import CONFIG
-from utils.clinvar_records import conflict_clause, context_clause
+from utils.clinvar_records import conflict_clause, context_clause, lookup_failure_detail
 from pipeline.gnomad.models import POPULATION_LABELS
 from pipeline.hgvs_utils import is_mitochondrial_chrom
 from pipeline.interpretation_outcome import determine_interpretation_outcome, determine_review_required_reasons
@@ -3325,6 +3325,13 @@ class ACMGRuleEngine:
         """
         if not clinvar_result:
             return "no ClinVar record was found for this exact variant."
+        failure = lookup_failure_detail(clinvar_result)
+        if failure is not None:
+            # A failed lookup is not an absent record: say that ClinVar could not be searched.
+            return (
+                f"the ClinVar lookup failed ({failure}), so it is not known whether ClinVar holds a record "
+                "for this exact variant."
+            )
         status = clinvar_result.get("match_status")
         if clinvar_result.get("individual_records_conflict"):
             return conflict_clause(clinvar_result)

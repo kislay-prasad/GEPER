@@ -38,25 +38,34 @@ def _read(path):
 
 
 def _dockerfile_transformers_pin():
-    """The version the image ships: the LAST `pip install` of an exact
-    transformers pin in the Dockerfile (it is a last-wins override)."""
+    """The version the image ships.
+
+    OPS-N04 / PIPE-12 closure (W4): the image no longer has a separate last-wins `pip install "transformers==4.56.2"`; it installs ONE
+    hash-pinned lock (`geper/requirements-model-stack.lock`) with `--require-hashes --no-deps`, and the version in that lock is what the image
+    ships. This test therefore reads the pin from the lock -- but only if the Dockerfile really installs that lock with hashes required
+    (otherwise the lock is not what ships and nothing is returned, which fails the tests below)."""
     text = _read(os.path.join(_REPO_ROOT, "Dockerfile")).replace("\r", "")
-    # Join backslash-continued lines so a RUN spanning lines is one instruction.
-    text = re.sub(r"\\\n", " ", text)
-    pins = []
-    for line in text.split("\n"):
-        stripped = line.strip()
-        if not stripped.startswith("RUN ") or "pip install" not in stripped:
-            continue
-        pins.extend(re.findall(r"""["']?\btransformers(?:\[[^\]]*\])?==([0-9][\w.+-]*)["']?""", stripped))
-    return pins
+    text = re.sub(r"\\\n", " ", text)  # join backslash-continued lines so a RUN spanning lines is one instruction
+    installs_the_lock = any(
+        line.strip().startswith("RUN ")
+        and "pip install" in line
+        and "--require-hashes" in line
+        and "-r /tmp/geper-model-stack.lock" in line
+        for line in text.split("\n")
+    )
+    if not installs_the_lock:
+        return []
+    lock = _read(os.path.join(_GEPER_ROOT, "requirements-model-stack.lock"))
+    return re.findall(r"^transformers==([0-9][\w.+-]*)", lock, flags=re.MULTILINE)
 
 
 class TestTransformersRequirementMatchesShippedImage(unittest.TestCase):
     def setUp(self):
         pins = _dockerfile_transformers_pin()
         self.assertTrue(
-            pins, "Dockerfile has no RUN pip install of an exact transformers pin -- nothing to compare against"
+            pins,
+            "the Dockerfile does not install geper/requirements-model-stack.lock with --require-hashes, or the lock has no exact "
+            "transformers pin -- nothing to compare against",
         )
         self.shipped = pins[-1]
 

@@ -95,7 +95,7 @@ def direct_submission(store, org, path, key="direct", order_id=None):
 def failed_on_pending_qc(api, worker, store, dao, conn, vcf_root, engine, name="Org Pending"):
     """An organisation whose QC has not passed, one submission that failed on it, and the exception that records it."""
     org = make_org(dao, conn, name, qc="pending")
-    src = place_vcf(vcf_root, org["org_id"], VCF_TEXT)
+    src = place_vcf(vcf_root, org["org_id"], VCF_TEXT, sample=org["sample_id"])
     sub_id = submit(api(org["org_id"], KEY_A), org, src)
     assert process(worker, store, sub_id).status == "failed"
     ((exc_id, reason, status),) = exceptions(conn, org["order_id"])
@@ -137,7 +137,7 @@ def test_a_missing_vcf_that_is_then_supplied_is_recovered(api, worker, store, da
     assert process(worker, store, sub_id).status == "failed"
     ((exc_id, reason, _s),) = exceptions(clinical_conn, org["order_id"])
     assert reason == "vcf_missing"
-    place_vcf(vcf_root, org["org_id"], VCF_TEXT, "later.vcf")  # the lab delivers the file
+    place_vcf(vcf_root, org["org_id"], VCF_TEXT, "later.vcf", sample=org["sample_id"])  # the lab delivers the file
     resolve(dao, org, exc_id)
     assert sweep(dao, store, org) == 1
     assert process(worker, store, sub_id).status == "complete"
@@ -386,7 +386,9 @@ def test_another_organisations_resolution_or_sweep_never_touches_this_organisati
 ):
     org_1, sub_1, exc_1 = failed_on_pending_qc(api, worker, store, dao, clinical_conn, vcf_root, engine, "Org One")
     org_2 = make_org(dao, clinical_conn, "Org Two", qc="pending")
-    sub_2 = submit(api(org_2["org_id"], KEY_B), org_2, place_vcf(vcf_root, org_2["org_id"], VCF_TEXT))
+    sub_2 = submit(
+        api(org_2["org_id"], KEY_B), org_2, place_vcf(vcf_root, org_2["org_id"], VCF_TEXT, sample=org_2["sample_id"])
+    )
     assert process(worker, store, sub_2).status == "failed"
     ((exc_2, _r, _s),) = exceptions(clinical_conn, org_2["order_id"])
 
@@ -435,7 +437,7 @@ def test_the_retry_worker_opens_the_store_without_touching_rows_that_are_running
     monkeypatch.setenv("CLINICAL_DSN", "postgresql://example.invalid/none")
     monkeypatch.setenv("GEPER_SUBMISSION_STORE_PATH", str(store_path))
     monkeypatch.setattr("api.submission_store.SubmissionStore", spy)
-    monkeypatch.setattr("clinical.data_access.DataAccess", lambda connection: object())
+    monkeypatch.setattr("clinical.data_access.DataAccess", lambda connection, **_: object())  # **_: tenant_mode (DATA-11 cutover)
     monkeypatch.setattr(exception_retry_worker.ExceptionRetryWorker, "run_loop", lambda self, poll_interval=30: None)
     exception_retry_worker.main()
     assert seen.get("reconcile_on_open") is False

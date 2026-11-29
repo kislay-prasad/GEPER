@@ -92,19 +92,30 @@ def test_the_compose_file_defines_the_three_services_with_a_command_that_exists(
 def test_the_compose_file_holds_no_secret_and_requires_the_ones_it_needs(compose):
     text = COMPOSE.read_text(encoding="utf-8")
     assert not re.search(r"://[^\s:@$]+:[^\s@$]+@", text), "a DSN with a literal password"
-    for variable in ("CLINICAL_DSN", "GEPER_API_KEYS", "GEPER_CORS_ORIGINS", "GEPER_VCF_HOST_DIR"):
+    # DATA-11 cutover: the workers receive the `clinical_worker` DSN; the shared CLINICAL_DSN is not used here at all.
+    # OPS-N01: the DSN is a FILE secret (CLINICAL_WORKER_DSN_FILE), no longer a required by-value `${CLINICAL_WORKER_DSN:?...}`: the old
+    # expectation pinned the defect (the credential visible in `docker inspect` and inherited by the engine). It is asserted below.
+    for variable in ("GEPER_API_KEYS", "GEPER_CORS_ORIGINS", "GEPER_VCF_HOST_DIR"):
         assert re.search(rf"\$\{{{variable}:\?", text), f"{variable} is not required"
+    assert "${CLINICAL_WORKER_DSN" not in text, "the DSN must not be interpolated into the file as a value"
 
 
 def test_only_the_two_workers_receive_the_clinical_database_credential(compose):
     """The API is the network-facing service and neither reads nor writes the clinical database (it uses the SQLite
     store and the VCF root), so it must not be handed the DSN."""
     services = compose["services"]
-    assert "CLINICAL_DSN" not in services["processing-api"]["environment"]
+    for forbidden in ("CLINICAL_DSN", "CLINICAL_WORKER_DSN"):
+        assert forbidden not in services["processing-api"]["environment"]
     for name in ("processing-worker", "processing-retry-worker"):
-        assert services[name]["environment"]["CLINICAL_DSN"].startswith("${CLINICAL_DSN:?"), name
+        env = services[name]["environment"]
+        # OPS-N01 (was: `CLINICAL_WORKER_DSN: ${CLINICAL_WORKER_DSN:?...}`, a by-value credential): a mounted file secret
+        assert env["CLINICAL_WORKER_DSN_FILE"] == "/run/secrets/clinical_worker_dsn", name
+        assert "CLINICAL_WORKER_DSN" not in env, name
+        assert services[name]["secrets"] == ["clinical_worker_dsn"], name
+        assert "CLINICAL_DSN" not in env, name  # DATA-11 cutover: no shared-DSN fallback
     text = COMPOSE.read_text(encoding="utf-8")
-    assert len(re.findall(r"^\s+CLINICAL_DSN:", text, re.MULTILINE)) == 2  # exactly the two workers set it as a key
+    assert len(re.findall(r"^\s+CLINICAL_WORKER_DSN_FILE:", text, re.MULTILINE)) == 2  # exactly the two workers set it as a key
+    assert not re.findall(r"^\s+CLINICAL_WORKER_DSN:", text, re.MULTILINE)  # and nothing sets it by value
 
 
 def test_the_api_starts_and_is_ready_without_the_clinical_database_setting(good_config, monkeypatch):
@@ -427,8 +438,10 @@ def test_a_submitted_job_is_processed_by_the_running_loop_into_a_correctly_linke
 
     # a restarted worker finds nothing to do and cannot create a second report or run the engine again
     second = InterpretationWorker(store, dao)
+    polls = []
+    second.heartbeat = lambda: polls.append(1)  # TST-N14: one beat per pass of the loop, so wait for passes, not for a second
     thread = run_worker_loop(second)
-    time.sleep(1.0)
+    wait_for(lambda: len(polls) >= 3, timeout=60)  # at least three full passes over the (empty) queue
     stop(second, thread)
     assert clinical_counts(clinical_conn, org_a["org_id"]) == ONE and len(engine.runs()) == 1
     assert store.get_submission(sub_id).status == "complete"
@@ -487,7 +500,9 @@ def test_the_retry_worker_loop_requeues_a_resolved_failure_and_the_worker_comple
     api, store, dao, clinical_conn, vcf_root, engine, output_root
 ):
     org = make_org(dao, clinical_conn, "Org Recovery", qc="pending")
-    sub_id = submit(api(org["org_id"], KEY_A), org, place_vcf(vcf_root, org["org_id"], VCF_TEXT))
+    sub_id = submit(
+        api(org["org_id"], KEY_A), org, place_vcf(vcf_root, org["org_id"], VCF_TEXT, sample=org["sample_id"])
+    )
     assert process(InterpretationWorker(store, dao), store, sub_id).status == "failed"  # QC still pending
     ((exc_id,),) = q(clinical_conn, "SELECT id FROM exceptions WHERE order_id = %s", (org["order_id"],))
     session = admin_session(dao, org)
@@ -641,3 +656,26 @@ def test_a_worker_connects_to_the_database_with_a_timeout(module, tmp_path, monk
     with pytest.raises(SystemExit) as exit_info:
         module.main()
     assert exit_info.value.code == 1 and seen.get("connect_timeout")
+
+
+# JOB-11: both workers connect to the clinical database with TCP keepalives, not only a connect timeout
+
+
+@pytest.mark.parametrize("module", [submission_worker, exception_retry_worker])
+def test_each_worker_connects_with_tcp_keepalives(module, tmp_path, monkeypatch, good_config):
+    import types
+
+    seen = {}
+
+    def connect(dsn, **kwargs):
+        seen.update(kwargs)
+        raise OSError("unreachable")
+
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=connect))
+    monkeypatch.setenv("BIJ_AI_CLI_PATH", str(Path(submission_worker.__file__).resolve().parent.parent / "main.py"))
+    with pytest.raises(SystemExit):
+        module.main()
+    assert seen.get("connect_timeout") == 10
+    assert seen.get("keepalives") == 1
+    assert 0 < seen["keepalives_idle"] <= 60 and 0 < seen["keepalives_interval"] <= 30 and seen["keepalives_count"] >= 1
+    assert "statement_timeout" not in str(seen), "a statement timeout needs a value nobody has chosen"

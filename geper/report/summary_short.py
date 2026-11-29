@@ -77,6 +77,7 @@ from report.clinical_report_builder import (
     _consent_timestamp,
     _consent_value_label,
     _offline_sources_caveat_text,
+    unanalysed_records_caveat_text,
     _variant_hgvs_or_locus,
     _variant_reviewer_flags,
     DATA_ATTRIBUTION_HEADING,
@@ -433,6 +434,11 @@ def _build_identity_block(
             pairs.append(("Consent Recorded", recorded))
 
     pairs.append(("Sample ID", sample_id))
+    if patient.get("platform_sample_id"):  # RPT-02: shown only when the server supplied it
+        # A 36-character UUID is wider than the 50 mm value cell of the two-column-pair grid and reportlab then breaks it in
+        # the middle of the identifier (VF-13); the third tuple element marks it for a full-width row (W7). Only this
+        # optional row takes that path: without a platform sample id `pairs` holds 2-tuples only and the grid is unchanged.
+        pairs.append(("Platform Sample ID", patient["platform_sample_id"], "wide"))
     pairs.append(("Run ID", run_id))
     pairs.append(("Reference Build", assembly or "Not specified"))
     pairs.append(("Variants Reported", str(variant_count)))
@@ -447,19 +453,36 @@ def _build_identity_block(
     pairs.append(("PDF Rendered", format_ist(datetime.now(timezone.utc))))
 
     rows: List[List[Any]] = []
-    for i in range(0, len(pairs), 2):
-        chunk = pairs[i : i + 2]
+    # Row indexes that span the value/label columns: the optional Platform Sample ID only.
+    wide_rows: List[int] = []
+    pending: List[tuple] = []
+
+    def _flush_pending() -> None:
         # `chunk[*][0]` (the label) is always one of this function's own
         # literal strings above; `chunk[*][1]` (the value) can be
         # patient-metadata/CLI-supplied free text (patient name, DOB,
         # physician, sample/run ID, consent timestamp) -- escaped here,
         # once, for every pair this loop renders.
-        row = [Paragraph(chunk[0][0], lbl), Paragraph(esc(chunk[0][1]), val)]
-        if len(chunk) == 2:
-            row += [Paragraph(chunk[1][0], lbl), Paragraph(esc(chunk[1][1]), val)]
+        if not pending:
+            return
+        row = [Paragraph(pending[0][0], lbl), Paragraph(esc(pending[0][1]), val)]
+        if len(pending) == 2:
+            row += [Paragraph(pending[1][0], lbl), Paragraph(esc(pending[1][1]), val)]
         else:
             row += [Paragraph("", lbl), Paragraph("", val)]
         rows.append(row)
+        pending.clear()
+
+    for pair in pairs:
+        if len(pair) == 3:  # a full-width pair (see above): finish the half-filled row first, then give it its own row
+            _flush_pending()
+            wide_rows.append(len(rows))
+            rows.append([Paragraph(pair[0], lbl), Paragraph(esc(pair[1]), val), "", ""])
+            continue
+        pending.append(pair)
+        if len(pending) == 2:
+            _flush_pending()
+    _flush_pending()
 
     table = Table(rows, colWidths=[32 * mm, 50 * mm, 32 * mm, 51 * mm], hAlign="LEFT")
     table.setStyle(
@@ -474,6 +497,8 @@ def _build_identity_block(
                 ("TOPPADDING", (0, 0), (-1, -1), 2),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
             ]
+            # no `wide_rows` without a platform sample id: the style list is then unchanged
+            + [("SPAN", (1, r), (3, r)) for r in wide_rows]
         )
     )
     return table
@@ -783,6 +808,7 @@ def generate_short_pdf(
     # `report/summary.py::_document_consent` for why the two sources were
     # consolidated and what it costs a direct caller.
     patient["consent"] = _document_consent(document)
+    patient["platform_sample_id"] = document.get("platform_sample_id")  # RPT-02: absent unless the server supplied it
     sample_id = _derive_sample_id(document)
     resolved_run_id = _derive_run_id(document, run_id)
     # Display only: `assembly_note` (card #15) says why an all-mitochondrial
@@ -856,6 +882,10 @@ def generate_short_pdf(
     offline_caveat = _offline_sources_caveat_text(document)
     if offline_caveat:
         story.append(Paragraph("! " + offline_caveat, styles["Flag"]))
+        story.append(Spacer(1, 1.5 * mm))
+    unanalysed_caveat = unanalysed_records_caveat_text(document)
+    if unanalysed_caveat:
+        story.append(Paragraph("! " + esc(unanalysed_caveat), styles["Flag"]))
         story.append(Spacer(1, 1.5 * mm))
     story.append(Paragraph(_COMPANION_NOTE.format(companion=esc(companion_filename)), styles["Footnote"]))
     story.extend(_build_signoff_block(styles))

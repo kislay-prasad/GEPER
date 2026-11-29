@@ -20,64 +20,22 @@ bigger machine.
 
 ---
 
-## Before you build: three pre-fetched wheels the repository does not contain
+## Before you build: nothing needs to be pre-fetched
 
-**A fresh clone cannot build this image.** The `Dockerfile` `COPY`s three
-CPU-only torch wheels from the repository root, and those files are not in
-git -- they are 180 MB of binary, and they are ignored (see `.gitignore`).
-You must put them there yourself before the first build.
+*(Corrected under OPS-18. This section used to say a fresh clone could not build the image because the `Dockerfile`
+`COPY`s three pre-fetched CPU torch wheels. That is no longer true.)*
 
-| file | bytes | sha256 |
-|---|---|---|
-| `torch-2.7.1+cpu-cp312-cp312-manylinux_2_28_x86_64.whl` | 175,833,687 | `8f8b3cfc53010a4b4a3c7ecb88c212e9decc4f5eeb6af75c3c803937d2d60947` |
-| `torchvision-0.22.1+cpu-cp312-cp312-manylinux_2_28_x86_64.whl` | 2,016,876 | `b5fa7044bd82c6358e8229351c98070cf3a7bf4a6e89ea46352ae6c65745ef94` |
-| `torchaudio-2.7.1+cpu-cp312-cp312-manylinux_2_28_x86_64.whl` | 1,796,388 | `65bf843345ae05629b7f71609bab0808004dabfce6cf48ea508a5d4f5419ca74` |
+The `Dockerfile` installs the pinned CPU-only PyTorch stack itself, directly from PyTorch's CPU wheel index
+(`https://download.pytorch.org/whl/cpu`: `torch==2.7.1+cpu`, `torchvision==0.22.1+cpu`, `torchaudio==2.7.1+cpu`), before the
+requirements files. Its own comment says "Do not COPY local wheel files": they are not tracked in this repository and are
+absent from a hosted builder's build context. A fresh clone therefore needs network access to that index during the
+build, and nothing else. The CPU wheels are used so that the pinned `torch==2.7.1` requirement is already satisfied and the
+much larger default CUDA bundle is not pulled in from PyPI (CI enforces the same property: see the "Assert the CUDA stack
+was not pulled in" step in `.github/workflows/pytest.yml`).
 
-**What it looks like if you skip this.** The build fails at the `COPY`, and
-the error names no prerequisite:
-
-```
-ERROR: failed to build: failed to solve: failed to compute cache key:
-failed to calculate checksum of ref <id>::<id>:
-"/torch-2.7.1+cpu-cp312-cp312-manylinux_2_28_x86_64.whl": not found
-```
-
-That reads as a broken Dockerfile rather than a missing input, and the
-filename appears nowhere in git history to search for -- which is why this
-section exists rather than only the comment at the `COPY` lines.
-
-**How to get them.** They come from PyTorch's CPU index, not PyPI:
-
-```bash
-pip download --no-deps --only-binary=:all: \
-    --python-version 3.12 --platform manylinux_2_28_x86_64 \
-    --index-url https://download.pytorch.org/whl/cpu \
-    torch==2.7.1 torchvision==0.22.1 torchaudio==2.7.1
-```
-
-or fetch them directly (resumable, which is why the original was done this
-way -- these are large and the transfer has failed here before):
-
-```bash
-curl -L -C- -O https://download.pytorch.org/whl/cpu/torch-2.7.1%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl
-```
-
-Then verify -- `sha256sum` against the table above. The three files currently
-in the tree were checked against the upstream index on 2026-09-10 and match
-byte for byte, so they are reproducible: **it does not matter who originally
-downloaded them.**
-
-**Why pre-fetched rather than `pip install` during the build.** The CPU
-wheels are 175.8 MB against roughly 821 MB for the default CUDA bundle, and
-`requirements.txt` pins `torch==2.7.1` without an index, so an in-build
-`pip install` would pull the CUDA build from PyPI and inflate the image.
-Installing the wheels first makes the pinned requirement already satisfied.
-(CI enforces the same property from the other direction -- see the "Assert
-the CUDA stack was not pulled in" step in `.github/workflows/pytest.yml`.)
-
-**Do not add these to `.dockerignore`.** They are ignored by *git* and
-required by the *build context*; those are opposite requirements on the same
-files, and excluding them would break every build.
+Three wheel filenames are still listed in `.gitignore`. They are leftovers from the earlier approach. They are harmless, and
+they are left in place on purpose: removing the entries would make any copy of those wheels that still sits in a working
+tree show up as untracked files.
 
 ---
 
@@ -700,32 +658,31 @@ wired up in `docker-compose.yml`.
 
 ---
 
-## Service tiers that exist in this repo but nothing starts
+## Service tiers that `docker-compose.yml` does not start
 
-Two things in this codebase run a real, maintained server (not dead
-code, not a placeholder) and are nonetheless started by nothing: no
-`command:` in `docker-compose.yml`, no CI docker step, no systemd
-unit, no Procfile, no other launcher of any kind anywhere in the
-repository. If you came here looking for how to deploy either one,
-the honest answer is that this repository does not currently do so —
-deploying either is a separate decision with its own operational
-design (a supervisor for multiple processes, restart policy, and for
-`geper/api/`, a companion Postgres service and DSN wiring), not a
-one-line fix.
+*(Corrected under OPS-18.)* Two things in this codebase run a real, maintained server (not dead code, not a placeholder)
+and are not started by the root `docker-compose.yml`, which has no `command:` override and so inherits the image's
+`CMD ["/bin/bash"]`. Each is started by its own Compose project instead: the interpretation API and its workers by
+`docker-compose.processing.yml`, and the clinical service by `docker-compose.clinical.yml`. Neither is started by a CI
+docker step, a systemd unit or a Procfile, and neither is declared production-ready: single host, a SQLite queue, no
+automated backups (see `docs/PROCESSING_DEPLOYMENT.md` and `docs/CLINICAL_DEPLOYMENT.md`).
 
 - **`geper/api/`** — the FastAPI structural-annotation app
   (`api/main.py`) and its two queue workers (`submission_worker.py`,
-  `exception_retry_worker.py`). The root `Dockerfile`'s `CMD
-  ["/bin/bash"]` is a deliberate toolbox choice, not an oversight (see
-  that line's own comment), and `docker-compose.yml`'s one `geper`
-  service inherits it with no `command:` override — so this tier is
-  never reachable through the image or compose as they stand today.
-  Both workers already fail closed without `CLINICAL_DSN` configured
-  (confirmed by `tests/test_worker_clinical_dsn_fail_closed.py`), so
-  the unlaunched state costs nothing if someone runs one by hand.
+  `exception_retry_worker.py`). *(Corrected under OPS-18: this used to
+  say nothing starts it.)* The root `docker-compose.yml`'s one `geper`
+  service still inherits the `Dockerfile`'s deliberate `CMD
+  ["/bin/bash"]` toolbox default with no `command:` override, but a
+  separate Compose project, `docker-compose.processing.yml`, does start
+  it: its `processing-api` service runs `python -m uvicorn api.main:app`,
+  and a `processing-worker` service runs the submission worker. See
+  `docs/PROCESSING_DEPLOYMENT.md`. Both workers fail closed without
+  `CLINICAL_DSN` configured (confirmed by
+  `tests/test_worker_clinical_dsn_fail_closed.py`).
 - **`clinical/Dockerfile`** — the clinical service image built on the
   pipeline image (session auth, exceptions worklist, `/readyz` against a
-  bootstrapped Postgres), kept as it was. **For deployment it is superseded by
+  bootstrapped Postgres), kept for history; since OPS-N14 it **refuses to build** without
+  `--build-arg I_UNDERSTAND_THIS_IS_SUPERSEDED=1`. **For deployment it is superseded by
   `clinical/Dockerfile.slim` and `docker-compose.clinical.yml`**: a
   clinical-only, non-root image and a separate Compose project with its own
   database, file-based secrets and an init job (roles, migrations,

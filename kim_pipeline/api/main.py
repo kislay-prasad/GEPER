@@ -41,7 +41,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional, Set
+from typing import Any, Dict, List, Optional, Set
 
 import yaml
 from fastapi import (
@@ -69,6 +69,7 @@ from pipeline.orchestration.runner import PipelineRunner
 from pipeline.reporting.component_identity import COMPONENT_NAME, VERSION
 from shared.process_control import request_termination_async
 from api.run_store import RunStore
+from api import upload_lifecycle
 
 # ─── Configuration ────────────────────────────────────────────────────────────
 
@@ -76,6 +77,9 @@ _CONFIG_PATH = os.getenv("GEPER_CONFIG_PATH", str(_PROJECT_ROOT / "config" / "de
 _OUTPUT_DIR = Path(os.getenv("GEPER_OUTPUT_DIR", "/tmp/geper_runs"))
 _UPLOAD_DIR = Path(os.getenv("GEPER_UPLOAD_DIR", "/tmp/geper_uploads"))
 _MAX_UPLOAD_MB = int(os.getenv("GEPER_MAX_UPLOAD_MB", "2048"))
+# JOB-14: per-key upload allowance and retention of stored uploads (api/upload_lifecycle.py). 0 switches either off.
+_UPLOAD_QUOTA_MB = int(os.getenv("GEPER_UPLOAD_QUOTA_MB", "8192"))
+_UPLOAD_TTL_HOURS = float(os.getenv("GEPER_UPLOAD_TTL_HOURS", "168"))
 _LOG_LEVEL = os.getenv("GEPER_LOG_LEVEL", "INFO").upper()
 
 logging.basicConfig(
@@ -88,14 +92,31 @@ _OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 _UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
+# JOB-12: a configuration that cannot be loaded is no longer invisible. The service still starts (the code defaults apply), but
+# `/api/v1/ready` answers 503 with a stable code until the file loads, so an orchestrator never routes work to an instance
+# that is NOT running the deployed configuration.
+_CONFIG_ERROR: Optional[str] = None
+
+
 def _load_config() -> Dict:
+    global _CONFIG_ERROR
     try:
         with open(_CONFIG_PATH) as fh:
-            return yaml.safe_load(fh) or {}
+            loaded = yaml.safe_load(fh)
+        if not isinstance(loaded, dict) or not loaded:
+            _CONFIG_ERROR = "config_empty_or_not_a_mapping"
+            logger.error(
+                "Config at %s is empty or not a mapping — using empty config", _CONFIG_PATH
+            )
+            return {}
+        _CONFIG_ERROR = None
+        return loaded
     except FileNotFoundError:
+        _CONFIG_ERROR = "config_not_found"
         logger.warning("Config not found at %s — using empty config", _CONFIG_PATH)
         return {}
     except Exception as exc:
+        _CONFIG_ERROR = "config_unreadable"
         logger.error("Failed to load config: %s", exc)
         return {}
 
@@ -136,6 +157,15 @@ _API_KEYS: Optional[Set[str]] = _load_api_keys()
 _CORS_ORIGINS_ENV: Optional[str] = os.getenv(
     "GEPER_CORS_ORIGINS"
 )  # None if unset; "*" applied later
+
+
+def _parse_cors_origins(raw: Optional[str]) -> List[str]:
+    """OPS-N09 (same fix as geper/api/main.py): comma-separated origins, whitespace-tolerant, empties dropped. `"a, b"` used to
+    leave `" b"` (never matching) and `""` used to count as "set" and then become `"*"`."""
+    return [origin.strip() for origin in (raw or "").split(",") if origin.strip()]
+
+
+_CORS_ORIGIN_LIST: List[str] = _parse_cors_origins(_CORS_ORIGINS_ENV)
 _DEV_INSECURE: bool = os.getenv("GEPER_DEV_INSECURE", "") == "1"
 
 if _API_KEYS is None:
@@ -159,10 +189,18 @@ def _refuse_insecure_defaults_unless_opted_in() -> None:
         name
         for name, value in (
             ("GEPER_API_KEYS", _API_KEYS),
-            ("GEPER_CORS_ORIGINS", _CORS_ORIGINS_ENV),
+            # OPS-N09: an empty/blank value is "not set", not a wildcard.
+            ("GEPER_CORS_ORIGINS", _CORS_ORIGIN_LIST or None),
         )
         if value is None
     ]
+    if not missing and "*" in _CORS_ORIGIN_LIST:
+        sys.stderr.write(
+            "ERROR: refusing to start with GEPER_CORS_ORIGINS containing '*' (any website could call this API with the "
+            "caller's credentials). List the real origins, or set GEPER_DEV_INSECURE=1 to run insecurely on purpose "
+            "(dev/test only).\n"
+        )
+        sys.exit(1)
     if missing:
         sys.stderr.write(
             "ERROR: refusing to start with insecure defaults -- "
@@ -221,7 +259,7 @@ app = FastAPI(
 )
 
 # CORS — restrict origins in production via GEPER_CORS_ORIGINS env var
-_cors_origins = (_CORS_ORIGINS_ENV or "*").split(",")
+_cors_origins = _CORS_ORIGIN_LIST or ["*"]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
@@ -265,11 +303,13 @@ async def _reconcile_runs_on_startup():
         if run_id and run_id not in _RUNS:
             _RUNS[run_id] = row
 
-    # Divergence 1 fix: Mark stale running rows as interrupted
+    # Divergence 1 fix: Mark stale running rows as interrupted. JOB-12: a run still 'pending' at a restart is just as stale: its
+    # queue entry lived in the dead process's executor, so nothing will ever run it. It is marked interrupted too (and can be
+    # re-submitted) instead of reporting 'pending' for ever.
     stale_runs = []
     for row in all_rows:
         run_id = row.get("run_id")
-        if row.get("status") == "running":
+        if row.get("status") in ("running", "pending"):
             stale_runs.append((run_id, row.get("sample_id")))
 
     if stale_runs:
@@ -286,6 +326,9 @@ async def _reconcile_runs_on_startup():
                 f"Reconciled stale run {run_id} (sample_id={sample_id}): "
                 f"marked interrupted due to process restart"
             )
+
+    # JOB-14: retention of stored uploads at start-up (the same sweep also runs, rate-limited, on every upload).
+    _sweep_uploads(force=True)
 
 
 # ─── Exception handlers ───────────────────────────────────────────────────────
@@ -471,6 +514,17 @@ async def health() -> Dict:
 @app.get("/api/v1/ready", tags=["health"], summary="Readiness probe")
 async def ready() -> Dict:
     """Returns 200 if the API is ready to accept pipeline requests."""
+    problems = []
+    if _CONFIG_ERROR:
+        problems.append(_CONFIG_ERROR)
+    for directory, code in (
+        (_OUTPUT_DIR, "output_dir_not_writable"),
+        (_UPLOAD_DIR, "upload_dir_not_writable"),
+    ):
+        if not os.access(directory, os.W_OK):
+            problems.append(code)
+    if problems:
+        return JSONResponse(status_code=503, content={"status": "not_ready", "problems": problems})
     return {
         "status": "ready",
         "active_runs": sum(1 for r in _RUNS.values() if r.get("status") == "running"),
@@ -630,8 +684,8 @@ async def get_config(_auth: None = Depends(_require_api_key)) -> Dict:
 # ─── Upload endpoints ─────────────────────────────────────────────────────────
 
 
-async def _save_upload(file: UploadFile, allowed_suffixes: tuple) -> str:
-    """Save an uploaded file to _UPLOAD_DIR and return its path."""
+async def _save_upload(file: UploadFile, allowed_suffixes: tuple, owner: str = upload_lifecycle.ANONYMOUS_OWNER) -> str:
+    """Save an uploaded file to _UPLOAD_DIR and return its path. `owner` is the uploading key's id (JOB-14 quota)."""
     if not file.filename:
         raise HTTPException(status_code=400, detail="Filename is required")
 
@@ -646,26 +700,66 @@ async def _save_upload(file: UploadFile, allowed_suffixes: tuple) -> str:
 
     # Read with size check
     max_bytes = _MAX_UPLOAD_MB * 1024 * 1024
-    dest = _UPLOAD_DIR / f"{uuid.uuid4().hex}_{Path(file.filename).name}"
+    dest = _UPLOAD_DIR / upload_lifecycle.stored_name(owner, uuid.uuid4().hex, Path(file.filename).name)
+
+    # JOB-14: retention first (cheap, rate-limited), then this key's allowance: what it already holds plus what it is sending.
+    _sweep_uploads()
+    quota_bytes = _UPLOAD_QUOTA_MB * 1024 * 1024
+    already_held = upload_lifecycle.owner_usage_bytes(_UPLOAD_DIR, owner) if quota_bytes else 0
 
     written = 0
-    with open(dest, "wb") as out:
-        chunk_size = 1024 * 1024  # 1 MB chunks
-        while True:
-            chunk = await file.read(chunk_size)
-            if not chunk:
-                break
-            written += len(chunk)
-            if written > max_bytes:
-                dest.unlink(missing_ok=True)
-                raise HTTPException(
-                    status_code=413,
-                    detail=f"File exceeds maximum size of {_MAX_UPLOAD_MB} MB",
-                )
-            out.write(chunk)
+    try:
+        with open(dest, "wb") as out:
+            chunk_size = 1024 * 1024  # 1 MB chunks
+            while True:
+                chunk = await file.read(chunk_size)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"File exceeds maximum size of {_MAX_UPLOAD_MB} MB",
+                    )
+                if quota_bytes and already_held + written > quota_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"upload_quota_exceeded: this key may hold at most {_UPLOAD_QUOTA_MB} MB of uploads",
+                    )
+                out.write(chunk)
+    except BaseException:
+        # JOB-14: whatever stopped the write (the size cap, a full disk, a client that went away mid-upload, a cancelled
+        # request), a half-written file is never left behind. Only the cap used to remove it.
+        dest.unlink(missing_ok=True)
+        raise
 
     logger.info("Uploaded file: %s -> %s (%d bytes)", file.filename, dest.name, written)
     return str(dest)
+
+
+def _live_run_inputs() -> list:
+    """Paths that a pending or running run still reads: never swept."""
+    paths = []
+    for run in list(_RUNS.values()):
+        if run.get("status") in ("pending", "running"):
+            paths.extend(run.get(k) for k in ("fastq_r1", "fastq_r2", "reference_fasta", "pedigree_json"))
+    return [p for p in paths if p]
+
+
+def _sweep_uploads(force: bool = False) -> list:
+    """Delete stored uploads past GEPER_UPLOAD_TTL_HOURS that no live run names. Never raises."""
+    try:
+        ttl = _UPLOAD_TTL_HOURS * 3600.0
+        if force:
+            removed = upload_lifecycle.sweep_expired(_UPLOAD_DIR, ttl, _live_run_inputs())
+        else:
+            removed = upload_lifecycle.sweep_if_due(_UPLOAD_DIR, ttl, _live_run_inputs())
+        if removed:
+            logger.info("Upload retention: removed %d expired upload(s)", len(removed))
+        return removed
+    except Exception:  # noqa: BLE001 - housekeeping must never fail an upload
+        logger.exception("Upload retention sweep failed")
+        return []
 
 
 @app.post(
@@ -677,12 +771,13 @@ async def _save_upload(file: UploadFile, allowed_suffixes: tuple) -> str:
 async def upload_fastq(
     file: UploadFile = File(...),
     _auth: None = Depends(_require_api_key),
+    x_api_key: str = Header(default=""),
 ) -> Dict:
     """Upload a FASTQ file (.fastq, .fq, .fastq.gz, .fq.gz).
 
     Returns the server-side path to use in the pipeline start request.
     """
-    path = await _save_upload(file, (".fastq", ".fq", ".fastq.gz", ".fq.gz"))
+    path = await _save_upload(file, (".fastq", ".fq", ".fastq.gz", ".fq.gz"), owner=upload_lifecycle.owner_id(x_api_key))
     return {"upload_id": Path(path).name, "path": path, "filename": file.filename}
 
 
@@ -695,12 +790,13 @@ async def upload_fastq(
 async def upload_fasta(
     file: UploadFile = File(...),
     _auth: None = Depends(_require_api_key),
+    x_api_key: str = Header(default=""),
 ) -> Dict:
     """Upload a FASTA file (.fasta, .fa, .fna, .fasta.gz).
 
     Used for reference genome uploads.
     """
-    path = await _save_upload(file, (".fasta", ".fa", ".fna", ".fasta.gz"))
+    path = await _save_upload(file, (".fasta", ".fa", ".fna", ".fasta.gz"), owner=upload_lifecycle.owner_id(x_api_key))
     return {"upload_id": Path(path).name, "path": path, "filename": file.filename}
 
 

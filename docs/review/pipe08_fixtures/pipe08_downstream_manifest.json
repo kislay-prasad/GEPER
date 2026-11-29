@@ -1,0 +1,959 @@
+{
+ "captured_at_utc": "2026-11-28T08:12:51+00:00",
+ "network_calls_made": 66,
+ "queries": [
+  {
+   "fixture_rsid": "rs80357906",
+   "flagged_dbsnp_rsid": null,
+   "vcf": "17-41209082-G-GG"
+  },
+  {
+   "fixture_rsid": "rs28934578",
+   "flagged_dbsnp_rsid": "rs28934578",
+   "vcf": "17-7578406-C-A"
+  },
+  {
+   "fixture_rsid": "rs28934578",
+   "flagged_dbsnp_rsid": "rs28934578",
+   "vcf": "17-7578406-C-G"
+  },
+  {
+   "fixture_rsid": "rs28934578",
+   "flagged_dbsnp_rsid": "rs28934578",
+   "vcf": "17-7578406-C-T"
+  },
+  {
+   "fixture_rsid": "rs113993960",
+   "flagged_dbsnp_rsid": "rs113993960",
+   "vcf": "7-117199645-TCTT-T"
+  },
+  {
+   "fixture_rsid": "rs113993960",
+   "flagged_dbsnp_rsid": "rs113993960",
+   "vcf": "7-117199645-TCTT-TCTTCTT"
+  },
+  {
+   "fixture_rsid": "rs334",
+   "flagged_dbsnp_rsid": "rs334",
+   "vcf": "11-5248232-T-A"
+  },
+  {
+   "fixture_rsid": "rs334",
+   "flagged_dbsnp_rsid": "rs334",
+   "vcf": "11-5248232-T-C"
+  },
+  {
+   "fixture_rsid": "rs334",
+   "flagged_dbsnp_rsid": "rs334",
+   "vcf": "11-5248232-T-G"
+  },
+  {
+   "fixture_rsid": "rs429358",
+   "flagged_dbsnp_rsid": "rs429358",
+   "vcf": "19-45411941-T-C"
+  },
+  {
+   "fixture_rsid": "rs1801133",
+   "flagged_dbsnp_rsid": "rs1801133",
+   "vcf": "1-11856378-G-A"
+  },
+  {
+   "fixture_rsid": "rs1801133",
+   "flagged_dbsnp_rsid": "rs1801133",
+   "vcf": "1-11856378-G-C"
+  },
+  {
+   "fixture_rsid": "rs80359550",
+   "flagged_dbsnp_rsid": "rs80359550",
+   "vcf": "13-32914437-GT-G"
+  },
+  {
+   "fixture_rsid": "rs121913529",
+   "flagged_dbsnp_rsid": "rs121913529",
+   "vcf": "12-25398284-C-A"
+  },
+  {
+   "fixture_rsid": "rs121913529",
+   "flagged_dbsnp_rsid": "rs121913529",
+   "vcf": "12-25398284-C-G"
+  },
+  {
+   "fixture_rsid": "rs121913529",
+   "flagged_dbsnp_rsid": "rs121913529",
+   "vcf": "12-25398284-C-T"
+  },
+  {
+   "fixture_rsid": "rs113488022",
+   "flagged_dbsnp_rsid": "rs113488022",
+   "vcf": "7-140453136-A-C"
+  },
+  {
+   "fixture_rsid": "rs113488022",
+   "flagged_dbsnp_rsid": "rs113488022",
+   "vcf": "7-140453136-A-G"
+  },
+  {
+   "fixture_rsid": "rs113488022",
+   "flagged_dbsnp_rsid": "rs113488022",
+   "vcf": "7-140453136-A-T"
+  },
+  {
+   "fixture_rsid": "rs121913343",
+   "flagged_dbsnp_rsid": "rs121913343",
+   "vcf": "17-7577121-G-A"
+  },
+  {
+   "fixture_rsid": "rs121913343",
+   "flagged_dbsnp_rsid": "rs121913343",
+   "vcf": "17-7577121-G-C"
+  },
+  {
+   "fixture_rsid": "rs121913343",
+   "flagged_dbsnp_rsid": "rs121913343",
+   "vcf": "17-7577121-G-T"
+  }
+ ],
+ "recorded_responses_file": "pipe08_downstream_recorded_responses.json.gz",
+ "recorded_responses_gz_sha256": "bd98bdc0be33d705427aa5a6cf64dfe12ba284b3d4b7cc31920dccfcac34e67d",
+ "response_count": 66,
+ "responses": [
+  {
+   "bytes": 288461,
+   "params": {
+    "db": "clinvar",
+    "id": "12374",
+    "is_variationid": "true",
+    "rettype": "vcv",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "504841a0bdc178c7f0d48bbcd9efed89e2bfb584cd0447a99e0d249f2520f051",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+  },
+  {
+   "bytes": 346043,
+   "params": {
+    "db": "clinvar",
+    "id": "12582",
+    "is_variationid": "true",
+    "rettype": "vcv",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "7bed0c8c10017b271dac80602d476ae8291cfff0e5c59c0862ff7e224f7ebc9d",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+  },
+  {
+   "bytes": 124013,
+   "params": {
+    "db": "clinvar",
+    "id": "12583",
+    "is_variationid": "true",
+    "rettype": "vcv",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "22a1b0139edde5c92acbba94e768edaf13e0df46db3a009a66b811bdbc5e63f5",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+  },
+  {
+   "bytes": 483549,
+   "params": {
+    "db": "clinvar",
+    "id": "13961",
+    "is_variationid": "true",
+    "rettype": "vcv",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "e8d60f4376a2e33f1e89881616c1b2b959cf87b87e2cf4bc80adf92d95cda195",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+  },
+  {
+   "bytes": 19000,
+   "params": {
+    "db": "clinvar",
+    "id": "15175",
+    "is_variationid": "true",
+    "rettype": "vcv",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "70af03c526a47e33e20f6fa2c471c1e63578b3ad2102bd3f96f04bf3ff63ff08",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+  },
+  {
+   "bytes": 467896,
+   "params": {
+    "db": "clinvar",
+    "id": "15333",
+    "is_variationid": "true",
+    "rettype": "vcv",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "606a4c6653c808aa44f4ad1f4377776f72de2fd5245b0979002f578405e0670e",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+  },
+  {
+   "bytes": 112818,
+   "params": {
+    "db": "clinvar",
+    "id": "17864",
+    "is_variationid": "true",
+    "rettype": "vcv",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "34b5982e9ce3988f298ca58321d513d2aca5b9dab8cb686e230235aefb7fd5b4",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+  },
+  {
+   "bytes": 56260,
+   "params": {
+    "db": "clinvar",
+    "id": "182963",
+    "is_variationid": "true",
+    "rettype": "vcv",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "2f0a7d300735284f68ec2d8c9ce4829d481c90604015c3d3437dbc9ac2c27c25",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+  },
+  {
+   "bytes": 211663,
+   "params": {
+    "db": "clinvar",
+    "id": "3520",
+    "is_variationid": "true",
+    "rettype": "vcv",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "8831636dfc960da66e3a67423742d90380b54362cf10c58a76383b1e5c281935",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+  },
+  {
+   "bytes": 109630,
+   "params": {
+    "db": "clinvar",
+    "id": "376656",
+    "is_variationid": "true",
+    "rettype": "vcv",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "2dc016a64f9dbc67a2f30554608610c0e9909333ed05236dbe986752a249da05",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+  },
+  {
+   "bytes": 46522,
+   "params": {
+    "db": "clinvar",
+    "id": "40389",
+    "is_variationid": "true",
+    "rettype": "vcv",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "462d57c99719fb273498abbefb7aa3bf4871a378211800685ad2080b931394e9",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+  },
+  {
+   "bytes": 214665,
+   "params": {
+    "db": "clinvar",
+    "id": "43594",
+    "is_variationid": "true",
+    "rettype": "vcv",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "f57cfc7c60d094aa01bdbf9285327cbf6b8d833914fe1faa485d4e30724952d3",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+  },
+  {
+   "bytes": 103562,
+   "params": {
+    "db": "clinvar",
+    "id": "45122",
+    "is_variationid": "true",
+    "rettype": "vcv",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "29de6f36f8aa45c610893aaf033f71c8f0bb4985ea313f14982bde5a78b58de9",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+  },
+  {
+   "bytes": 109851,
+   "params": {
+    "db": "clinvar",
+    "id": "634682",
+    "is_variationid": "true",
+    "rettype": "vcv",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "6d5d57d0e44750572a74c2178f05b364a07bfc89c8e4d86584c32a49eafa529b",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+  },
+  {
+   "bytes": 527923,
+   "params": {
+    "db": "clinvar",
+    "id": "7105",
+    "is_variationid": "true",
+    "rettype": "vcv",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "13c935585e93e05dd961a9fecb9e39441a96f065431caf193167bb5200c2969d",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+  },
+  {
+   "bytes": 445344,
+   "params": {
+    "db": "clinvar",
+    "id": "9325",
+    "is_variationid": "true",
+    "rettype": "vcv",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "c0a89aef0955fef5c033d20ff2310d8743f1dfbacf3e79321e4839eead3f21bf",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+  },
+  {
+   "bytes": 496,
+   "params": {
+    "db": "clinvar",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "11[chr] AND 5248232[chrpos37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "74618e12e9d37e3a9def1c9fd6c4d8fdda39bdd2466acf24c68effcdf3645fba",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 395,
+   "params": {
+    "db": "clinvar",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "12[chr] AND 25398284[chrpos37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "74fbb34497f0258b23d110f0c8369982dc8e5a64bada4e7cd859297d18a80e31",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 551,
+   "params": {
+    "db": "clinvar",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "13[chr] AND 32914436:32914438[chrpos37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "3ab87c28550a58282294d9de5b1adfe2a4ff83734c6d26be99160b4f440129a4",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 554,
+   "params": {
+    "db": "clinvar",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "17[chr] AND 41209081:41209083[chrpos37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "632b21e07979b85e5c7ca53d8868e4e3683288a3c138891764992b9d6fd9b969",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 426,
+   "params": {
+    "db": "clinvar",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "17[chr] AND 7577121[chrpos37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "b8f6a43ab0d4faf18daefa0ae527e0eba7254a3569b7cdc60be4e084a1d349d6",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 378,
+   "params": {
+    "db": "clinvar",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "17[chr] AND 7578406[chrpos37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "2dbaecceb9dbbc7b922f792376b5a888c52a0ecdd45c7d3077ddbbf93fda5e5f",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 431,
+   "params": {
+    "db": "clinvar",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "19[chr] AND 45411941[chrpos37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "10bcef59a37f8015582690bb51da1ac1ff9f0130aaf1e86269ff21854b7d475d",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 376,
+   "params": {
+    "db": "clinvar",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "1[chr] AND 11856378[chrpos37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "8fce132a7e332286971cd417bd76b81dbaa785af6e0370879ca17d4957baf4b2",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 515,
+   "params": {
+    "db": "clinvar",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "7[chr] AND 117199644:117199646[chrpos37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "8d369e1ebf7e676c8a7127ba0ff400bbd52f18ff5e08b5eb06456457ab1f7872",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 422,
+   "params": {
+    "db": "clinvar",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "7[chr] AND 140453136[chrpos37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "ed7291875698f9b467b316d78d3eaf35880af1610599e556f53733d7ccaa775a",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 362,
+   "params": {
+    "db": "clinvar",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "rs113488022[rs]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "73a4de97d9f8567a4408337afb4431aa27e763109671bf9bbcf3c0241d1852e0",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 362,
+   "params": {
+    "db": "clinvar",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "rs113993960[rs]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "a0b51da450c87f48b2aace8ab82a8b426aee896b43fd8b1f9bc316e93038ae29",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 372,
+   "params": {
+    "db": "clinvar",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "rs121913343[rs]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "cf05366f8de4a6214084f0f6bfed4b175d65791816816cf7288be76350f07c23",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 370,
+   "params": {
+    "db": "clinvar",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "rs121913529[rs]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "169e76e69194bdbd6fafee37c49060c5c187afe77db734e6a1b2cf620b350442",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 372,
+   "params": {
+    "db": "clinvar",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "rs1801133[rs]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "64f465da49ae06b80c7367757f6a67f28d0784756e213feb907645cd957fe621",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 361,
+   "params": {
+    "db": "clinvar",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "rs28934578[rs]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "42a16ae40e9b35b49ce60017c287a1b355766a43b188920aabcfa99758fb74ef",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 425,
+   "params": {
+    "db": "clinvar",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "rs334[rs]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "b2eeadf1f1b5d4a546071157cc477eee758f82dee21cdea7c6fc6f89ff253f05",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 410,
+   "params": {
+    "db": "clinvar",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "rs429358[rs]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "72c0e7ccf51e7ea8c85c06af722535f072fd961b851e18ba8004ac96142adec6",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 351,
+   "params": {
+    "db": "clinvar",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "rs80359550[rs]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "06960723886d83407ce26dcb2503882d19101ee08dc328d9bb5a9c640b69d247",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 436,
+   "params": {
+    "db": "snp",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "11[CHR] AND 5248232[POSITION_GRCH37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "b004c9f836e41305cd1a12e9b0d690c2c59fc68f4c6c94e5f63852e1b7cd6aa3",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 426,
+   "params": {
+    "db": "snp",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "12[CHR] AND 25398284[POSITION_GRCH37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "7e68378b11a7fc6b215e496d1d6ba4e964d6649ec8ea9d76268b9cf280c1ec8a",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 603,
+   "params": {
+    "db": "snp",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "13[CHR] AND 32914436:32914438[POSITION_GRCH37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "58d0a54c101710a925bffe40b0cd93e30d88a16d2e7ffe21cfa610987101f0c4",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 546,
+   "params": {
+    "db": "snp",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "17[CHR] AND 41209081:41209083[POSITION_GRCH37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "aae59ceba58b75a2d03200a04fed12489ca8dfbf14d7242c9a43dd6e252e7dec",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 424,
+   "params": {
+    "db": "snp",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "17[CHR] AND 7577121[POSITION_GRCH37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "6af6824f7f22d02d2383cf71ce246f5670c178d0c04ca1ae722ca4e25caf5b17",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 385,
+   "params": {
+    "db": "snp",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "17[CHR] AND 7578406[POSITION_GRCH37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "adc7bc97a6bc3380a9b8e48845eff6d4a5a84c32efb1758dc11b09c10534003a",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 405,
+   "params": {
+    "db": "snp",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "19[CHR] AND 45411941[POSITION_GRCH37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "5fb53800f6053e70dc635a9709b7ff46cec06ec8e3ee43789611b6a3a7b3f919",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 418,
+   "params": {
+    "db": "snp",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "1[CHR] AND 11856378[POSITION_GRCH37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "1cdc72e96da73f05b666388c17cb0062b1c0d8f59174ac5d26435454b23b2778",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 579,
+   "params": {
+    "db": "snp",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "7[CHR] AND 117199644:117199646[POSITION_GRCH37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "807c55959e5ae8dfcb554dd0ca43165db92ed14bcd2d575262869861718ad840",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 426,
+   "params": {
+    "db": "snp",
+    "retmax": "500",
+    "retmode": "json",
+    "term": "7[CHR] AND 140453136[POSITION_GRCH37]",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "23c9d42f6bf79e0ef0a4195381322a65ed65a9e00b4234c3219a209ed00329e2",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+  },
+  {
+   "bytes": 7577,
+   "params": {
+    "db": "clinvar",
+    "id": "182963,12374",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "4842351d6370cdb760cc3dbdee52f0c4651965a0421670f2ab52fbdd39096c75",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 25997,
+   "params": {
+    "db": "clinvar",
+    "id": "2021346,1106205,1044500,1036964,51970,51969,51968,38010,9325",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "fe1b7c529602aab17513c0cdecd0bda491356beb775cc1ec3bedd28d0a9ac1a8",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 6762,
+   "params": {
+    "db": "clinvar",
+    "id": "2194685,3520",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "e6e9a0a9cf0c94215d5025ab8a02afc94665a6f31f24b3e8ad9238160810f674",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 18723,
+   "params": {
+    "db": "clinvar",
+    "id": "2194685,3520,128852,3522,3521",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "16c204cffd408f056283c841bbc6821be9e6fdbd761a94314dd5b0491b7eef93",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 24650,
+   "params": {
+    "db": "clinvar",
+    "id": "3764812,45122,12583,12582",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "39758ff5b38cde234ba7eb96877a25ff2e345fcf89618bd804347a27f7ecc35f",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 69847,
+   "params": {
+    "db": "clinvar",
+    "id": "3766686,869233,869232,446748,446747,446738,446737,446736,446735,446731,446730,36301,15418,15333,15175",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "07cecd4174d623ef2e3beb600d9b898f9416942aadd1ebd2d1745c6867ae7925",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 17681,
+   "params": {
+    "db": "clinvar",
+    "id": "4073507,634837,526022,188863,7105",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "4cd3f6b4725dcb03da2e78cfb3850b13fc98290a331e09fc10ad7c8db912e0ae",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 23915,
+   "params": {
+    "db": "clinvar",
+    "id": "4530171,2664272,2498282,375941,44817,40389,13961",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "f07d06bfb8e1c3b36682edf61b9634cc377a32ef0ab58f81271a14abdcfad309",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 27502,
+   "params": {
+    "db": "clinvar",
+    "id": "4530236,2017162,1762194,634682,376656,141756,43594",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "4254f04a1786374163500c6090a8583c00a2527d7b4e80c16b13553d5dc7c9d1",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 38381,
+   "params": {
+    "db": "clinvar",
+    "id": "694742,694585,441269,441268,441267,440870,17864,17863",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "f3f0c9d032f967934bcf302f4198902708069562fd06eb6e01fbaa52ff527832",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 23397,
+   "params": {
+    "db": "clinvar",
+    "id": "868238,868237,867908,867907,867906,867905,867904,531431,440480",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "326631c13f5732de9035cdc81201421599b5c19adefb7eef6f6b7a3137f66f3b",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 12521,
+   "params": {
+    "db": "snp",
+    "id": "1297060838,869189980,199826652,113993960,36204601,1801178",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "b94caa053cf1dbf9d7086cfb723ea16d162b6d1f334006ec6d648bbea354faf7",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 14179,
+   "params": {
+    "db": "snp",
+    "id": "193922552,77121243,63749819,34315575,3168321,334",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "834b8c7af571596a9cf0b1c4f3e865221c72bcbb33ba03d50f3cc1279f4e17e3",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 91422,
+   "params": {
+    "db": "snp",
+    "id": "2051501553,1555576858,1555576855",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "8ed637bc778ddce6fc70b408a2f03b37f8411a2a192ae7459bc400c77c980271",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 16081,
+   "params": {
+    "db": "snp",
+    "id": "2128998296,2128998293,121913227,113488022",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "9ca01b50b14edd67051fad5a95020f4780f2ede910e060632ba333718d4461bd",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 12672,
+   "params": {
+    "db": "snp",
+    "id": "2135806231,121913534,121913531,121913529",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "35d5a4ec5ba3b395ef8a0ae22178f575dd4ce11ed4ea0ae2b8b930a5dbc687d4",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 18066,
+   "params": {
+    "db": "snp",
+    "id": "2543544709,587781987,193920938,121913343",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "f95c946d3f722f36bd6345b2957c79ab71bb6b261f9ad2b72cc95515cfd012c9",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 11507,
+   "params": {
+    "db": "snp",
+    "id": "2548532178,2137522551,2072542296,397507813,397507812,80359550,80359549,28897738",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "2a2a351d7cf4f05a6691beb533f08037efc977fdc01aa8a83ba22c27c4f42545",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 6363,
+   "params": {
+    "db": "snp",
+    "id": "28934578",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "2e0822e491708c6f2ff0031bf6a7a4acb1aa6634c65f46e05dc87fb87412c7d0",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 34036,
+   "params": {
+    "db": "snp",
+    "id": "386545618,59514310,4134713,1801133",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "502010c292ebbd4334011472d2593615d8884caab0335763c1aa1929192489ae",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  },
+  {
+   "bytes": 16075,
+   "params": {
+    "db": "snp",
+    "id": "61228756,630496,429358",
+    "retmode": "json",
+    "tool": "geper_pipe08_fixture_capture"
+   },
+   "sha256": "309d82a5c05eb5c893cbcfbf1290d70cc49daf8df3f32a3e9ffad6d7a054f761",
+   "status": 200,
+   "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+  }
+ ],
+ "source": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils (public, read-only)"
+}

@@ -35,7 +35,8 @@ the submission's interpretation_id is that clinical interpretation (it was
 a uuid4 naming nothing). A retry, a re-queue or a restart adopts an
 existing record for the same VCF bytes and sample instead of running the
 engine twice. Scope (ruling D1): runs whose patient/order/sample records
-already exist; nothing in production creates those yet.
+already exist. (DBP-33: "nothing in production creates those yet" described the state on 2026-09-12; the clinic
+routes in `clinical/clinic_endpoints.py` now create patients, orders and place them. Re-check before relying on it.)
 """
 
 from __future__ import annotations
@@ -58,8 +59,10 @@ from typing import Any, Optional
 from component_identity import SHORT_NAME
 from pipeline.hpo.utils import is_well_formed_hpo_id
 from report.clinical_report_builder import _QC_METRIC_ORDER
-from shared.process_control import spawn_tracked, kill_process_tree_now
+from shared.process_control import spawn_tracked, kill_process_tree_now, request_termination_async
 
+from .bounded_capture import open_capture
+from .failure_exceptions import record_failure_exception
 from .submission_store import SubmissionStore
 from .vcf_paths import VcfPathError, resolve_vcf_path
 
@@ -70,6 +73,12 @@ _DB_LOSS_LIMIT = 3
 
 # Timeout for a single interpretation run (30 minutes)
 INTERPRETATION_TIMEOUT_SECONDS = 1800
+
+# FOUNDER DECISION (cancellation, DATA-03/DATA-04/TST-N01): while the engine runs, the order and its consent are re-read
+# (read-only) every this many seconds, and the run is stopped safely if the order was cancelled or the consent withdrawn.
+CANCEL_POLL_SECONDS = float(os.getenv("GEPER_CANCEL_POLL_SECONDS", "10"))
+# The two reasons that mean "stop, do not interpret". They are existing clinical-exception reason codes.
+_CANCELLATION_REASONS = ("order_cancelled", "consent_withdrawn")
 
 # geper/main.py itself -- the proven CLI. No console-script entry exists
 # for it anywhere in the repo (geper/ has no pyproject.toml/setup.py of
@@ -95,8 +104,19 @@ _DEFAULT_OUTPUT_ROOT = str(Path(__file__).parent / ".submission_outputs")
 # a linked run is a separate, pending design.)
 CLINICAL_LINK_FILENAME = "clinical_link.json"
 
+# RPT-14: a SECOND, independent record that this directory was linked, written beside the link. `review/signoff.py` treats a run
+# whose link file is absent but whose marker (or manifest, or audit log) says it was linked as linked-and-damaged, never as
+# unlinked. Same name as `review.signoff.CLINICAL_LINK_MARKER_FILENAME` (a test pins them equal).
+CLINICAL_LINK_MARKER_FILENAME = "clinical_link_marker.json"
+
 # Provenance of the attempt that owns the files in an output directory.
 ATTEMPT_FILENAME = "attempt.json"
+
+# WRK-07: written by the worker AFTER an engine run exited 0, passed output validation and the VCF was confirmed unchanged,
+# and BEFORE the clinical write is attempted. If the write then fails (the clinical database is down), the validated output
+# is kept and this file says exactly which output and which VCF bytes it is, so a retry can record it instead of running a
+# 30-minute engine again. It is removed (renamed aside) once the record exists.
+RECORD_PENDING_FILENAME = "record_pending.json"
 
 # Files an earlier attempt may have left in a submission's output directory that a later attempt must NOT be able to
 # mistake for its own. Before an engine run they are renamed aside (never deleted: they are the record of what the
@@ -107,8 +127,25 @@ _STALE_OUTPUT_NAMES = (
     "geper_report_full.pdf",
     "geper_report_short.pdf",
     "qc_metrics.json",
+    RECORD_PENDING_FILENAME,
     CLINICAL_LINK_FILENAME,
+    CLINICAL_LINK_MARKER_FILENAME,
 )
+
+
+def _contains_non_finite_number(node) -> bool:
+    """True when a NaN or an Infinity appears anywhere in a parsed JSON document (Python's json accepts both literals)."""
+    stack = [node]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, float):
+            if item != item or item in (float("inf"), float("-inf")):
+                return True
+        elif isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return False
 
 
 def validate_engine_output(document, vcf_path: str) -> list:
@@ -120,18 +157,26 @@ def validate_engine_output(document, vcf_path: str) -> list:
 
       output_not_an_object          the JSON is not an object
       run_incomplete                `run_complete` is not exactly true (a mid-run checkpoint, or a file from before the key)
+      run_degraded                  `run_status.status` is "degraded" (PIPE-13): never accepted, whatever the exit code was
       variants_not_a_list           `variants` missing or not a list
       variant_entry_malformed       an entry that is not an object carrying a `variant` object
       variant_count_inconsistent    `variant_count` missing, not an integer, or not the number of variants listed
       engine_output_claims_review   the document says it was reviewed: an engine run is always a draft
       input_vcf_missing             no `input_vcf_absolute_path`
       output_is_for_a_different_vcf `input_vcf_absolute_path` is not the VCF this submission named
+      non_finite_number             a NaN or Infinity anywhere in the document (WRK-13): not storable as JSON, so the
+                                    clinical write would fail on every retry
     """
     if not isinstance(document, dict):
         return ["output_not_an_object"]
     problems = []
+    if _contains_non_finite_number(document):
+        problems.append("non_finite_number")
     if document.get("run_complete") is not True:
         problems.append("run_incomplete")
+    run_status = document.get("run_status")
+    if isinstance(run_status, dict) and run_status.get("status") == "degraded":
+        problems.append("run_degraded")  # PIPE-13: exit 0 with a document that says degraded is a contradiction, never accepted
     variants = document.get("variants")
     if not isinstance(variants, list):
         problems.append("variants_not_a_list")
@@ -186,6 +231,25 @@ def _write_clinical_link(output_dir: str, link: dict) -> None:
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(link, fh, indent=2)
     os.replace(tmp, final)
+    # RPT-14: the marker is written AFTER the link, so a marker never exists without the link having been written. Its content
+    # is informational; its existence is the evidence.
+    marker = os.path.join(output_dir, CLINICAL_LINK_MARKER_FILENAME)
+    marker_tmp = marker + ".tmp"
+    with open(marker_tmp, "w", encoding="utf-8") as fh:
+        json.dump(
+            {
+                "kind": "geper_clinical_link_marker",
+                "report_id": link.get("report_id"),
+                "interpretation_id": link.get("interpretation_id"),
+                "org_id": link.get("org_id"),
+                "written_at": datetime.now(timezone.utc).isoformat(),
+                "notice": "This run directory was recorded in the clinical platform. If clinical_link.json is missing, "
+                "restore it; do not sign off or export this run as an unlinked one.",
+            },
+            fh,
+            indent=2,
+        )
+    os.replace(marker_tmp, marker)
 
 
 def _hpo_terms_to_cli_arg(hpo_terms) -> str:
@@ -196,7 +260,7 @@ def _hpo_terms_to_cli_arg(hpo_terms) -> str:
     hpo_terms as an OBJECT -- `"hpo_terms": { ... }`
     (GEPER_CLINICAL_PLATFORM_SPEC.md:526, in the POST /interpretations
     contract block) -- and the implemented request model
-    (geper/api/main.py:326) agrees: Optional[Dict[str, Any]]. The one
+    (geper/api/main.py:358) agrees: Optional[Dict[str, Any]]. The one
     concrete shape attested anywhere in this repo
     (geper/api/tests/test_interpretations_api.py:197,
     geper/api/tests/test_submission_worker.py) is {"terms": [...]}.
@@ -291,6 +355,93 @@ def _qc_metrics_validated(qc_metrics) -> dict:
     return converted
 
 
+# PIPE-13: the engine's "finished, but degraded" exit code (pipeline/run_status.py::EXIT_DEGRADED); kept as a literal here
+# because the worker and the engine are separate processes that share a contract, not a module.
+ENGINE_EXIT_DEGRADED = 3
+
+
+def _degraded_reasons_of(results_path: str) -> list:
+    """The reason codes the engine recorded in `run_status` of its results file; [] when it cannot be read (the exit code
+    alone already decided the outcome)."""
+    try:
+        with open(results_path, "r", encoding="utf-8") as fh:
+            document = json.load(fh)
+        reasons = document["run_status"]["reasons"]
+        return [str(r) for r in reasons][:20] if isinstance(reasons, list) else []
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+ENGINE_STDERR_FILENAME = "engine_stderr.log"
+# JOB-08: how much of the engine's stderr is kept on disk (the head); the end of the stream is always kept as well. An
+# operational value, overridable per deployment.
+try:
+    ENGINE_STDERR_MAX_BYTES = max(0, int(os.environ.get("GEPER_ENGINE_STDERR_MAX_BYTES", str(4 * 1024 * 1024))))
+except ValueError:
+    ENGINE_STDERR_MAX_BYTES = 4 * 1024 * 1024
+_STDERR_TAIL_BYTES = 500
+
+# OPS-N01: the environment the ENGINE child gets. The engine loads third-party model code at run time and has no use for any
+# clinical-database or platform credential, so those never reach it. This is a DENY list, not an allow list, on purpose: the
+# engine reads several hundred GEPER_* tunables plus the libraries' own (HF_*, TORCH_*, proxy and certificate settings), and an
+# allow list that silently dropped one would change a clinical threshold. Everything the engine could be given on purpose is
+# therefore passed unchanged; only the credentials below are removed.
+_ENGINE_ENV_DENY_PREFIXES = ("CLINICAL_", "GEPER_CLINICAL_", "PG")  # libpq settings (PGPASSWORD, PGSERVICE, ...) and every clinical DSN / password / *_FILE / TOTP key / tenant switch
+_ENGINE_ENV_DENY_NAMES = frozenset({"GEPER_API_KEYS", "DATABASE_URL"})
+_ENGINE_ENV_DENY_MARKERS = ("DSN", "PASSWORD", "PASSWD", "PGPASS", "SECRET")  # any variable whose name says it holds one
+# Credentials the engine DOES use for its own network calls: named, so the markers above cannot remove them.
+_ENGINE_ENV_KEEP_NAMES = frozenset({"GEPER_NCBI_API_KEY", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"})
+
+
+def engine_environment(environ: Optional[dict] = None) -> dict:
+    """A copy of `environ` (default: this process's) without any database or platform credential (OPS-N01)."""
+    source = os.environ if environ is None else environ
+    kept = {}
+    for name, value in source.items():
+        upper = name.upper()
+        if upper in _ENGINE_ENV_KEEP_NAMES:
+            kept[name] = value
+        elif (
+            upper.startswith(_ENGINE_ENV_DENY_PREFIXES)
+            or upper in _ENGINE_ENV_DENY_NAMES
+            or any(marker in upper for marker in _ENGINE_ENV_DENY_MARKERS)
+        ):
+            continue
+        else:
+            kept[name] = value
+    return kept
+
+
+def _tail_of_file(path: str, size: int = _STDERR_TAIL_BYTES) -> str:
+    """The last `size` bytes of a file as text (JOB-08), '' when it cannot be read. The END of an engine's stderr is where
+    its traceback is, and reading only the tail keeps the worker's memory flat however much the engine wrote."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - size))
+            return fh.read().decode("utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def _is_infrastructure_fault(exc: BaseException) -> bool:
+    """
+    JOB-06: True for a fault of the SURROUNDINGS rather than of the engine: the clinical database connection (psycopg
+    OperationalError / InterfaceError) or a full or failing disk (ENOSPC, EDQUOT, EIO). Anything else stays an unexpected
+    error under the engine code, so a real defect is still seen by a person.
+    """
+    import errno
+
+    try:
+        import psycopg
+
+        if isinstance(exc, (psycopg.OperationalError, psycopg.InterfaceError)):
+            return True
+    except ImportError:  # pragma: no cover - the worker needs psycopg for the clinical link anyway
+        pass
+    return isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT, errno.EIO)
+
+
 class InterpretationWorker:
     """Poll and process GEPER interpretation submissions."""
 
@@ -315,54 +466,49 @@ class InterpretationWorker:
 
         Only called if data_access is available and submission has order_id.
         If either is missing, logs a warning but continues (doesn't block).
+
+        WRK-07: when the exception (or, for a failure with no usable order, the audit record) was actually written, the
+        submission row is marked (`exception_recorded_at`). When it could not be written (the clinical database is
+        unreachable) the row is left unmarked, and the retry worker's recovery pass creates the exception later.
         """
         if not self.data_access:
             logger.warning(f"[{submission.id}] Cannot create exception: data_access unavailable")
             return
+        # One creator per failure: the retry worker's recovery pass may reach the same failure at the same moment, and two
+        # concurrent creations can produce two open exceptions. If somebody else holds (or has finished) it, do nothing.
+        if not self.store.claim_exception_creation(submission.id):
+            logger.info(
+                f"[{submission.id}] its failure exception is already being, or has been, created; not repeating it"
+            )
+            return
         if not submission.order_id:
             try:
-                session = self.data_access._create_system_session(uuid.UUID(submission.org_id))
+                session = self.data_access._create_system_session(
+                    uuid.UUID(submission.org_id), job_key=f"submission:{submission.id}"
+                )
                 self.data_access.record_unlinked_submission_failure(session, submission.id, reason_code, None)
+                self.store.mark_exception_recorded(submission.id)
             except Exception as e:
+                self.store.release_exception_claim(submission.id)
                 logger.error(f"[{submission.id}] Failed with {reason_code}; no order and no audit record: {e}")
             return
 
         try:
-            from clinical.models.exception import (
-                REASON_CODE_TO_CATEGORY,
-                REASON_CODE_TO_OWNER,
-            )
-
             # Get system session for this org
-            system_session = self.data_access._create_system_session(uuid.UUID(submission.org_id))
-
-            # An exception hangs off an order IN THIS ORGANISATION. If the order is not there (never named, unknown,
-            # or another organisation's) there is nothing to attach it to, and trying would be refused by the database
-            # and abort the transaction. Leave the organisation's operators an audit record instead, and never write
-            # anything onto an order that is not this organisation's.
-            order = self.data_access.get_order(system_session, uuid.UUID(submission.order_id))
-            if order is None:
-                self.data_access.record_unlinked_submission_failure(
-                    system_session, submission.id, reason_code, submission.order_id
-                )
-                logger.error(
-                    f"[{submission.id}] Failed with {reason_code} and has no order in its organisation; "
-                    "recorded in the audit log as submission_failed_unlinked"
-                )
-                return
-
-            # Create exception
-            self.data_access.create_or_reopen_exception(
-                system_session,
-                uuid.UUID(submission.order_id),
-                REASON_CODE_TO_CATEGORY[reason_code].value,
-                reason_code,
-                error_message,
-                REASON_CODE_TO_OWNER[reason_code],
-                "system",
+            system_session = self.data_access._create_system_session(
+                uuid.UUID(submission.org_id), job_key=f"submission:{submission.id}"
             )
-            logger.info(f"[{submission.id}] Created exception: {reason_code}")
+            record_failure_exception(
+                self.data_access,
+                system_session,
+                submission_id=submission.id,
+                order_id=submission.order_id,
+                reason_code=reason_code,
+                error_message=error_message,
+            )
+            self.store.mark_exception_recorded(submission.id)
         except Exception as e:
+            self.store.release_exception_claim(submission.id)  # unconfirmed again: the recovery pass will retry it
             logger.error(f"[{submission.id}] Failed to create exception: {e}", exc_info=True)
 
     # ── The clinical link (2026-09-12, D0 "build the link") ──────────────────
@@ -384,6 +530,73 @@ class InterpretationWorker:
         self.store.update_status(submission.id, "failed", error_message=message, failure_code=reason_code)
         if reason_code:
             self._create_submission_failure_exception(submission, reason_code, message)
+
+    def _cancel(self, submission, reason_code: str, message: str, session=None) -> None:
+        """
+        FOUNDER DECISION (cancellation): the order was cancelled or its consent withdrawn, so the submission is STOPPED, not
+        failed: status `cancelled` is terminal (it is never re-queued, retried or recovered), the order keeps the matching
+        clinical exception (the audit history), and nothing is deleted.
+        """
+        logger.warning(f"[{submission.id}] cancelled ({reason_code}): {message}")
+        self.store.update_status(submission.id, "cancelled", error_message=message, failure_code=reason_code)
+        # The exception machinery of a FAILED submission (claim / confirm / recovery) does not apply to a cancelled one, so
+        # the order's exception is written directly with the run's own system session (never a new one: the places that may
+        # mint system sessions are pinned by name). It is idempotent; if the clinical database cannot take it now, the
+        # cancellation itself is already recorded on the submission and is logged here.
+        if self.data_access is not None and session is not None and submission.order_id:
+            try:
+                record_failure_exception(
+                    self.data_access,
+                    session,
+                    submission_id=submission.id,
+                    order_id=submission.order_id,
+                    reason_code=reason_code,
+                    error_message=message,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.error(f"[{submission.id}] cancelled, but its order exception could not be written: {exc}")
+
+    def _cancellation_reason(self, link: "_ClinicalLink") -> Optional[str]:
+        """
+        `order_cancelled` or `consent_withdrawn` when the order behind this run was cancelled or its own consent withdrawn,
+        else None. READ-ONLY (neither read is audited) and never raises: a read that fails is "cannot tell", which never
+        stops a run; the result that follows is still blocked from approval and release.
+        """
+        try:
+            order = self.data_access.get_order(link.session, link.order_id)
+            if order is None:
+                return None
+            if order.get("state") == "cancelled" or order.get("cancelled_at") is not None:
+                return "order_cancelled"
+            # Policy C (founder decision, DATA-04): the order's own consent AND the patient's latest for the scope.
+            if self.data_access.get_order_consent_state(link.session, link.order_id) == "consent_withdrawn":
+                return "consent_withdrawn"
+        except Exception as exc:  # noqa: BLE001 -- see the docstring
+            logger.warning(f"could not re-check the order/consent during a run: {type(exc).__name__}")
+        return None
+
+    def _start_cancellation_watch(self, proc, link: "_ClinicalLink"):
+        """
+        A daemon thread that, every CANCEL_POLL_SECONDS while the engine runs, asks `_cancellation_reason`; on a reason it
+        requests a graceful stop of the engine's process group (escalating to a hard kill after a grace period, via
+        `request_termination_async`) and records the reason. Returns (stop, found): `stop.set()` ends the watch; `found` holds
+        the reason (empty when the run was not cancelled). The main thread is blocked in `proc.communicate` meanwhile, so the
+        clinical connection is not used by two threads at once; the caller stops and joins the watch before using it again.
+        """
+        stop = threading.Event()
+        found: list[str] = []
+
+        def _watch() -> None:
+            while not stop.wait(CANCEL_POLL_SECONDS):
+                reason = self._cancellation_reason(link)
+                if reason:
+                    found.append(reason)
+                    request_termination_async(proc)
+                    return
+
+        thread = threading.Thread(target=_watch, name="geper-cancel-watch", daemon=True)
+        thread.start()
+        return stop, found, thread
 
     def _fail_engine(self, submission, reason_code: str, error_msg: str) -> None:
         """An engine-side failure: the submission fails WITH its reason code (which is what decides whether a retry
@@ -473,7 +686,7 @@ class InterpretationWorker:
             self._fail(submission, f"vcf_path rejected ({exc.code}); the file was not read.", exc.code)
             return None
 
-        session = self.data_access._create_system_session(org_id)
+        session = self.data_access._create_system_session(org_id, job_key=f"submission:{submission.id}")
         order = self.data_access.get_order(session, order_id)
         if order is None:
             # No exception: exceptions hang off an order, and this
@@ -511,9 +724,12 @@ class InterpretationWorker:
                 reason = recorded.reason_code if recorded else None
             except Exception as e:
                 logger.warning(f"[{submission.id}] Could not read back exception {exception_id}: {e}")
+            # FOUNDER DECISION (cancellation: stop queued jobs): an order that was cancelled, or whose consent was withdrawn,
+            # while the job waited is STOPPED (terminal `cancelled`, never retried), not left as a failure that a retry or a
+            # resolved exception could bring back. The exception recorded above stays: it is the audit trail.
             self.store.update_status(
                 submission.id,
-                "failed",
+                "cancelled" if reason in _CANCELLATION_REASONS else "failed",
                 error_message=f"Submission preconditions not met; see clinical exception {exception_id}.",
                 failure_code=reason,
             )
@@ -565,10 +781,78 @@ class InterpretationWorker:
             return False
         results_path = os.path.join(output_dir, "geper_results.json")
         self._complete(submission, link, output_dir, found, results_path if os.path.isfile(results_path) else None)
+        self._clear_record_pending(output_dir)
         return True
 
+    def _write_record_pending(self, output_dir: str, submission, link: "_ClinicalLink", results_path: str) -> None:
+        """WRK-07: note which validated output, for which VCF bytes, is about to be recorded. Never raises: failing to
+        write the note only means a later retry runs the engine again, as before."""
+        try:
+            marker = {
+                "submission_id": submission.id,
+                "vcf_sha256": link.vcf_hash,
+                "results_sha256": _sha256_file(results_path),
+                "written_at": datetime.now(timezone.utc).isoformat(),
+            }
+            tmp = os.path.join(output_dir, RECORD_PENDING_FILENAME + ".tmp")
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(marker, fh)
+            os.replace(tmp, os.path.join(output_dir, RECORD_PENDING_FILENAME))
+        except OSError as exc:
+            logger.warning(f"[{submission.id}] could not write {RECORD_PENDING_FILENAME}: {exc}")
+
+    def _clear_record_pending(self, output_dir: str) -> None:
+        """WRK-07: the record exists, so the note is spent. Renamed aside, never deleted."""
+        path = os.path.join(output_dir, RECORD_PENDING_FILENAME)
+        try:
+            if os.path.exists(path):
+                os.replace(path, path + ".recorded")
+        except OSError as exc:
+            logger.warning(f"could not set {RECORD_PENDING_FILENAME} aside: {exc}")
+
+    def _record_saved_output(self, submission, link: "_ClinicalLink", output_dir: str) -> bool:
+        """
+        WRK-07. A clinical-database outage during the (up to 30-minute) engine run used to lose the result: the write
+        failed, the output sat on disk, and the retry ran the whole engine again. If an earlier attempt of THIS
+        submission left a validated output and a pending-record note, and both still describe exactly what is here now,
+        record that output instead of running the engine. True if this call finished the submission (recorded or failed
+        on recording), False to carry on with a normal engine run.
+
+        EVERY condition must hold, otherwise the engine runs as before: the note names this submission; the VCF bytes
+        hashed by this attempt's preflight are the bytes the note was written for; the results file is byte-identical to
+        what was validated (its SHA-256 matches); and it passes the same output validation a fresh run's does.
+        """
+        marker_path = os.path.join(output_dir, RECORD_PENDING_FILENAME)
+        results_path = os.path.join(output_dir, "geper_results.json")
+        if not (os.path.isfile(marker_path) and os.path.isfile(results_path)):
+            return False
+        try:
+            with open(marker_path, "r", encoding="utf-8") as fh:
+                marker = json.load(fh)
+            if (
+                not isinstance(marker, dict)
+                or marker.get("submission_id") != submission.id
+                or marker.get("vcf_sha256") != link.vcf_hash
+                or marker.get("results_sha256") != _sha256_file(results_path)
+            ):
+                return False
+            with open(results_path, "r", encoding="utf-8") as fh:
+                run_document = json.load(fh)
+        except (OSError, ValueError):
+            return False
+        if validate_engine_output(run_document, submission.vcf_path):
+            return False
+        changed = self._vcf_changed_since_preflight(submission, link)
+        if changed is not None:
+            return False
+        logger.info(
+            f"[{submission.id}] recording the validated output an earlier attempt saved; the engine is not run again"
+        )
+        return self._record_run(submission, link, output_dir, results_path, run_document)
+
     def _record_run(self, submission, link: "_ClinicalLink", output_dir: str, results_path: str, run_document) -> bool:
-        from clinical.data_access import DuplicateInterpretationError
+        from clinical.data_access import DuplicateInterpretationError, RunDocumentTooLargeError
+        from clinical.retention import ManualReviewRequiredError
 
         try:
             recorded = self.data_access.record_pipeline_result(
@@ -585,6 +869,25 @@ class InterpretationWorker:
                 return True
             record = None
             failure = "the clinical record refused a duplicate it then could not find"
+        except ManualReviewRequiredError as e:
+            # FOUNDER DECISION (DATA-01): a 29-February birth date is decided by a person, not retried. Preflight normally
+            # stops this before the engine runs; this is the backstop for a run that reached recording.
+            self._fail(
+                submission,
+                f"The interpretation ran but needs manual review before it can be recorded: {e}",
+                "manual_review_required",
+            )
+            return True
+        except RunDocumentTooLargeError as e:
+            # DBP-23: a document that is too large will be too large on every attempt, so this is NOT the transient
+            # `clinical_record_write_failed` (which is retried blindly): it fails once, with the engine-output code, and
+            # names the reason.
+            self._fail(
+                submission,
+                f"The interpretation ran but could not be recorded: {e}",
+                "bij_ai_error_other",
+            )
+            return True
         except Exception as e:
             record = None
             failure = f"{type(e).__name__}: {e}"
@@ -593,13 +896,15 @@ class InterpretationWorker:
             self._fail(
                 submission,
                 f"The interpretation ran but could not be recorded as a clinical record ({failure}). "
-                "Nothing was recorded; a retry will run it again.",
+                "Nothing was recorded; a retry will record the saved output without running the engine again if it is "
+                "still valid for this VCF, and otherwise run it again.",
                 "clinical_record_write_failed",
             )
             return True
 
         try:
             self._complete(submission, link, output_dir, record, results_path)
+            self._clear_record_pending(output_dir)
         except OSError as e:
             self._fail(
                 submission,
@@ -611,47 +916,73 @@ class InterpretationWorker:
 
     def reconcile_interrupted_submissions(self, limit: int = 100) -> int:
         """
-        Startup: SubmissionStore marks rows left 'running' by a dead worker
-        as 'interrupted' -- nobody knows how far they got. For each one, ask
-        the clinical record: if this run was recorded before the worker
-        died, complete the row with that record. Otherwise leave it
-        interrupted (unchanged semantics: an operator decides). Never runs
-        the engine and never creates an exception. Returns how many were
-        completed.
+        Startup: SubmissionStore marks rows left 'running' by a dead worker as 'interrupted' -- nobody knows how far they
+        got. For each one, ask the clinical record: if this run was recorded before the worker died, complete the row with
+        that record (returned count). JOB-03: a row for which NO record exists is no longer left `interrupted` for ever:
+          * it fails with `clinical_record_write_failed`, the TRANSIENT reason ("nothing was recorded, so a later attempt is
+            safe"), so the order gets an exception and the existing retry path (bounded by its attempt cap, JOB-02) owns it;
+          * a row with no usable order or sample identity, or whose VCF has gone, fails visibly instead of waiting silently.
+        Every interrupted row is visited, `limit` at a time (the old single read of the 100 oldest let unrecoverable rows
+        hide newer ones). Never runs the engine. Returns how many were completed from a record.
         """
         from clinical.data_access import interpretation_submission_key
 
         if self.data_access is None:
             return 0
         completed = 0
-        for submission in self.store.get_submissions_with_status("interrupted", limit):
-            identity = self._identity(submission)
-            if identity is None:
-                continue
-            org_id, order_id, sample_id = identity
-            try:
-                submission.vcf_path = str(resolve_vcf_path(submission.vcf_path, org_id))
-            except VcfPathError as exc:
-                # No longer left interrupted and silent: it fails with the policy's reason, opens an exception for the
-                # operator, and is then recoverable like any failed row (resolve the exception with retry_check).
-                self._fail(submission, f"vcf_path rejected ({exc.code}); the file was not read.", exc.code)
-                continue
-            if not os.path.isfile(submission.vcf_path):
-                continue
-            try:
-                vcf_hash = _sha256_file(submission.vcf_path)
-                link = _ClinicalLink(
-                    session=self.data_access._create_system_session(org_id),
-                    org_id=org_id,
-                    order_id=order_id,
-                    sample_id=sample_id,
-                    vcf_hash=vcf_hash,
-                    submission_key=interpretation_submission_key(vcf_hash, sample_id),
-                )
-                if self._adopt_existing_record(submission, link, os.path.join(self.output_root, submission.id)):
-                    completed += 1
-            except Exception as e:
-                logger.error(f"[{submission.id}] Could not reconcile interrupted submission: {e}", exc_info=True)
+        visited: set = set()
+        while True:
+            batch = [
+                sub for sub in self.store.get_submissions_with_status("interrupted", limit) if sub.id not in visited
+            ]
+            if not batch:
+                break
+            for submission in batch:
+                visited.add(submission.id)
+                identity = self._identity(submission)
+                if identity is None:
+                    self._fail(
+                        submission,
+                        "Worker died mid-execution and this submission carries no usable order/sample identity, so its "
+                        "clinical record cannot be looked up. Resubmit it.",
+                    )
+                    continue
+                org_id, order_id, sample_id = identity
+                try:
+                    submission.vcf_path = str(resolve_vcf_path(submission.vcf_path, org_id))
+                except VcfPathError as exc:
+                    # Fails with the policy's reason and opens an exception for the operator; recoverable like any failed
+                    # row (resolve the exception with retry_check).
+                    self._fail(submission, f"vcf_path rejected ({exc.code}); the file was not read.", exc.code)
+                    continue
+                if not os.path.isfile(submission.vcf_path):
+                    self._fail(
+                        submission,
+                        "Worker died mid-execution and the submitted VCF is no longer present; the run cannot be repeated.",
+                        "vcf_missing",
+                    )
+                    continue
+                try:
+                    vcf_hash = _sha256_file(submission.vcf_path)
+                    link = _ClinicalLink(
+                        session=self.data_access._create_system_session(org_id, job_key=f"submission:{submission.id}"),
+                        org_id=org_id,
+                        order_id=order_id,
+                        sample_id=sample_id,
+                        vcf_hash=vcf_hash,
+                        submission_key=interpretation_submission_key(vcf_hash, sample_id),
+                    )
+                    if self._adopt_existing_record(submission, link, os.path.join(self.output_root, submission.id)):
+                        completed += 1
+                    else:
+                        self._fail(
+                            submission,
+                            "Worker died mid-execution and no clinical record of this run exists; nothing was recorded, "
+                            "so the run is re-attempted by the retry path (bounded by its attempt cap).",
+                            "clinical_record_write_failed",
+                        )
+                except Exception as e:
+                    logger.error(f"[{submission.id}] Could not reconcile interrupted submission: {e}", exc_info=True)
         return completed
 
     def process_queued_submission(self, submission) -> bool:
@@ -687,6 +1018,8 @@ class InterpretationWorker:
             if link is None:
                 return True
             if self._adopt_existing_record(submission, link, output_dir):
+                return True
+            if self._record_saved_output(submission, link, output_dir):
                 return True
 
             # Build the geper/main.py invocation. sys.executable, not a
@@ -806,21 +1139,56 @@ class InterpretationWorker:
             logger.info(f"Executing: {' '.join(cmd)}")
 
             # Spawn process — must be tracked for cancellation support
-            proc = spawn_tracked(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-
+            # JOB-08: the engine's stderr goes to a FILE in its output directory (kept with the rest of the run's audit
+            # trail), not to a pipe the worker buffers whole -- an engine that wrote 400 MB to stderr made the worker's
+            # memory grow by about 1.2 GB. stdout is discarded: the engine's output is files plus its exit code.
+            # The file is BOUNDED too (the first ENGINE_STDERR_MAX_BYTES, then a marker and the end of the stream): a
+            # runaway engine must not fill the output volume with log lines (api/bounded_capture.py).
+            stderr_path = os.path.join(output_dir, ENGINE_STDERR_FILENAME)
+            capture = open_capture(stderr_path, head_bytes=ENGINE_STDERR_MAX_BYTES)
             try:
-                stdout, stderr = proc.communicate(timeout=INTERPRETATION_TIMEOUT_SECONDS)
+                proc = spawn_tracked(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=capture.child_fd,
+                    env=engine_environment(),  # OPS-N01: no clinical-database credential for the engine child
+                )
+            except BaseException:
+                capture.finish(0)
+                raise
+            finally:
+                capture.parent_done()
+            capture.start()
+
+            watch_stop, watch_found, watch_thread = self._start_cancellation_watch(proc, link)
+            try:
+                try:
+                    stdout, stderr = proc.communicate(timeout=INTERPRETATION_TIMEOUT_SECONDS)
+                finally:
+                    watch_stop.set()
+                    watch_thread.join(timeout=30)  # the clinical connection must not be used by two threads at once
             except subprocess.TimeoutExpired:
                 # Process timed out — kill it and mark submission as failed
                 kill_process_tree_now(proc)
+                capture.finish()
                 error_msg = f"Interpretation timed out after {INTERPRETATION_TIMEOUT_SECONDS}s"
                 logger.warning(f"[{submission.id}] {error_msg}")
                 self._fail_engine(submission, "bij_ai_timeout", error_msg)
+                return True
+
+            capture.finish()
+
+            if watch_found:
+                # The watcher saw the order cancelled or the consent withdrawn and stopped the run (decision 2). Nothing
+                # the engine wrote is recorded; its output directory is kept as the audit trail.
+                self._clear_record_pending(output_dir)
+                self._cancel(
+                    submission,
+                    watch_found[0],
+                    f"The interpretation was stopped because the order was cancelled or its consent withdrawn "
+                    f"({watch_found[0]}); nothing was recorded.",
+                    session=link.session,
+                )
                 return True
 
             # Success/failure is the EXIT CODE (2026-09-08 ruling):
@@ -831,10 +1199,24 @@ class InterpretationWorker:
             # print(json/json.dumps-as-output -- zero hits); its output
             # is files under --output-dir plus this exit code. stderr is
             # still surfaced in the error message for diagnosis, as before.
+            if proc.returncode == ENGINE_EXIT_DEGRADED:
+                # PIPE-13: the engine FINISHED and wrote its outputs, but says they are degraded (a required evidence source
+                # was offline, a variant failed, a report artefact could not be rendered). Nothing is recorded or published:
+                # an incomplete interpretation must not become a draft report. The output directory is kept as the audit
+                # trail, and a person sees it as an engine failure with the engine's own reasons.
+                reasons = _degraded_reasons_of(os.path.join(output_dir, "geper_results.json"))
+                error_msg = (
+                    f"{SHORT_NAME} finished DEGRADED (exit code {proc.returncode}); nothing was recorded"
+                    + (f": {', '.join(reasons)}" if reasons else "")
+                )
+                logger.error(f"[{submission.id}] {error_msg}")
+                self._fail_engine(submission, "bij_ai_error_other", error_msg)
+                return True
             if proc.returncode != 0:
                 error_msg = f"{SHORT_NAME} returned exit code {proc.returncode}"
-                if stderr:
-                    error_msg += f": {stderr[:500]}"
+                detail = stderr if stderr else (capture.tail() or _tail_of_file(stderr_path))
+                if detail:
+                    error_msg += f": {detail[:500]}"
                 logger.error(f"[{submission.id}] {error_msg}")
                 self._fail_engine(submission, "bij_ai_error_other", error_msg)
                 return True
@@ -892,6 +1274,7 @@ class InterpretationWorker:
                     f"{SHORT_NAME} exited 0 but its output failed validation ({', '.join(problems)}); nothing was recorded.",
                 )
                 return True
+            self._write_record_pending(output_dir, submission, link, results_path)
             return self._record_run(submission, link, output_dir, results_path, run_document)
 
         except FileNotFoundError as e:
@@ -908,6 +1291,14 @@ class InterpretationWorker:
             self._fail_engine(submission, "bij_ai_error_other", error_msg)
             return True
         except Exception as e:
+            if _is_infrastructure_fault(e):
+                # JOB-06: a clinical-database blip or a full/failing output volume is an INFRASTRUCTURE condition that clears,
+                # not an engine failure waiting for a person. It is the transient code (nothing was recorded, so a later
+                # attempt is safe) and so goes through the bounded retry path (JOB-02).
+                error_msg = f"Infrastructure fault, not an engine failure: {type(e).__name__}: {e}"
+                logger.error(f"[{submission.id}] {error_msg}")
+                self._fail_engine(submission, "clinical_record_write_failed", error_msg)
+                return True
             error_msg = f"Unexpected error: {type(e).__name__}: {e}"
             logger.error(f"[{submission.id}] {error_msg}")
             self._fail_engine(submission, "bij_ai_error_other", error_msg)
@@ -989,7 +1380,14 @@ def main():
     )
 
     # Refuse to start on bad configuration BEFORE touching the store or the database (api/service_health.py).
-    from .service_health import install_stop_handlers, make_heartbeat, poll_interval, require_valid
+    from .service_health import (
+        CLINICAL_CONNECT_KWARGS,
+        install_stop_handlers,
+        make_heartbeat,
+        poll_interval,
+        require_valid,
+        start_watchdog,
+    )
 
     require_valid("submission_worker")
 
@@ -1021,12 +1419,17 @@ def main():
     # bypass to only this worker would re-open the very divergence this change
     # closes. A supported no-clinical-database mode should be an explicit
     # decision applied to BOTH workers, not a flag that grows on one of them.
-    dsn = os.getenv("CLINICAL_DSN")
+    from clinical import tenancy
+
+    # DATA-11 cutover: the worker connects as `clinical_worker` (CLINICAL_WORKER_DSN) and binds each organisation through the database.
+    # With CLINICAL_TENANT_MODE=legacy (explicit; tests) it reads CLINICAL_DSN as before. It never falls back from one to the other.
+    dsn = tenancy.dsn_for("worker")
+    dsn_env = tenancy.dsn_env_name("worker")
     if not dsn:
         sys.stderr.write(
-            "ERROR: refusing to start -- CLINICAL_DSN is not set. Without it this "
+            f"ERROR: refusing to start -- {dsn_env} is not set. Without it this "
             "worker would process submissions normally and silently create no "
-            "clinical exception records at all. Set CLINICAL_DSN to the clinical "
+            f"clinical exception records at all. Set {dsn_env} to the clinical "
             "database DSN.\n"
         )
         sys.exit(1)
@@ -1034,10 +1437,10 @@ def main():
     try:
         import psycopg
 
-        connection = psycopg.connect(dsn, autocommit=False, connect_timeout=10)
+        connection = psycopg.connect(dsn, autocommit=False, **CLINICAL_CONNECT_KWARGS)
         from clinical.data_access import DataAccess
 
-        data_access = DataAccess(connection)
+        data_access = DataAccess(connection, tenant_mode=tenancy.data_access_mode("worker"))
         logger.info("DataAccess initialized for clinical records and exceptions")
     except Exception as e:
         # Second route to the same silent-nothing state: with CLINICAL_DSN set
@@ -1046,13 +1449,14 @@ def main():
         # Fixing only the missing-DSN branch above would have left this route
         # open one step later.
         sys.stderr.write(
-            "ERROR: refusing to start -- CLINICAL_DSN is set but the clinical "
+            f"ERROR: refusing to start -- {dsn_env} is set but the clinical "
             f"DataAccess could not be initialized: {e}\n"
         )
         sys.exit(1)
 
     worker = InterpretationWorker(store, data_access)
     worker.heartbeat = make_heartbeat("submission_worker")
+    start_watchdog("submission_worker")  # OPS-N06: opt-in (GEPER_WORKER_WATCHDOG=1)
     install_stop_handlers(worker)
     worker.run_loop(poll_interval=poll_interval(5))
     if worker.exit_code:

@@ -236,7 +236,7 @@ class TestResubmission:
         old = submit(dao, world, world.run)
         dao.withdraw_call_set(world.lab1, old, "x")
         _release_and_system_principal(su, dao, world, datetime(2030, 1, 1, tzinfo=timezone.utc))
-        RetentionPrincipal(ret_conn).purge_expired(world.org, "call_set", now=datetime(2060, 1, 1, tzinfo=timezone.utc))
+        RetentionPrincipal(ret_conn, tenant_mode="legacy").purge_expired(world.org, "call_set", now=datetime(2060, 1, 1, tzinfo=timezone.utc))
         ret_conn.commit()
         assert row(su, "SELECT source_vcf IS NULL FROM call_sets WHERE id = %s", (old,)) == [(True,)]
         with pytest.raises(CallSetConflictError, match="retained out"):
@@ -372,7 +372,9 @@ class TestTheDatabaseEnforcesTheSameRunRule:
 WRITERS = {
     "tests": "UPDATE tests SET name = 'renamed' WHERE test_id = %(test)s",
     "samples": "UPDATE samples SET qc_reason = 'x' WHERE sample_id = %(sample)s",
-    "orders": "UPDATE orders SET priority = 'urgent' WHERE order_id = (SELECT order_id FROM samples WHERE sample_id = %(sample)s)",
+    # a no-op write to a column clinical_app may still update (migration 0017 narrowed the grant to state, placed_at,
+    # cancelled_at): the point is the ROW LOCK the write must wait for, not the value.
+    "orders": "UPDATE orders SET placed_at = placed_at WHERE order_id = (SELECT order_id FROM samples WHERE sample_id = %(sample)s)",
     "sequencing_runs": "UPDATE sequencing_runs SET created_by = created_by WHERE id = %(run)s",
 }
 
@@ -611,8 +613,12 @@ class TestConsentRelationshipIsProtected:
             "other_patient": other_patient,
         }
         with app_conn.cursor() as cur:
-            with pytest.raises(psycopg.errors.RaiseException, match="callset_identity"):
+            # Refused by the call-set identity guard (a RAISE) or, since migration 0017 (DATA-11), earlier by the privilege
+            # itself: clinical_app can no longer UPDATE these identity columns at all. Both mean "cannot repoint".
+            with pytest.raises((psycopg.errors.RaiseException, psycopg.errors.InsufficientPrivilege)) as refused:
                 cur.execute(sql, params)
+            if isinstance(refused.value, psycopg.errors.RaiseException):
+                assert "callset_identity" in str(refused.value)
         app_conn.rollback()
 
     def test_a_withdrawn_consent_cannot_be_revived_or_a_supersession_undone(self, su, dao, world, app_conn):
@@ -644,7 +650,7 @@ class TestConsentRelationshipIsProtected:
         _withdraw_consent(su, world.run)
         assert dao.list_patient_validated_call_sets(world.reader, world.run.patient) == []
         with app_conn.cursor() as cur:
-            with pytest.raises(psycopg.errors.RaiseException, match="callset_identity"):
+            with pytest.raises((psycopg.errors.RaiseException, psycopg.errors.InsufficientPrivilege)):
                 cur.execute("UPDATE orders SET required_scope = 'other-scope' WHERE org_id = %s", (world.org,))
         app_conn.rollback()
         assert (
@@ -655,14 +661,22 @@ class TestConsentRelationshipIsProtected:
         validated(su, dao, world)
         free = new_run(su, dao, world)  # a patient with NO call set
         free_consent = row(su, "SELECT consent_id FROM consents WHERE patient_id = %s", (free.patient,))[0][0]
+        # Before migration 0017 the application could rewrite scope on a patient that had no call set; since DATA-11
+        # (least privilege) it cannot rewrite these identity columns for ANY patient. What must keep working is RECORDING
+        # consent, for the protected patient and for everyone else.
         with app_conn.cursor() as cur:
-            cur.execute("UPDATE consents SET scope = 'renamed' WHERE consent_id = %s", (free_consent,))
-            cur.execute(
-                "UPDATE orders SET required_scope = 'renamed' WHERE order_id = (SELECT order_id FROM samples WHERE sample_id = %s)",
-                (free.sample,),
-            )
-        app_conn.commit()
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                cur.execute("UPDATE consents SET scope = 'renamed' WHERE consent_id = %s", (free_consent,))
+        app_conn.rollback()
+        with app_conn.cursor() as cur:
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                cur.execute(
+                    "UPDATE orders SET required_scope = 'renamed' WHERE order_id = (SELECT order_id FROM samples WHERE sample_id = %s)",
+                    (free.sample,),
+                )
+        app_conn.rollback()
         assert dao.record_consent(world.reader, world.run.patient, "extra") is not None
+        assert dao.record_consent(world.reader, free.patient, "extra") is not None
 
 
 # ═══ M-D: the migration verifies the five identity triggers ═══════════════════

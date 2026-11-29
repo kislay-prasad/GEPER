@@ -27,8 +27,9 @@ from pipeline.orchestration.runner import (
     _save_checkpoint,
 )
 from pipeline.config_validator import validate_config, ConfigValidationError
+from pipeline.alignment import bwa_runner
 
-HAVE_BWA = shutil.which("bwa") is not None
+HAVE_BWA = bwa_runner.is_available()  # the runner's own probe (bwa OR bwa-mem2), the same gate as test_pipeline_alignment (TST-N05)
 HAVE_SAMTOOLS = shutil.which("samtools") is not None
 HAVE_BCFTOOLS = shutil.which("bcftools") is not None
 HAVE_FREEBAYES = shutil.which("freebayes") is not None

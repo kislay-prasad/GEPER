@@ -51,11 +51,13 @@ import secrets
 import threading
 import uuid
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Protocol, Sequence
 
 from clinical.retention import resolve_vcf_retention_days
+from clinical import password_policy as _password_policy
+from clinical.password_policy import MAX_PASSWORD_BYTES, InvalidPasswordError
 
 if TYPE_CHECKING:
     from clinical.models.exception import ExceptionDTO
@@ -84,6 +86,11 @@ STAFF_SAMPLE_READ_ROLES = ("Lab technician", "Orderer", "Interpreter", "Approver
 STAFF_SAMPLE_QC_REASON_ROLES = ("Lab technician", "Orderer", "Interpreter", "Approver")  # may see qc_reason
 STAFF_LIST_DEFAULT_LIMIT = 50
 STAFF_LIST_MAX_LIMIT = 200
+STAFF_LIST_MAX_OFFSET = 1_000_000_000  # AUTH-09: well inside bigint; beyond it a list is not being paged
+STAFF_PATIENT_NAME_MAX = 300  # AUTH-09
+STAFF_FILTER_MAX = (
+    200  # AUTH-09 follow-up: longest value any equality filter (state, priority, scope, status, owner) is given
+)
 STAFF_SEARCH_MIN = 2
 STAFF_SEARCH_MAX = 100
 
@@ -95,6 +102,9 @@ ROLES = (
     "Administrator",
     "Auditor",
     "System",
+    # D-07 (migration 0020): the person a hospital designates to place and release legal holds on final signed artefacts. Nothing in
+    # this software decides who that is, and no hospital Legal or Privacy approval of the workflow is claimed.
+    "Legal and Privacy",
 )
 
 # w141. THE ROLES A PERSON MAY BE GRANTED. `ROLES` is the schema's vocabulary
@@ -141,6 +151,30 @@ PORTAL_RELEASE_CONSUMER = "patient_portal"
 # clinical/retention.py's module docstring for the reasoning in full.
 RETENTION_ARTEFACT_CLASSES = ("vcf",)
 
+# DATA-10. A TECHNICAL SANITY RANGE for what `set_retention_policy` accepts, NOT a retention policy. The purge statements cap a
+# stored period at 3,650,000 days (clinical/retention.py `LEAST(retention_days, 3650000)`) so nothing in this range, or above it, can
+# make `purge_expired` fail for an organisation. The numbers a clinical or legal owner would set (a floor at the product defaults of
+# 1825/3650 days, a ceiling of N years) are counsel-pending policy and are DECIDED NOWHERE HERE: the floor is the smallest value that
+# is a period at all (1 day) and the ceiling is 100 years, far above any retention a laboratory states. Both are overridable by the
+# deployment (CLINICAL_RETENTION_POLICY_MIN_DAYS / CLINICAL_RETENTION_POLICY_MAX_DAYS) so that the decision, when it is made, is a
+# configuration change and not a code change. An override outside 1..RETENTION_PURGE_OVERFLOW_GUARD_DAYS is ignored.
+RETENTION_PURGE_OVERFLOW_GUARD_DAYS = 3_650_000
+
+
+def _retention_bound_from_env(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if 1 <= value <= RETENTION_PURGE_OVERFLOW_GUARD_DAYS else default
+
+
+RETENTION_POLICY_MIN_DAYS = _retention_bound_from_env("CLINICAL_RETENTION_POLICY_MIN_DAYS", 1)
+RETENTION_POLICY_MAX_DAYS = _retention_bound_from_env("CLINICAL_RETENTION_POLICY_MAX_DAYS", 36_500)
+
 # Assembly name normalization: maps variant names to canonical form
 # Only explicitly mapped names are recognised; unknown assemblies are rejected
 ASSEMBLY_CANONICAL = {
@@ -181,6 +215,14 @@ PATIENT_NOT_FOUND = "Patient not found."
 # the one worth naming: "your report exists but you may not have it yet" is a
 # clinical fact, and the release gate exists to withhold exactly that.
 REPORT_NOT_FOUND = "Report not found."
+# DATA-16 / RPT-19: the status a portal report item carries when the report has been withdrawn (retracted).
+PORTAL_REPORT_WITHDRAWN = "withdrawn"
+
+
+def portal_report_is_withdrawn(item: dict[str, Any]) -> bool:
+    """True for the bare notice item `list_my_released_reports` / `get_my_released_report` return for a withdrawn report."""
+    return item.get("status") == PORTAL_REPORT_WITHDRAWN
+
 
 
 # ─── w134: the patient-visible progress vocabulary, and what it refuses ──────
@@ -357,6 +399,74 @@ class GenomeConsentWithheldError(AuthorizationError):
     """
 
 
+class TwoPersonApprovalError(AuthorizationError):
+    """
+    FOUNDER DECISION (mandatory two-person approval, aligned with D-05): the person who PREPARED a report cannot approve it.
+    "Prepared" means: created the report, or recorded any reviewer claim on it. An `AuthorizationError`, so the audit
+    trail records a denied approval and the routes can answer with this message instead of the generic 403. It carries no
+    identifier, and is raised only after the Approver role gate and the organisation scoping.
+    """
+
+
+class OpenDisagreementError(ValueError):
+    """RPT-06 (founder decision): a report with an OPEN clinical disagreement (a 'disagree' claim that has not been
+    acknowledged and resolved) cannot be approved. A ValueError, so the routes answer 400 with this message; it names the
+    count only, never a claim or a variant."""
+
+
+class ReportBindingMismatchError(ValueError):
+    """RPT-01 (founder decision): the document the sign-off was rendered from is not the document the server stores. The
+    approval is refused and nothing is written."""
+
+
+class FinalReportIntegrityError(RuntimeError):
+    """RPT-01: the bytes stored for a final signed artefact no longer hash to the hash stored beside them. The artefact is NOT
+    served; this is a nonconformance to investigate, never a state to repair silently."""
+
+
+# RPT-13 (founder decision, Option A: immediate controlled report-retraction propagation). ONE fixed, non-clinical sentence is what every
+# server path that refuses a retracted report says: no finding, no reason, no identifier beyond what the caller already named.
+RETRACTED_REPORT_REFUSAL = (
+    "This report has been withdrawn (retracted) by the laboratory and is no longer valid. It is not available for download, release "
+    "or export. Contact the laboratory."
+)
+# RPT-13 (c): a retraction notification still open this long after the retraction is shown as OVERDUE in the operator worklist. The
+# number is an OPERATING DEFAULT, not a clinical ruling: Clinical sets the real service level (see docs); it changes only what the
+# worklist flags, never whether a notification is owed.
+RETRACTION_NOTIFICATION_OVERDUE_AFTER_HOURS = 24
+RETRACTED_AUDIT_COPY_NOTICE = (
+    "RETRACTED / WITHDRAWN - AUDIT COPY ONLY. This is the original signed artefact preserved unchanged for internal audit. The report "
+    "it belongs to has been withdrawn by the laboratory and is no longer valid. Do not use, export, forward or deliver it."
+)
+
+
+class ReportRetractedError(ValueError):
+    """RPT-13: the report is retracted, so the act (a download, a release, an export) is refused. A ValueError subclass so the routes
+    that map ValueError to a refusal (400) already answer it; the download route maps it to its own 409. The message is the fixed,
+    non-clinical `RETRACTED_REPORT_REFUSAL`."""
+
+
+class FinalArtifactNotReadyError(RuntimeError):
+    """D-07 (fail closed): a report cannot be released to ANY consumer (patient, portal, LIMS, external recipient) because its final
+    signed artefact does not exist, is not stored and verified, or does not belong to the approved content. Nothing was released."""
+
+
+class LegalHoldError(ValueError):
+    """D-07: a legal-hold act was refused (no such hold, wrong state, the reviewer is the requester, or a hold is in force)."""
+
+
+class NotAssignedReviewerError(AuthorizationError):
+    """RPT-04: the caller holds the Approver role but is not the reviewer assigned to this retraction. Raised only after the
+    role gate, so it is visible to an Approver and no one else."""
+
+
+class SelfRoleGrantError(AuthorizationError):
+    """
+    FOUNDER DECISION (AUTH-04): an Administrator cannot grant THEMSELVES the Approver role; a different, authorised person
+    must. Raised only after the Administrator gate, so it is visible to an Administrator and no one else.
+    """
+
+
 class NotFoundError(Exception):
     """
     Raised when a record does not exist *for this session's organisation*.
@@ -364,6 +474,57 @@ class NotFoundError(Exception):
     Deliberately indistinguishable from "does not exist at all": a cross-org
     read must not be able to confirm that some other organisation holds a
     record with that id. Existence is itself information.
+    """
+
+
+#: AUTH-01. Who may touch exception work items. Reading is open to every staff role that can see an order's history plus the
+#: Auditor (read-only) and the worker's System session; RESOLVING is open to the operational roles only. A session with no
+#: role, or an Auditor, could previously read AND resolve any exception, and `retry_check` re-queues failed genomic submissions.
+#: This fixes the missing gate, NOT who should own which exception category (register item D-10 stays a decision).
+EXCEPTION_READ_ROLES = ("Administrator", "Orderer", "Lab technician", "Interpreter", "Approver", "Auditor", "System")
+EXCEPTION_RESOLVE_ROLES = ("Administrator", "Orderer", "Lab technician", "Interpreter", "Approver")
+#: DATA-13. The statuses an operator may resolve a work item FROM (see `resolve_exception`). `resolved` is an idempotent no-op there.
+EXCEPTION_RESOLVABLE_STATUSES = ("open", "escalated")
+
+
+class ClientDataError(ValueError):
+    """
+    AUTH-09 follow-up. A VALUE THE CALLER SUPPLIED cannot be stored or compared by the database: a NUL byte (PostgreSQL text cannot
+    hold one), a number outside the column's range, a malformed date or UUID literal, a string too long for a bounded column. These
+    used to surface as a raw driver `DataError` and a 500. They are now a `ValueError` -- which the routes already answer as a 400
+    -- whose message never repeats the value. Raised from the data-access helpers, i.e. AFTER the method's own role gate, so an
+    unauthorised caller's answer still does not depend on the content of the request.
+    """
+
+
+# SQLSTATE class 22 is "data exception" (bad client data), except division by zero, which would be OUR defect and must stay loud.
+_CLIENT_DATA_SQLSTATE_EXCLUDED = frozenset({"22012"})
+
+
+def _reject_nul_parameters(params: Sequence[Any]) -> None:
+    for value in params:
+        if isinstance(value, str) and "\x00" in value:
+            raise ClientDataError("A value contains a NUL byte, which cannot be stored.")
+
+
+class ConsentOrOrderBlocksReportError(ValueError):
+    """RPT-03 (founder decision): consent withdrawn or order cancelled, so the report is not approved or released. A ValueError, so
+    the existing routes answer it as a refusal (400)."""
+
+
+class ReportIntegrityError(ValueError):
+    """
+    RPT-07: an approved report's content no longer reproduces the hash sealed at approval, so it is not released. A ValueError
+    subclass so the existing routes answer it as a refusal (400) without a new mapping; the message says "does not verify",
+    never "tampered" (see `_classify_report_integrity`: a legacy form we do not recognise looks the same).
+    """
+
+
+class PatientLoginEmailInUseError(Exception):
+    """
+    AUTH-10: another patient in this organisation already holds a portal credential under this e-mail address. A refusal to
+    the STAFF principal enrolling (409), not a 500: the unique constraint used to answer it, and the driver's DETAIL line carried
+    the address into the server log. The message here deliberately does not repeat the address.
     """
 
 
@@ -377,6 +538,406 @@ class PatientAlreadyEnrolledError(Exception):
     the unauthenticated login surface, where a distinguishing message is an
     enumeration oracle; it does not apply here.
     """
+
+
+class SecondFactorRequiredError(AuthorizationError):
+    """
+    AUTH-15 (MANDATORY since the founder decision): the caller's account has no enrolled second factor, so no gated action is
+    allowed. A denial, so the audit trail records it and the routes answer their usual 403. Fixed text; raised only after the role
+    itself was found held.
+    """
+
+
+# AUTH-15, FOUNDER DECISION (final): a second factor is MANDATORY for every hospital staff member. There is no grace period and NO
+# environment variable, setting or role list that turns it off or narrows it (the earlier opt-in `CLINICAL_REQUIRE_MFA_ROLES` is gone):
+# a staff account with no enrolled factor cannot open a session, a session that exists for such an account is refused on its next
+# request, and every gated action refuses it. System accounts (non-interactive, background work) are not staff members and are exempt.
+# The module attribute below exists ONLY so that the test suite, most of which predates the policy and is about something else, can run
+# its fixtures without authenticator codes (clinical/tests/conftest.py pins it off for every test not marked `mandatory_mfa`); every test
+# written for this policy runs with it on, and a test pins that it is on by default and that no environment variable reads it.
+_STAFF_MFA_MANDATORY = True
+
+
+def staff_mfa_mandatory() -> bool:
+    return _STAFF_MFA_MANDATORY
+
+
+#: how long an Administrator-issued first-enrolment code stays valid; how long a recovery request waits for the second custodian; how
+#: long the ticket between "begin" and "complete" of an enrolment lives.
+ENROLMENT_CODE_HOURS = 24
+MFA_RECOVERY_REQUEST_HOURS = 24
+ENROLMENT_TICKET_MINUTES = 15
+
+
+class SecondFactorEnrolmentRequiredError(AuthenticationError):
+    """
+    AUTH-15: the credentials were RIGHT but the account has no enrolled second factor, so no session is opened. Raised by `login` only
+    after the password (and every other refusal that comes before it) has passed, so it tells nothing to someone who does not already
+    hold the password. An AuthenticationError (so the transaction commits the audit row written before it, like every other refusal),
+    but the route answers it with the instruction to enrol instead of the generic 401 -- `_refuse_uniformly` catches it FIRST.
+    Fixed text.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("A second factor must be enrolled before access is granted.")
+
+
+class MfaRecoveryError(AuthorizationError):
+    """AUTH-15: a two-custodian recovery step was refused (same person twice, no pending request, expired request). Fixed texts."""
+
+
+class IdentityVerificationError(MfaRecoveryError):
+    """D-09: a recovery step was refused because the independent identity-verification attestation is missing or malformed. Fixed
+    texts; the attestation's free text is never echoed."""
+
+
+class StepUpVerificationError(MfaRecoveryError):
+    """D-09: a recovery step was refused because the acting Administrator did not present a valid, fresh second-factor code of their
+    own (wrong, replayed, expired, account locked). One fixed text for every cause. The code is never echoed.
+
+    WP9: `reason` is the STABLE word (never shown to a client, never the code or a ticket) the audit row of the refusal records; the message stays
+    one fixed text."""
+
+    reason: str = "refused"
+
+
+def _step_up_refusal(message: str, reason: str) -> StepUpVerificationError:
+    """A `StepUpVerificationError` carrying the stable audit `reason` (the message stays the one fixed text)."""
+    refused = StepUpVerificationError(message)
+    refused.reason = reason
+    return refused
+
+
+def _step_up_audit_target(purpose: str, target: Any, org_id: Any) -> tuple[str, Optional[str]]:
+    """WP9. (kind, id) of a step-up's target for its audit row. An address (an invitation not yet created) is NOT recorded: the kind says `invitee_address` and
+    there is no id; the `staff_invited` row of the act that follows names the person as it always did."""
+    if purpose == "contact_change":
+        return "organisation", str(org_id)
+    try:
+        ident: Optional[str] = str(uuid.UUID(str(target)))
+    except ValueError:
+        ident = None
+    fixed = {"administrator_revoke": "user", "password_reset_invite": "user", "privileged_invitation_resend": "invitation"}
+    kind = fixed.get(purpose) or ("user" if ident else "invitee_address")
+    return kind, ident
+
+
+#: D-09: how a custodian independently verified that the person asking for the recovery is who they say they are. A FIXED vocabulary
+#: (a free-text method would let "I recognised the voice" through). The reference and the verifier's name are bounded free text.
+IDENTITY_VERIFICATION_METHODS = ("in_person_id_check", "video_id_check", "hospital_hr_confirmation")
+IDENTITY_REFERENCE_MAX_CHARS = 200
+IDENTITY_VERIFIER_MAX_CHARS = 120
+
+
+@dataclass(frozen=True)
+class IdentityVerification:
+    """
+    D-09 (founder decision: two DISTINCT custodians, independent identity verification and audit). What ONE custodian attests when they
+    request or approve an MFA recovery: HOW the identity of the person whose factor is being replaced was verified (`method`, from
+    `IDENTITY_VERIFICATION_METHODS`), a reference a reviewer can follow (`reference`: a ticket number, an HR case id, a meeting id; at
+    most 200 characters; NOT a secret and NOT the person's documents), and WHO verified (`verified_by`: a name or role, at most 120
+    characters). Recorded verbatim in the audit row of the act. SOFTWARE CANNOT CHECK THAT THE VERIFICATION HAPPENED OR THAT THE TWO
+    CUSTODIANS ARE TWO DIFFERENT PEOPLE: it records the claim, binds it to the authenticated custodian's account and fresh second
+    factor, and makes the two acts two different accounts.
+    """
+
+    method: str
+    reference: str
+    verified_by: str
+
+    def validated(self) -> "IdentityVerification":
+        """Return the attestation with surrounding whitespace removed, or raise `IdentityVerificationError` (fixed text)."""
+        if not isinstance(self.method, str) or self.method not in IDENTITY_VERIFICATION_METHODS:
+            raise IdentityVerificationError(
+                "An identity verification is required: the method must be one of " + ", ".join(IDENTITY_VERIFICATION_METHODS) + "."
+            )
+        fields = []
+        for value, label, limit in (
+            (self.reference, "reference", IDENTITY_REFERENCE_MAX_CHARS),
+            (self.verified_by, "verified_by", IDENTITY_VERIFIER_MAX_CHARS),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise IdentityVerificationError(f"An identity verification is required: {label} must not be blank.")
+            cleaned = value.strip()
+            if len(cleaned) > limit or any(ord(ch) < 32 or ch == "\x7f" for ch in cleaned):
+                raise IdentityVerificationError(
+                    f"An identity verification is required: {label} must be at most {limit} characters of printable text."
+                )
+            fields.append(cleaned)
+        return IdentityVerification(self.method, fields[0], fields[1])
+
+
+def _verification_audit(verification: Any) -> Optional[dict]:
+    """The audit rendering of an attestation (None when absent or not one). Never contains a code or a secret."""
+    if not isinstance(verification, IdentityVerification):
+        return None
+    return {"method": verification.method, "reference": verification.reference, "verified_by": verification.verified_by}
+
+
+@dataclass(frozen=True)
+class EnrolmentCode:
+    """The one moment a first-enrolment code exists in readable form (only its bcrypt hash is stored)."""
+
+    user_id: uuid.UUID
+    code: str
+    expires_at: _datetime.datetime
+    #: D-09: for a code issued by `approve_mfa_recovery`, the record of the two custodians (what the audit row of the approval names).
+    #: Never contains the code or any secret. None for an ordinary enrolment code.
+    custody: Optional[dict] = None
+
+
+@dataclass(frozen=True)
+class SecondFactorEnrolmentBegin:
+    """What `begin_second_factor_enrolment` hands the person: the secret and backup codes (shown once) and the ticket to send back."""
+
+    user_id: uuid.UUID
+    secret: str
+    provisioning_uri: str
+    backup_codes: List[str]
+    ticket: str
+
+
+class UserEmailInUseError(Exception):
+    """
+    AUTH-14: another staff user of this organisation already holds this e-mail address. A refusal to the ADMINISTRATOR creating
+    the account (409), raised before the INSERT so the address never reaches a database error text. The message does not repeat it.
+    """
+
+
+class SelfPasswordResetError(AuthorizationError):
+    """
+    AUTH-14: an Administrator cannot reset THEIR OWN password through the administrative route; the self-service change, which
+    asks for the current password, is the only way. Otherwise a stolen administrator session could set a new password without
+    knowing the old one and keep the account. Raised only after the Administrator gate, so only an Administrator sees it.
+    """
+
+
+class PasswordUnchangedError(ValueError):
+    """AUTH-14: the new password is the one being replaced. Fixed text; it never contains either password."""
+
+
+# ─── Hospital onboarding (migration 0024; docs/review/ONBOARDING_DESIGN.md section 9) ───────────────────────────────────────────────
+#
+# THE ERROR VOCABULARY OF THE ONBOARDING METHODS. Every refusal that comes from a 0024 definer function (or from the onboarding rules in front of
+# one) is an `OnboardingError`: it carries the SQLSTATE the database used (`sqlstate`, "" when the refusal is Python-only) and a STABLE token
+# (`reason`, section 7.1 of the design) and NEVER database text, a token, a hash or an address. The HTTP layer maps by class, then by reason.
+
+
+class OnboardingError(Exception):
+    """Base of the onboarding refusals. `sqlstate` is the database's SQLSTATE (or ""), `reason` a stable token; `str(error)` is a fixed text."""
+
+    sqlstate: str = ""
+    reason: str = "onboarding_error"
+
+    def __init__(self, reason: Optional[str] = None, message: Optional[str] = None, sqlstate: Optional[str] = None) -> None:
+        if reason is not None:
+            self.reason = reason
+        if sqlstate is not None:
+            self.sqlstate = sqlstate
+        super().__init__(message or self.reason.replace("_", " "))
+
+
+class InvalidInvitationError(OnboardingError):
+    """The ONE answer for every refusal about an invitation token or an activation ticket: unknown, used, revoked, expired, malformed, wrong
+    purpose, organisation suspended, wrong first code, bad ticket. Nothing in it says which (HTTP 400 `invalid_or_expired_invitation`)."""
+
+    sqlstate = "28000"
+    reason = "invalid_or_expired_invitation"
+
+
+class OnboardingInputError(OnboardingError, ValueError):
+    """An argument the database (22023 / 23514) or the layer refused: an e-mail, a role, a basis, a lifetime, a profile field (HTTP 422)."""
+
+    sqlstate = "22023"
+    reason = "invalid_input"
+
+
+class OnboardingConflictError(OnboardingError):
+    """The request conflicts with the state of the organisation (23505 duplicate, 55000 wrong state, 40001 stale, 54000 limit): HTTP 409 (429 for 54000)."""
+
+    sqlstate = "55000"
+    reason = "conflict"
+
+
+class LastAdministratorError(OnboardingConflictError, ValueError):
+    """D6: the act would leave the organisation with no active Administrator (HTTP 409 `last_administrator`). A `ValueError` as well, ON PURPOSE: the two
+    EXISTING routes that can raise it (`DELETE /admin/users/{id}/roles/{role}`, `POST /admin/users/{id}/disabled`) already answer a `ValueError` as a 400 with a
+    fixed detail, so until the HTTP layer maps this class to 409 the refusal degrades to a 400 and never to a 500."""
+
+    reason = "last_administrator"
+
+
+class OrganisationChoiceRequiredError(OnboardingError):
+    """Login without an organisation: the SAME password was proven for accounts in several organisations. Raised only AFTER the password
+    proof (so it tells nothing to anyone who does not hold the password). `organisations` names only organisations whose account the password opened."""
+
+    sqlstate = ""
+    reason = "organisation_choice_required"
+
+    def __init__(self, organisations: List[dict]) -> None:
+        super().__init__()
+        self.organisations = organisations
+
+
+#: the longest lifetime an invitation may be given (the table's CHECK is 14 days) and the default
+INVITATION_DEFAULT_TTL_HOURS = 72
+INVITATION_MAX_TTL_HOURS = 14 * 24
+#: a step-up ticket (D5) is valid this long after the fresh code was accepted
+STEP_UP_TICKET_SECONDS = 120
+#: D5: what a step-up ticket can be issued FOR. WP9 (founder decision, 2026-11-29) appends two:
+#:   `administrator_grant`          EVERY grant of the Administrator role to anyone: the role route / `assign_role_confirmed` (target = the user id) and a staff
+#:                                  invitation whose proposed roles include Administrator (target = the lower-cased address; it also covers an Approver proposed in
+#:                                  the same invitation: one fresh code, one ticket, for the strongest act);
+#:   `privileged_invitation_resend` the RESEND (rotation) of a password-reset invitation, or of a pending invitation that proposes Administrator: a new token is a
+#:                                  new credential for that outcome (target = the invitation id).
+#: The tuple is append-only (its first four names are pinned by older tests).
+STEP_UP_PURPOSES = (
+    "approver_grant",
+    "administrator_revoke",
+    "password_reset_invite",
+    "contact_change",
+    "administrator_grant",
+    "privileged_invitation_resend",
+)
+#: WP9: the audit actions of the step-up. `admin_step_up_verified` is written by the act, in the act's own transaction, AFTER it succeeded (so it exists
+#: iff the act committed); `admin_step_up_refused` records a refusal (a code that was not accepted, or a ticket that was missing / wrong / expired /
+#: spent). Details: the act, the target's kind and id, the outcome and (refusal) a fixed-vocabulary reason: NEVER a code, a ticket or any secret.
+STEP_UP_AUDIT_VERIFIED = "admin_step_up_verified"
+STEP_UP_AUDIT_REFUSED = "admin_step_up_refused"
+#: the keys of those two rows' `details` an Administrator may read in the activity view (D7), per action (the general allow-list below is shared by many
+#: actions and its `reason` would be wrong to open for all of them)
+ADMIN_STEP_UP_ACTIVITY_DETAIL_KEYS = {
+    STEP_UP_AUDIT_VERIFIED: ("act", "target_kind", "target_id", "role", "roles"),
+    STEP_UP_AUDIT_REFUSED: ("act", "target_kind", "target_id", "reason"),
+}
+
+
+def role_grant_step_up_purpose(role: Any) -> str:
+    """WP9. The `purpose` a ticket for GRANTING `role` is issued for: `administrator_grant` for the Administrator role, `approver_grant` for any other (the data
+    layer decides whether the role needs a ticket at all; the caller never does). A pure label chooser: it grants nothing and checks nothing."""
+    return "administrator_grant" if role == "Administrator" else "approver_grant"
+
+
+def invitation_step_up_purpose(roles: Any) -> str:
+    """WP9. The `purpose` a ticket for an INVITATION proposing `roles` is issued for: `administrator_grant` when the list names Administrator (the strongest act
+    in the invitation; the one ticket then also covers an Approver proposed with it), else `approver_grant`. Whether any ticket is needed is the data layer's call."""
+    return "administrator_grant" if isinstance(roles, (list, tuple)) and "Administrator" in roles else "approver_grant"
+
+
+@dataclass(frozen=True, eq=False)
+class _StepUpProof:
+    """WP9. What a step-up ticket that was accepted by `_require_step_up_ticket` leaves for the act that spends it: the act (`purpose`), the target text it was bound
+    to and the ticket's random reference (NOT the ticket: an id inside it), so the act can record, in its own transaction after it succeeded, that the step-up
+    was verified for it. Private; never returned by a public method."""
+
+    purpose: str
+    target: str
+    ref: str
+
+
+#: the bcrypt budget of a login that names no organisation (2c): always exactly this many verifications, and so at most this many candidate accounts
+LOGIN_RESOLUTION_BUDGET = 3
+#: D7: the administration events an Administrator may read about their own organisation; the full audit trail stays Auditor-only
+ADMIN_ACTIVITY_ACTIONS = (
+    "staff_invited",
+    "invitation_resent",
+    "invitation_revoked",
+    "invitation_accepted",
+    "user_activated",
+    "password_reset_invited",
+    "password_reset_completed",
+    "user_created",
+    "user_disabled",
+    "user_enabled",
+    "role_assigned",
+    "role_revoked",
+    "user_unlocked",
+    "user_password_reset",
+    "mfa_enrolment_code_issued",
+    "mfa_recovery_requested",
+    "mfa_recovery_approved",
+    "second_factor_enrolled",
+    "clinician_identity_set",
+    "organisation_profile_updated",
+    "organisation_disabled",
+    "organisation_suspended",
+    "organisation_reactivated",
+    "organisation_registered",
+    "initial_administrator_invited",
+    "retention_policy_set",
+    # WP9: the step-up evidence of the acts above (who confirmed with a fresh second factor, for which act and target, or which step-up was refused and why).
+    # D7 allows it: it is administration activity of the caller's own organisation and carries ids, an act name and a fixed reason word, never a code or a ticket.
+    "admin_step_up_verified",
+    "admin_step_up_refused",
+)
+#: D7: the only keys of an audit row's `details` an Administrator sees in the activity view (ids, role names, field names, bounded facts: never a secret)
+ADMIN_ACTIVITY_DETAIL_KEYS = (
+    "invitation_id",
+    "purpose",
+    "roles",
+    "role",
+    "source",
+    "target_user_id",
+    "expires_at",
+    "updated_by_kind",
+    "changes",
+    "sessions_terminated",
+    "disabled",
+)
+#: the states of an invitation, as the API names them (expiry is derived: a pending row past `expires_at` is `expired`)
+INVITATION_STATUSES = ("pending", "expired", "accepted", "revoked")
+
+
+@dataclass(frozen=True)
+class InvitationIssued:
+    """What an invitation call hands the Administrator ONCE: the raw token (handed over out of band; only its SHA-256 is stored, here or anywhere)."""
+
+    invitation_id: uuid.UUID
+    token: str = field(repr=False)
+    expires_at: _datetime.datetime
+    email: str
+    purpose: str
+    roles: List[str]
+
+
+@dataclass(frozen=True)
+class InvitationInspection:
+    """What the activation page may show before any secret is chosen. No organisation id, no hash."""
+
+    invitation_id: uuid.UUID
+    org_name: str
+    email: str
+    purpose: str
+    roles: List[str]
+    expires_at: _datetime.datetime
+
+
+@dataclass(frozen=True)
+class ActivationBegin:
+    """Step 1 of an activation: shown ONCE (secret, provisioning URI, backup codes); `ticket` is sent back with the first code. Nothing was written."""
+
+    secret: str = field(repr=False)
+    provisioning_uri: str = field(repr=False)
+    backup_codes: List[str] = field(repr=False)
+    ticket: str = field(repr=False)
+    email: str = ""
+    org_name: str = ""
+    purpose: str = ""
+    expires_at: Optional[_datetime.datetime] = None
+
+
+@dataclass(frozen=True)
+class ActivationResult:
+    session: "Session"
+    user_id: uuid.UUID
+    org_id: uuid.UUID
+    purpose: str
+
+
+@dataclass(frozen=True)
+class PasswordResetResult:
+    user_id: uuid.UUID
+    org_id: uuid.UUID
 
 
 class ConfigurationError(Exception):
@@ -602,13 +1163,78 @@ class SystemClock:
         return _datetime.datetime.now(_datetime.timezone.utc)
 
 
+# DBP-23: PostgreSQL refuses a JSONB value of 256 MiB or more, and a refusal that late is an opaque database error. The
+# ceiling is checked BEFORE the first write, at half the database's limit so the stored (binary) form has headroom.
+MAX_RUN_DOCUMENT_BYTES = 128 * 1024 * 1024
+
+
+class RunDocumentTooLargeError(ValueError):
+    """A pipeline run document too large to store as one record. Classified, so a caller can fail it ONCE instead of retrying a write that cannot succeed."""
+
+
+def run_document_json(run_document: Any) -> str:
+    """The JSON text bound into `interpretations.run_document`, or RunDocumentTooLargeError before anything is written."""
+    text = json.dumps(run_document)
+    size = len(text.encode("utf-8"))
+    if size > MAX_RUN_DOCUMENT_BYTES:
+        raise RunDocumentTooLargeError(
+            f"The run document is {size} bytes, over the {MAX_RUN_DOCUMENT_BYTES}-byte limit for one clinical record; "
+            "nothing was written."
+        )
+    return text
+
+
+# AUTH-14 (founder decision, Option A): long passphrases. bcrypt reads only 72 bytes of a password, and bcrypt 5 REFUSES more (IDN-03
+# turned that into a clean 400 while the limit stood at 72). The limit is now 1024 bytes of UTF-8 (`clinical.password_policy.
+# MAX_PASSWORD_BYTES`, imported above, with `InvalidPasswordError`); a password over 72 bytes is stored under the versioned pre-hash
+# scheme in `BcryptHasher` below, so nothing is truncated. The numeric limit and the exception live in `clinical/password_policy.py`
+# (no database there) and are re-exported from this module for the callers that always imported them from here.
+
+
+def validate_password(password: Any) -> None:
+    """
+    IDN-03 / AUTH-14: refuse what cannot be stored, BEFORE it reaches the hasher: not a string, empty, or longer than
+    `MAX_PASSWORD_BYTES` (1024 bytes of UTF-8; bytes, not characters). Raises InvalidPasswordError (fixed text, never the password).
+
+    NOT HERE: the password POLICY (minimum length, blocklist, identity checks). It needs the account's e-mail address and the
+    organisation's name, so it is applied by `DataAccess._enforce_password_policy` on every path that sets a password, behind the
+    pinnable switch `clinical.password_policy.PASSWORD_POLICY_ENFORCED`. This function is always on.
+    """
+    if not isinstance(password, str) or password == "":
+        raise InvalidPasswordError(_password_policy.MESSAGE_EMPTY)
+    if len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        raise InvalidPasswordError(_password_policy.MESSAGE_TOO_LONG)
+
+
 class PasswordHasher(Protocol):
     def hash(self, plaintext: str) -> str: ...
     def verify(self, plaintext: str, hashed: str) -> bool: ...
 
 
+#: AUTH-14: the prefix of a stored hash for a password of MORE THAN 72 BYTES. A stored value is either a plain bcrypt string
+#: (`$2b$...`, every hash that existed before this scheme, unchanged) or `$gs256$` + a bcrypt string of the pre-hash below.
+LONG_PASSWORD_HASH_PREFIX = "$gs256$"
+_LONG_PASSWORD_PREHASH_KEY = b"geper.password.prehash.v1"
+
+
+def _long_password_prehash(raw: bytes) -> bytes:
+    """base64(HMAC-SHA256(fixed domain key, password)): 44 ASCII bytes with no NUL, so bcrypt sees all of the password's entropy (a
+    256-bit digest of ALL its bytes) instead of its first 72 bytes. The key is a public domain separator, not a secret (a pepper
+    would have to be managed and rotated; the hash is salted and slow either way)."""
+    import hmac
+
+    return base64.b64encode(hmac.new(_LONG_PASSWORD_PREHASH_KEY, raw, hashlib.sha256).digest())
+
+
 class BcryptHasher:
-    """bcrypt, for passwords and for TOTP backup codes alike."""
+    """
+    bcrypt, for passwords and for TOTP backup codes alike.
+
+    THE TWO STORED FORMS (AUTH-14, long passphrases). Up to 72 bytes: plain bcrypt, byte for byte what this class always stored, so
+    every existing hash verifies. More than 72 bytes: `$gs256$` + bcrypt(base64(HMAC-SHA256(password))). `verify` reads the prefix of
+    the STORED hash, so both forms verify; a password longer than 72 bytes is NEVER checked against a plain bcrypt hash (that would be
+    the silent truncation this scheme exists to end: two passphrases equal in their first 72 bytes are different secrets).
+    """
 
     def __init__(self, rounds: int = 12) -> None:
         self._rounds = rounds
@@ -616,13 +1242,37 @@ class BcryptHasher:
     def hash(self, plaintext: str) -> str:
         import bcrypt
 
-        return bcrypt.hashpw(plaintext.encode("utf-8"), bcrypt.gensalt(self._rounds)).decode("ascii")
+        raw = plaintext.encode("utf-8")
+        if len(raw) > self._BCRYPT_MAX_BYTES:
+            return LONG_PASSWORD_HASH_PREFIX + bcrypt.hashpw(_long_password_prehash(raw), bcrypt.gensalt(self._rounds)).decode("ascii")
+        return bcrypt.hashpw(raw, bcrypt.gensalt(self._rounds)).decode("ascii")
+
+    # bcrypt reads at most 72 bytes of a password; bcrypt 5 REFUSES a longer one with a ValueError, before any hashing.
+    _BCRYPT_MAX_BYTES = 72
 
     def verify(self, plaintext: str, hashed: str) -> bool:
         import bcrypt
 
+        raw = plaintext.encode("utf-8")
+        if hashed.startswith(LONG_PASSWORD_HASH_PREFIX):
+            # One HMAC and ONE bcrypt, whatever the candidate's length: the same work as every other path (AUTH-16).
+            try:
+                return bcrypt.checkpw(
+                    _long_password_prehash(raw), hashed[len(LONG_PASSWORD_HASH_PREFIX) :].encode("ascii")
+                )
+            except (ValueError, TypeError):
+                return False
+        if len(raw) > self._BCRYPT_MAX_BYTES:
+            # A password over 72 bytes can never match a plain bcrypt hash (nothing is truncated), but the refusal must cost the same
+            # bcrypt work as every other path (AUTH-16, `_equalise_password_work`): run the check on the first 72 bytes, discard the
+            # result, and refuse.
+            try:
+                bcrypt.checkpw(raw[: self._BCRYPT_MAX_BYTES], hashed.encode("ascii"))
+            except (ValueError, TypeError):
+                pass
+            return False
         try:
-            return bcrypt.checkpw(plaintext.encode("utf-8"), hashed.encode("ascii"))
+            return bcrypt.checkpw(raw, hashed.encode("ascii"))
         except (ValueError, TypeError):
             return False
 
@@ -861,8 +1511,32 @@ def default_secret_cipher(raw: Optional[str] = None) -> Optional[SecretCipher]:
     authentication failure. Absent is a deployment that has not turned MFA on;
     malformed is a deployment that thinks it has.
     """
-    value = os.environ.get(TOTP_SECRET_KEYS_ENV, "") if raw is None else raw
-    value = value.strip()
+    if raw is None:
+        # D-09 (founder decision: two distinct custodians for key access). In the production configuration the key is accepted ONLY as two
+        # shares in two separately mounted files (`clinical/key_custody.py`); the old single-key variable is accepted ONLY while the
+        # explicit legacy pin is on (the older test suites). One share, unequal files, or shares that do not combine: REFUSE (fail
+        # closed), never "no key".
+        from clinical import key_custody
+
+        try:
+            shared = key_custody.key_list_from_environment()
+        except key_custody.KeyCustodyError as exc:
+            raise ConfigurationError(f"The TOTP key shares are not usable: {exc}") from None
+        legacy = os.environ.get(TOTP_SECRET_KEYS_ENV, "").strip()
+        if shared is not None:
+            if legacy:
+                raise ConfigurationError(
+                    f"Both the key shares and {TOTP_SECRET_KEYS_ENV} are set; set exactly one (the shares are the only accepted form)."
+                )
+            return FernetSecretCipher(shared.split(","))
+        if legacy and not key_custody.LEGACY_SINGLE_KEY_ACCEPTED:
+            raise ConfigurationError(
+                f"{TOTP_SECRET_KEYS_ENV} is no longer accepted: the key must be supplied as two shares from two custodians "
+                f"({key_custody.SHARE_A_FILE_ENV}, {key_custody.SHARE_B_FILE_ENV})."
+            )
+        value = legacy
+    else:
+        value = raw.strip()
     if not value:
         return None
     return FernetSecretCipher(value.split(","))
@@ -918,6 +1592,9 @@ class PatientSession:
     patient_login_id: uuid.UUID
     patient_id: uuid.UUID
     org_id: uuid.UUID
+    # DATA-11 cutover. The bearer token (base64url text) this object was validated from: carried so the data-access layer can ask
+    # the database to bind the tenant FROM THE TOKEN on every transaction. Never compared, never printed, never part of equality.
+    token: Optional[str] = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -932,6 +1609,11 @@ class Session:
     session_id: uuid.UUID
     user_id: uuid.UUID
     org_id: uuid.UUID
+    # DATA-11 cutover: see PatientSession.token. `system` marks the background principal of a worker process (no token exists for
+    # it; the database only honours it for the `clinical_worker` role, through `bind_system_tenant`).
+    token: Optional[str] = field(default=None, compare=False, repr=False)
+    system: bool = field(default=False, compare=False, repr=False)
+    job: Optional[str] = field(default=None, compare=False, repr=False)  # the worker job this system principal acts for
 
 
 @dataclass(frozen=True)
@@ -988,7 +1670,32 @@ def _clean_identity_value(value: Optional[str], field: str, allow_none: bool = F
     cleaned = value.strip()
     if not cleaned:
         raise ValueError(f"{field} is required and must not be blank (received whitespace only).")
+    if (
+        len(cleaned) > 300 or "\x00" in cleaned
+    ):  # AUTH-09 follow-up: a name, registration number or hospital, not a document
+        raise ValueError(f"{field} is at most 300 characters and cannot contain NUL bytes.")
     return cleaned
+
+
+FREE_TEXT_MAX = (
+    10_000  # AUTH-09 follow-up: a note / reason / basis / indication -- several paragraphs, never a document
+)
+SHORT_TEXT_MAX = 200  # AUTH-09 follow-up: a scope, priority or other short vocabulary word
+
+
+def _bound_text(value: Any, label: str, limit: int) -> None:
+    """Refuse (ValueError, fixed text, the value is never echoed) a text field longer than `limit` or holding a NUL byte. None is
+    allowed (optional fields). Called AFTER the method's role gate. The limits are far above any value the product writes (see the
+    existing tests and the documented vocabularies) -- their job is to stop an unbounded body being stored and copied into the
+    append-only audit log, not to define clinical content."""
+    if value is None:
+        return
+    if not isinstance(value, str):
+        raise ValueError(f"{label} must be text.")
+    if len(value) > limit:
+        raise ValueError(f"{label} is at most {limit} characters.")
+    if "\x00" in value:
+        raise ValueError(f"{label} cannot contain NUL bytes.")
 
 
 # Tables whose rows belong to exactly one organisation. Every statement this
@@ -1062,6 +1769,26 @@ ORG_SCOPED_TABLES = (
     # statement there is, and there are none.
     "report_retractions",
     "retraction_notifications",
+    # DBP-32 / migration 0013. `test_genes` gained `org_id` (backfilled from its parent test, NOT NULL, composite FK
+    # (test_id, org_id) -> tests), so it is no longer exempt: the interlock above permits an exemption only where the
+    # column does not exist. Every statement against it binds org_id: the INSERT in create_test writes it and the
+    # join in list_tests ties `g.org_id = t.org_id`.
+    "test_genes",
+    # Overnight sprint, migrations 0014-0016 (RPT-06, RPT-21, RPT-11, RPT-01). All four carry org_id with composite foreign
+    # keys, none may be exempted, and every statement against them in this file binds `org_id = %s`.
+    "claim_resolutions",
+    "report_returns",
+    "retraction_notification_events",
+    "report_presented_artifacts",
+    # Migration 0018 (RPT-04): the post-retraction clinical review events.
+    "retraction_review_events",
+    # Migration 0019 (RPT-01): the final signed artefacts generated server-side.
+    "report_final_artifacts",
+    "report_legal_hold_events",
+    # Migration 0024 (hospital onboarding, docs/review/ONBOARDING_DESIGN.md section 7): the invitations. The table carries org_id (composite FKs to users), so it
+    # may NOT be exempted. Every statement this file issues against it binds `org_id = %s` (the reads) or goes through a `tenant_*` / `auth_*` definer function
+    # that takes the organisation from the database's own binding or from the invitation row (the writes): there is no INSERT or UPDATE of it in this file.
+    "staff_invitations",
 )
 
 
@@ -1073,15 +1800,6 @@ ORG_SCOPED_TABLES = (
 # test_identity.py enforces that, so a table cannot be exempted out of trouble
 # once it has the column.
 TABLES_EXEMPT_FROM_ORG_SCOPING = {
-    "test_genes": (
-        "No org_id column exists on this table, so no statement against it could "
-        "bind one. Its single reference, test_genes.test_id -> tests (test_id), is "
-        "the non-composite foreign key recorded as GAP-4 by the w129 Phase A audit; "
-        "tests carries no UNIQUE (org_id, test_id) that would let it be composite. "
-        "data_access.py issues zero statements against this table — counted, not "
-        "assumed. This exemption records a known structural asymmetry; it does not "
-        "claim the table is not org-owned."
-    ),
     # w126m. THE ONE TABLE IN THIS SCHEMA THAT IS NOT ABOUT PATIENTS AT ALL.
     #
     # This exemption was WRITTEN BECAUSE THE GUARD DEMANDED IT: adding
@@ -1119,6 +1837,23 @@ TABLES_EXEMPT_FROM_ORG_SCOPING = {
         "assumed; it is written only by clinical/migrate.py as the administrative "
         "principal, and clinical_app holds SELECT on it with INSERT, UPDATE and DELETE "
         "revoked, so the application cannot forge its own version."
+    ),
+    # Migration 0024 (hospital onboarding): the three tables of the PLATFORM-OPERATOR plane. A platform operator belongs to the GEPER platform, not to a
+    # hospital, so none of these has (or could have) an org_id; test_only_a_table_without_an_org_id_column_may_be_exempt still binds, so the exemption
+    # cannot outlive the truth of the claim. COUNTED, NOT ASSUMED: data_access.py issues ZERO statements against any of them (the operator plane lives in
+    # clinical/platform_access.py behind the database role clinical_platform); no tenant role holds any privilege on them (migration 0024 grants).
+    "platform_operators": (
+        "No org_id: a platform operator belongs to the GEPER platform, not to a hospital. The table is reachable only by clinical_platform and "
+        "the platform_* definer functions (migration 0024), never by a request, worker or authenticator role; it holds no hospital data, and "
+        "data_access.py issues zero statements against it."
+    ),
+    "platform_operator_backup_codes": (
+        "No org_id: the recovery-code hashes of a platform operator (see platform_operators). Reachable only by clinical_platform; data_access.py "
+        "issues zero statements against it."
+    ),
+    "platform_sessions": (
+        "No org_id: operator sessions (see platform_operators). No application role holds any privilege on it; it is read and written only by the "
+        "platform_* definer functions of migration 0024, and data_access.py issues zero statements against it."
     ),
 }
 
@@ -1175,11 +1910,228 @@ def scrub_audit_details(details: Any) -> Any:
         if key in _AUDIT_SESSION_KEYS:
             cleaned[_AUDIT_SESSION_KEYS[key]] = session_audit_ref(value) if value not in (None, "None") else None
         else:
-            cleaned[key] = value
+            cleaned[key] = _audit_safe_value(value)
+    return cleaned
+
+
+AUDIT_DETAIL_STRING_MAX = 4000  # AUTH-09
+
+
+def _audit_safe_value(value: Any) -> Any:
+    """
+    AUTH-09. An audit `details` string is untrusted caller text (a patient name, a login e-mail, a filter). Two things went wrong:
+    a NUL byte made PostgreSQL refuse the JSON, so the audit row of the failed attempt was LOST as well as the call failing; and a
+    2,000,000-character value was copied whole into the append-only log. NUL becomes the visible text `\\x00`, and a string longer
+    than AUDIT_DETAIL_STRING_MAX is cut with a marker saying how much was dropped. Lists and nested objects are cleaned the same way.
+    """
+    if isinstance(value, str):
+        text = value.replace("\x00", "\\x00")
+        if len(text) > AUDIT_DETAIL_STRING_MAX:
+            text = text[:AUDIT_DETAIL_STRING_MAX] + f"...[truncated {len(text) - AUDIT_DETAIL_STRING_MAX} characters]"
+        return text
+    if isinstance(value, dict):
+        return {k: _audit_safe_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_audit_safe_value(v) for v in value]
+    return value
+
+
+# DATA-14. What may be WRITTEN to the append-only audit log. `scrub_audit_details` (above) also runs on READ, so the stricter
+# write-side bounds live in their own function. Three things are enforced for every audit writer, whatever a details_builder returns:
+#   1. keys that name a patient's identity (name, date of birth) are never written, even when a future builder copies the request;
+#   2. a details mapping has at most AUDIT_DETAILS_MAX_ITEMS entries per container and AUDIT_DETAILS_MAX_DEPTH levels;
+#   3. the serialised mapping is at most AUDIT_DETAILS_MAX_CHARS characters, otherwise only a marker naming the size and the
+#      first key names is written (the audit row of an attempt must never be what fails, so this never raises).
+AUDIT_DETAILS_MAX_CHARS = 16000
+AUDIT_DETAILS_MAX_ITEMS = 64
+AUDIT_DETAILS_MAX_DEPTH = 6
+AUDIT_PHI_DETAIL_KEYS = frozenset(
+    {"dob", "date_of_birth", "birth_date", "patient_name", "patient_dob", "patient_date_of_birth", "full_name", "patient_email"}
+)
+AUDIT_WITHHELD = "[withheld: patient identifier]"
+_AUDIT_EMAIL_SHAPE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,255}$")
+
+
+def audit_email_detail(value: Any) -> Any:
+    """
+    DATA-14. The e-mail string a failed login writes to the audit log. A well-formed address (at most 320 characters) is kept,
+    because "which account was attacked" is the point of the row. Anything else is NOT written: a mistyped password in the e-mail
+    field, a sentence, a multi-megabyte string. It is replaced by its length and the first 12 hex characters of its SHA-256, which
+    lets two rows be matched without keeping the text.
+    """
+    if not isinstance(value, str):
+        return value
+    if len(value) <= 320 and _AUDIT_EMAIL_SHAPE.match(value):
+        return value
+    digest = hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()[:12]
+    return f"[not an e-mail address: {len(value)} characters, sha256:{digest}]"
+
+
+def _bound_audit_container(value: Any, depth: int) -> Any:
+    if depth > AUDIT_DETAILS_MAX_DEPTH:
+        return "[nested too deep]"
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for index, (key, item) in enumerate(value.items()):
+            if index >= AUDIT_DETAILS_MAX_ITEMS:
+                out["_omitted_items"] = len(value) - AUDIT_DETAILS_MAX_ITEMS
+                break
+            text_key = key if isinstance(key, str) else str(key)
+            if text_key.lower() in AUDIT_PHI_DETAIL_KEYS:
+                out[text_key] = AUDIT_WITHHELD
+            else:
+                out[text_key] = _bound_audit_container(item, depth + 1)
+        return out
+    if isinstance(value, (list, tuple)):
+        items = [_bound_audit_container(v, depth + 1) for v in value[:AUDIT_DETAILS_MAX_ITEMS]]
+        if len(value) > AUDIT_DETAILS_MAX_ITEMS:
+            items.append(f"[{len(value) - AUDIT_DETAILS_MAX_ITEMS} more items omitted]")
+        return items
+    return value
+
+
+def audit_details_for_write(details: Any) -> Any:
+    """DATA-14: `scrub_audit_details` plus the write-side bounds above. The one function both audit writers call."""
+    cleaned = _bound_audit_container(scrub_audit_details(details), 0)
+    if not isinstance(cleaned, dict):
+        return cleaned
+    text = json.dumps(cleaned, default=str)
+    if len(text) > AUDIT_DETAILS_MAX_CHARS:
+        return {
+            "_truncated": True,
+            "_original_characters": len(text),
+            "_keys": [str(k) for k in list(cleaned)[:20]],
+        }
     return cleaned
 
 
 # ─── Audit decorator ────────────────────────────────────────────────────────
+
+
+# DBP-11. The names of the uniqueness constraints that a held migration (0012, see MIGRATION_REVIEW_PACKAGE.md) adds to
+# report_retractions and amendments. They do not exist in a database yet; `retract_report` and `create_amendment` already
+# map a violation of them to the existing refusal, so approving that migration needs no further code change.
+REPORT_CHAIN_UNIQUE_CONSTRAINTS = frozenset(
+    {
+        "report_retractions_one_per_report",
+        "amendments_one_successor",
+        "amendments_one_first_per_original",
+    }
+)
+
+
+_BOUND_TENANT_MODES = ("web", "worker")
+
+
+def _bind_database_tenant(self, args: tuple, kwargs: dict) -> None:
+    """
+    DATA-11 cutover (migration 0022): make the DATABASE decide which organisation this transaction acts for, from a live session.
+
+    THE ORGANISATION NEVER COMES FROM THE CALLER. The first `Session`/`PatientSession` in the arguments is only a carrier for the
+    bearer token it was validated from; the token is handed to `bind_tenant`, which re-validates it against the sessions table
+    (not terminated, not expired, not idle) and binds the organisation stored with THAT session. The organisation the database
+    returns must then equal the one the object claims -- an object assembled by hand around somebody else's token is refused.
+
+    FAIL CLOSED, every way it can fail: a session with no token, a malformed or unknown or expired or revoked token, a database that
+    refuses the bind, a returned organisation or principal that does not match -- each rolls the transaction back and raises
+    `SessionExpired`, the one generic authentication refusal. The binding itself is transaction-scoped in the database (keyed by
+    backend pid and transaction id), so it cannot outlive the commit or rollback and cannot reach another request through a
+    pooled connection.
+
+    A call that carries no session binds nothing, and an unbound transaction sees no rows and can write none (the policies compare
+    against a bound organisation that does not exist).
+    """
+    connection = self._DataAccess__connection
+    if not hasattr(connection, "cursor"):  # a test double that never reaches a database
+        return
+    session = next((c for c in (*args, *kwargs.values()) if isinstance(c, (Session, PatientSession))), None)
+    if session is None:
+        return
+
+    def refuse() -> "SessionExpired":
+        try:
+            connection.rollback()
+        except Exception:  # noqa: BLE001 -- the refusal below is what matters
+            pass
+        return SessionExpired()
+
+    if isinstance(session, Session) and session.system:
+        if self._tenant_mode != "worker":
+            raise refuse()
+        # the job key names the unit of work this process was handed; the database refuses to bind one job to two organisations
+        statement, params = "SELECT public.worker_job_bind(%s, %s)", (session.job or f"org:{session.org_id}", session.org_id)
+        expected_kind = None
+    else:
+        from clinical.session_tokens import MalformedToken, parse_token, token_hash
+
+        try:
+            raw = parse_token(session.token)
+        except MalformedToken:
+            raise refuse() from None
+        # only the SHA-256 of the token is sent: the raw token never appears in a statement, a parameter log or an error context
+        statement, params = (
+            "SELECT org_id, principal_kind, principal_id, session_id FROM public.bind_tenant_by_hash(%s)",
+            (token_hash(raw),),
+        )
+        expected_kind = "staff" if isinstance(session, Session) else "patient"
+
+    cursor = connection.cursor()
+    try:
+        try:
+            cursor.execute(statement, params)
+            row = cursor.fetchone()
+        except Exception as exc:  # noqa: BLE001
+            if (getattr(exc, "sqlstate", None) or "") in ("28000", "42501"):
+                raise refuse() from None
+            raise
+    finally:
+        cursor.close()
+
+    if expected_kind is None:
+        if row is None or row[0] != session.org_id:
+            raise refuse()
+        return
+    if row is None or row[0] != session.org_id or row[1] != expected_kind or row[3] != session.session_id:
+        raise refuse()
+    principal = session.user_id if isinstance(session, Session) else session.patient_login_id
+    if row[2] != principal:
+        raise refuse()
+
+
+def _bind_org_context(self, args: tuple, kwargs: dict) -> None:
+    """
+    DATA-11 (migration 0021): tell the database which organisation this transaction acts for, from the AUTHENTICATED SESSION in the
+    call's arguments. `clinical.org_id` is transaction-local, so it clears itself at commit or rollback. The row-level-security
+    policies on users, samples, exceptions and audit_log bind `clinical_app` to it when it is set; with no session (login, system
+    actors) nothing is set and the policies are permissive. Only a real Session is trusted: a bare org id argument never sets it.
+    """
+    mode = getattr(self, "_tenant_mode", "legacy")
+    if mode in _BOUND_TENANT_MODES:
+        _bind_database_tenant(self, args, kwargs)
+        return
+    if mode != "legacy":  # auth / provision: nothing is bound; these roles' reach is their table privileges
+        return
+    for candidate in (*args, *kwargs.values()):
+        if isinstance(candidate, Session):
+            connection = self._DataAccess__connection
+            if not hasattr(connection, "cursor"):  # a test double that never reaches a database
+                return
+            cursor = connection.cursor()
+            try:
+                cursor.execute("SELECT set_config('clinical.org_id', %s, true)", (str(candidate.org_id),))
+            finally:
+                cursor.close()
+            return
+
+
+def _rebind_for_audit(self, args: tuple, kwargs: dict) -> bool:
+    """DATA-11 cutover: bind the tenant again, from the same session, for the audit row of a refused or failed call. False when the
+    session can no longer bind (revoked, expired): nothing is written and nothing is raised in its place."""
+    try:
+        _bind_org_context(self, args, kwargs)
+    except SessionExpired:
+        return False
+    return True
 
 
 def auditable(
@@ -1193,10 +2145,23 @@ def auditable(
     audit_denials_only: bool = False,
     resource_id_from_result: Any = None,
     resource_id_transform: Any = None,
-    atomic: bool = False,
+    atomic: bool | None = None,
+    skip_error_audit_for: tuple[type[BaseException], ...] = (),
 ):
     """
     Decorator that wraps a DataAccess method to capture audit outcomes.
+
+    skip_error_audit_for: IDN-09. Exception types the METHOD ITSELF has already put on the record, so the generic
+        `error` row is not written for them (it would duplicate the method's own row under the method's success
+        action name). login uses it for AuthenticationError: `log_failed_login` writes the one `login_failed` row.
+
+    atomic: DBP-01. None (the default) means ATOMIC: the success audit row is written inside the act's own
+        transaction and the two commit together, so no act can exist without its record and no success row can
+        exist for an act that did not commit. A refusal or failure rolls the act back first and then records the
+        denied/error row separately. Pass atomic=False ONLY for a method whose refusal path deliberately keeps
+        work done before the refusal (login and patient_login: the failed-attempt counter and the failed-login
+        audit row must survive the AuthenticationError, or lockout would never engage). A denials-only wrapper is
+        never atomic: it writes no success row and its delegate owns the transaction.
 
     action: str, dict, or callable that resolves to action name.
         - str: single action name used for all outcomes.
@@ -1325,6 +2290,9 @@ def auditable(
             "An audit row has one subject; declare one source for it."
         )
 
+    # DBP-01: the effective atomicity, fixed once per decoration. None means atomic; a denials-only wrapper never is.
+    atomic_effective = (True if atomic is None else bool(atomic)) and not audit_denials_only
+
     def decorator(func):
         def wrapper(self, *args, **kwargs):
             # ── w130, DECISION 7: a patient session is refused by every staff
@@ -1355,7 +2323,32 @@ def auditable(
                     "the session rather than from an argument."
                 )
             if not auditable and not audit_denials_only:
-                # Non-auditable method: just call it
+                # Non-auditable method: just call it. B11 (found by running the suite under the bound roles): it must still BIND THE
+                # TENANT when it is the outermost call and nothing inside it will. `@transactional` binds; a read method that carries
+                # only `@auditable(auditable=False)` did not, so on the request / worker role it reached the database UNBOUND and
+                # answered "nothing there" (fail closed, never a leak) unless an EARLIER call in the same still-open transaction had
+                # happened to bind it -- true for a route (the session dependency binds first) and for a worker that has just
+                # created its system session, false for every other caller and for a handler that commits before reading.
+                if not self._in_transaction and getattr(self, "_audit_depth", 0) == 0 and not _is_transactional(func):
+                    _bind_org_context(self, args, kwargs)
+                    if self._tenant_mode not in _BOUND_TENANT_MODES:
+                        return func(self, *args, **kwargs)
+                    # A bound read must not leave its transaction open: the transaction is bound to ONE organisation (`worker_job_bind`
+                    # refuses a second one in the same transaction), so a worker that reads for organisation A and then starts work for
+                    # organisation B on the same connection would be refused for B with a dangling bound transaction in between.
+                    try:
+                        result = func(self, *args, **kwargs)
+                    except BaseException:
+                        self._DataAccess__connection.rollback()
+                        raise
+                    try:
+                        self._DataAccess__connection.commit()
+                    except Exception:
+                        # W9: a LOST connection has nothing to commit and the read's answer stands. `ping()` (a worker's liveness probe) returns
+                        # False on a dead connection and promises never to raise; this commit, added for the bound modes, made it raise.
+                        if not getattr(self._DataAccess__connection, "closed", False):
+                            raise
+                    return result
                 return func(self, *args, **kwargs)
 
             # Validate session requirement
@@ -1422,16 +2415,28 @@ def auditable(
             bound_params = dict(bound_args.arguments)
             bound_params.pop("self", None)  # Remove self, not part of user args
 
-            # ── atomic=True: THE SUCCESS AUDIT ROW AND THE DOMAIN WRITE COMMIT TOGETHER.
-            # By default the wrapped `transactional` commits the act and THEN this decorator writes and commits the
-            # audit row, so a crash between the two commits leaves a real act with no record. With atomic=True this
+            # ── ATOMIC (the default since DBP-01): THE SUCCESS AUDIT ROW AND THE DOMAIN WRITE COMMIT TOGETHER.
+            # Before DBP-01 the wrapped `transactional` committed the act and THEN this decorator wrote and committed the
+            # audit row, so a crash between the two commits left a real act with no record. Atomic, this
             # decorator owns the transaction (the inner `transactional` passes through), writes the success row, and
             # commits once. A refusal or failure rolls the act back FIRST and then records the denied/error row
             # separately, so a refused act leaves no partial write and still leaves its record.
-            owns_tx = bool(atomic) and not self._in_transaction
+            owns_tx = atomic_effective and not self._in_transaction
             if owns_tx:
                 self._in_transaction = True
+            # AUTH-05: the role that SATISFIED this call's gate is what its audit row names. It is remembered per top-level call
+            # (a nested audited call inherits the outer call's), and cleared when a new top-level call starts so it can never
+            # label a later, unrelated call on a long-lived DataAccess.
+            depth = getattr(self, "_audit_depth", 0)
+            if depth == 0:
+                self._gate_role = None
+            self._audit_depth = depth + 1
             try:
+                # B11: bind at the start of EVERY transaction this decorator opens, not only at the outermost call. A nested audited
+                # act that starts its own transaction (the composed gate-and-delegate wrappers: the delegate opens one after the
+                # wrapper's gate reads) would otherwise run UNBOUND on the request role: no rows visible, writes refused.
+                if depth == 0 or owns_tx:
+                    _bind_org_context(self, args, kwargs)
                 result = func(self, *args, **kwargs)
                 if audit_denials_only:
                     # A gate-and-delegate wrapper: the delegate wrote the one
@@ -1493,7 +2498,8 @@ def auditable(
                     details=details if details else None,
                     ip_address=bound_params.get("ip_address"),
                 )
-                if not (atomic and not owns_tx):  # a NESTED atomic act leaves the outer transaction to its owner
+                # A NESTED atomic act leaves the outer transaction to its owner.
+                if not (atomic_effective and not owns_tx):
                     self._DataAccess__connection.commit()
                 return result
             except AuthorizationError as denial:
@@ -1512,26 +2518,32 @@ def auditable(
                     # Callable action: use success path for denied (no separate denied action in callables)
                     action_name = action(bound_params, None)
                 details = details_builder(bound_params, None) if details_builder else {}
-                self._write_audit_entry(
-                    action_name,
-                    resource_type,
-                    resource_id="<denied>",
-                    outcome="denied",
-                    org_id=principal_org_id,
-                    user_id=principal_user_id,
-                    actor_role=self._get_actor_role(session) if session else None,
-                    details=details if details else None,
-                    ip_address=bound_params.get("ip_address"),
-                )
-                self._DataAccess__connection.commit()
-                denial._audit_recorded = True
+                # DATA-11 cutover: the transaction that was rolled back above took its binding with it; the refusal row is
+                # a tenant row, so the organisation is bound again from the same session before it is written. A session
+                # that is no longer live binds nothing and its refusal cannot be recorded -- the refusal itself still stands.
+                if _rebind_for_audit(self, args, kwargs):
+                    self._write_audit_entry(
+                        action_name,
+                        resource_type,
+                        resource_id="<denied>",
+                        outcome="denied",
+                        org_id=principal_org_id,
+                        user_id=principal_user_id,
+                        actor_role=self._get_actor_role(session) if session else None,
+                        details=details if details else None,
+                        ip_address=bound_params.get("ip_address"),
+                    )
+                    self._DataAccess__connection.commit()
+                    denial._audit_recorded = True
                 raise
-            except Exception:
+            except Exception as error:
                 if owns_tx:
                     self._DataAccess__connection.rollback()
                 if audit_denials_only:
                     # The delegate has already recorded an ordinary error.
                     raise
+                if skip_error_audit_for and isinstance(error, skip_error_audit_for):
+                    raise  # IDN-09: the method has already recorded this refusal itself
                 # Error: write audit entry with action name for error, re-raise
                 if isinstance(action, str):
                     action_name = action
@@ -1541,20 +2553,22 @@ def auditable(
                     # Callable action: use success path for error (no separate error action in callables)
                     action_name = action(bound_params, None)
                 details = details_builder(bound_params, None) if details_builder else {}
-                self._write_audit_entry(
-                    action_name,
-                    resource_type,
-                    resource_id="<error>",
-                    outcome="error",
-                    org_id=principal_org_id,
-                    user_id=principal_user_id,
-                    actor_role=self._get_actor_role(session) if session else None,
-                    details=details if details else None,
-                    ip_address=bound_params.get("ip_address"),
-                )
-                self._DataAccess__connection.commit()
+                if _rebind_for_audit(self, args, kwargs):  # see the denied branch above
+                    self._write_audit_entry(
+                        action_name,
+                        resource_type,
+                        resource_id="<error>",
+                        outcome="error",
+                        org_id=principal_org_id,
+                        user_id=principal_user_id,
+                        actor_role=self._get_actor_role(session) if session else None,
+                        details=details if details else None,
+                        ip_address=bound_params.get("ip_address"),
+                    )
+                    self._DataAccess__connection.commit()
                 raise
             finally:
+                self._audit_depth = max(0, getattr(self, "_audit_depth", 1) - 1)
                 if owns_tx:
                     self._in_transaction = False
 
@@ -1583,6 +2597,11 @@ def auditable(
 # ─── Transaction decorator ───────────────────────────────────────────────────
 
 
+def _is_transactional(func: Any) -> bool:
+    """True when `func` is already wrapped by `@transactional` (which binds the tenant itself): see `auditable`'s non-auditable branch."""
+    return getattr(func, "__code__", None) is _TRANSACTIONAL_CODE
+
+
 def transactional(func):
     """
     Decorator that wraps a DataAccess method in explicit transaction management.
@@ -1596,6 +2615,7 @@ def transactional(func):
             return func(self, *args, **kwargs)
         self._in_transaction = True
         try:
+            _bind_org_context(self, args, kwargs)
             result = func(self, *args, **kwargs)
             self._DataAccess__connection.commit()
             return result
@@ -1614,6 +2634,41 @@ def transactional(func):
     return wrapper
 
 
+_TRANSACTIONAL_CODE = transactional(lambda self: None).__code__
+
+
+# DATA-16 / RPT-19 (FOUNDER DECISIONS, FINAL). A WITHDRAWN REPORT IS NO LONGER A REPORT TO ITS PATIENT.
+# A report is WITHDRAWN, for the patient portal, when ANY of these recorded signals says so (computed at READ time; nothing is
+# written, rewritten or deleted anywhere, so the signed history stays exactly as it was and staff still read it):
+#   1. a `report_retractions` row for the report (the retraction machinery: retract_report, ruling E5 one per report). A retraction
+#      row counts whether or not it has itself been tombstoned: retention cascade-tombstones it WITH the report, and a purged
+#      retraction is still a retraction;
+#   2. `reports.tombstoned_at`;  3. its interpretation's `tombstoned_at`;  4. its VCF's `tombstoned_at`;
+#   5. no LIVE patient-portal release event is left (every `release_events` row for the portal consumer is tombstoned).
+# THERE IS NO SWITCH. The previous default-OFF `CLINICAL_PORTAL_HIDE_TOMBSTONED_REPORTS` is gone, and setting it does nothing.
+# One text, one place: the shared released-reports statement projects `withdrawn_at` from it, and the order-stage count of
+# released reports excludes the same reports, so a patient is never told a withdrawn report is "complete".
+# Aliases it relies on (both statements use them): rep = reports, i = interpretations, v = vcfs.
+_PORTAL_REPORT_WITHDRAWN_SQL = (
+    "(EXISTS (SELECT 1 FROM report_retractions rw "
+    "          WHERE rw.org_id = rep.org_id AND rw.report_id = rep.id) "
+    " OR rep.tombstoned_at IS NOT NULL OR i.tombstoned_at IS NOT NULL OR v.tombstoned_at IS NOT NULL "
+    " OR NOT EXISTS (SELECT 1 FROM release_events rl "
+    "                 WHERE rl.org_id = rep.org_id AND rl.report_id = rep.id "
+    "                   AND rl.consumer = 'patient_portal' AND rl.tombstoned_at IS NULL))"
+)
+# The withdrawal DATE: the earliest recorded signal (the retraction time or the first tombstone time). If no signal carries a
+# timestamp of its own, it falls back to the first portal release, so a withdrawn report always has a withdrawal date.
+_PORTAL_REPORT_WITHDRAWN_AT_SQL = (
+    "CASE WHEN " + _PORTAL_REPORT_WITHDRAWN_SQL + " THEN COALESCE(LEAST("
+    "(SELECT min(rw2.retracted_at) FROM report_retractions rw2 WHERE rw2.org_id = rep.org_id AND rw2.report_id = rep.id), "
+    "rep.tombstoned_at, i.tombstoned_at, v.tombstoned_at, "
+    "(SELECT min(rl2.tombstoned_at) FROM release_events rl2 "
+    "  WHERE rl2.org_id = rep.org_id AND rl2.report_id = rep.id AND rl2.consumer = 'patient_portal')), "
+    "rel.first_released_at) END AS withdrawn_at"
+)
+
+
 class DataAccess:
     """
     The whole identity surface. No SQL leaves this class and no connection
@@ -1627,7 +2682,25 @@ class DataAccess:
         password_hasher: Optional[PasswordHasher] = None,
         totp_verifier: Optional[TotpVerifier] = None,
         secret_cipher: Optional[SecretCipher] = None,
+        artifact_store: Any = None,
+        artifact_staging_retention_days: Optional[int] = None,
+        tenant_mode: str = "legacy",
     ) -> None:
+        # DATA-11 cutover. `legacy` binds nothing in the database (the 0021 transaction setting, forgeable by its own role) and is
+        # what programmatic callers and the pre-cutover suite use; `web` / `worker` bind the tenant through the database from a
+        # live session token or the worker's system principal; `auth` is the credential verifier and session minter; `provision` is
+        # the operator CLI. Production wiring (clinical/tenancy.py) never defaults to `legacy`.
+        from clinical.tenancy import MODES
+
+        if tenant_mode not in MODES:
+            raise ValueError(f"unknown tenant_mode {tenant_mode!r}")
+        self._tenant_mode = tenant_mode
+        # D-07: the immutable object store the FINAL signed artefacts live in, and the staging retention period their objects are
+        # first written with. Both come from explicit deployment settings with NO default (the lock mode and the period are
+        # undecided); when neither is supplied nor configured, finalising and releasing REFUSE (fail closed). Resolved lazily so a
+        # process that never touches a final artefact never needs the settings.
+        self._artifact_store_injected = artifact_store
+        self._artifact_staging_days_injected = artifact_staging_retention_days
         # Private, and deliberately never exposed. See the class docstring's
         # point 3: there is no raw-query path out of here.
         self.__connection = connection
@@ -1662,9 +2735,16 @@ class DataAccess:
     # ── internals ────────────────────────────────────────────────────────────
 
     def _query(self, sql: str, params: Sequence[Any] = ()) -> List[tuple]:
+        _reject_nul_parameters(params)
         cur = self.__connection.cursor()
         try:
-            cur.execute(sql, tuple(params))
+            try:
+                cur.execute(sql, tuple(params))
+            except Exception as e:
+                state = getattr(e, "sqlstate", None) or ""
+                if state.startswith("22") and state not in _CLIENT_DATA_SQLSTATE_EXCLUDED:
+                    raise ClientDataError("A value in the request is out of range or malformed.") from e
+                raise
             return list(cur.fetchall())
         finally:
             cur.close()
@@ -1674,11 +2754,21 @@ class DataAccess:
         return rows[0] if rows else None
 
     def _execute(self, sql: str, params: Sequence[Any] = ()) -> None:
+        self._execute_rowcount(sql, params)
+
+    def _execute_rowcount(self, sql: str, params: Sequence[Any] = ()) -> int:
+        """`_execute`, returning the number of rows the statement affected. A compare-and-set (`UPDATE ... WHERE <expected state>`)
+        needs it: zero rows means somebody else won the race."""
+        _reject_nul_parameters(params)
         cur = self.__connection.cursor()
         try:
             try:
                 cur.execute(sql, tuple(params))
+                return getattr(cur, "rowcount", 0) or 0
             except Exception as e:
+                state = getattr(e, "sqlstate", None) or ""
+                if state.startswith("22") and state not in _CLIENT_DATA_SQLSTATE_EXCLUDED:
+                    raise ClientDataError("A value in the request is out of range or malformed.") from e
                 # SQLSTATE P0001: a plain PL/pgSQL RAISE EXCEPTION with no
                 # SQLSTATE of its own -- currently only the reports/
                 # interpretations/vcfs immutability triggers use this.
@@ -1714,17 +2804,31 @@ class DataAccess:
                 actor_role,
                 action,
                 resource_type,
-                resource_id,
+                # AUTH-09: a caller-influenced id may carry a NUL byte; the audit write must never be the thing that fails.
+                resource_id.replace("\x00", "\\x00") if isinstance(resource_id, str) else resource_id,
                 outcome,
-                json.dumps(scrub_audit_details(details or {})),
+                json.dumps(audit_details_for_write(details or {}), default=str),
                 ip_address,
             ),
         )
 
     def _get_actor_role(self, session: Optional[Session]) -> Optional[str]:
-        """Get the primary active role for the actor in this session's org."""
+        """
+        The role the actor acted under, for an audit row.
+
+        AUTH-05: when this call passed a role gate, that is the role that SATISFIED it (an Approver who also holds Interpreter and
+        Administrator and approves is recorded as Approver). It used to be "the role assigned most recently" for every row, so an
+        approval could be recorded as Interpreter. With no gate satisfied (an ungated or refused call) it falls back to the most
+        recently assigned active role, exactly as before.
+        """
         if not session:
             return None
+        gate = getattr(self, "_gate_role", None)
+        if gate is not None and gate[0] == session.user_id and gate[1] == session.org_id:
+            return gate[2]
+        if self._tenant_mode == "auth":
+            held = self._user_roles_rows(session)  # VF-14: through the narrow definer function; the authenticator reads no table of roles
+            return held[-1].role if held else None  # the most recently assigned (the function orders by assigned_at)
         rows = self._query(
             "SELECT role FROM role_assignments WHERE user_id = %s AND org_id = %s AND revoked_at IS NULL ORDER BY assigned_at DESC LIMIT 1",
             (session.user_id, session.org_id),
@@ -1748,7 +2852,7 @@ class DataAccess:
         self._execute(
             'INSERT INTO audit_log (org_id, user_id, action, details, ip_address, "timestamp") '
             "VALUES (%s, %s, %s, %s, %s, %s)",
-            (org_id, user_id, action, json.dumps(scrub_audit_details(details or {})), ip_address, self._clock.now()),
+            (org_id, user_id, action, json.dumps(audit_details_for_write(details or {}), default=str), ip_address, self._clock.now()),
         )
 
     # ── authentication ───────────────────────────────────────────────────────
@@ -1758,7 +2862,10 @@ class DataAccess:
         resource_type="session",
         requires_session=False,
         details_builder=lambda params, result: {
-            "email": params.get("email"),
+            # AUTH-06: whatever reaches this method, at most an address-sized string is stored in the append-only log.
+            # DATA-14: a well-formed address is kept; anything else (a typed password, a sentence, a huge string) is written as
+            # its length and a short digest only.
+            "email": audit_email_detail(params.get("email")),
             "reason": params.get("reason"),
         },
     )
@@ -1790,6 +2897,12 @@ class DataAccess:
             "session_ref": session_audit_ref(result.session_id) if result else None,
             "user_id": str(result.user_id) if result else None,
         },
+        # DBP-01: NOT atomic. The failed-attempt counter and the failed-login audit row are written BEFORE the
+        # AuthenticationError and must survive it (@transactional commits on that exception), or lockout never engages.
+        atomic=False,
+        # IDN-09: a failed login raises AuthenticationError after `log_failed_login` has written its `login_failed` row.
+        # Without this the generic error branch ALSO wrote a row named `login_succeeded` with outcome `error`.
+        skip_error_audit_for=(AuthenticationError, SecondFactorEnrolmentRequiredError),
     )
     @transactional
     def login(
@@ -1884,6 +2997,13 @@ class DataAccess:
             self.log_failed_login(email, org_id, ip_address, reason="system_account")
             raise AuthenticationError()
 
+        # AUTH-15 (MANDATORY): the password was right but there is no second factor on the account, so there is no session. This is
+        # reached only after the lockout, the password, `disabled` and `is_system_account` checks above, so it tells nothing to anyone
+        # who does not already hold the password. The person enrols through `begin_second_factor_enrolment`.
+        if totp_secret is None and staff_mfa_mandatory():
+            self.log_failed_login(email, org_id, ip_address, reason="second_factor_enrolment_required")
+            raise SecondFactorEnrolmentRequiredError()
+
         # THE SECOND FACTOR IS CHECKED LAST, AND THE ORDER IS THE POLICY.
         # `disabled`, `is_system_account` and the lockout all refuse ABOVE
         # this line, so a principal who has been taken out of service cannot
@@ -1901,6 +3021,19 @@ class DataAccess:
             "WHERE user_id = %s AND org_id = %s",
             (now, user_id, org_id),
         )
+
+        if self._tenant_mode != "legacy":
+            # DATA-11 cutover: the database mints the session row and stores only the SHA-256 of a 256-bit token this call returns
+            # once. `clinical_auth` has no INSERT on `sessions`; `mint_session` is the only way a session comes into being.
+            # the authenticator records that THIS user was just verified; the database refuses to mint without that single-use mark
+            self._execute("UPDATE users SET auth_verified_at = now() WHERE user_id = %s AND org_id = %s", (user_id, org_id))
+            raw, token_text, minted = self._mint_token_session(
+                "SELECT public.mint_session(%s, %s, %s, %s, %s, %s::inet, %s)",
+                (user_id, org_id),
+                ip_address,
+                user_agent,
+            )
+            return Session(session_id=minted, user_id=user_id, org_id=org_id, token=token_text)
 
         session_id = uuid.uuid4()
         self._execute(
@@ -1921,6 +3054,63 @@ class DataAccess:
         )
         return Session(session_id=session_id, user_id=user_id, org_id=org_id)
 
+    def _mint_token_session(
+        self, statement: str, principal: tuple, ip_address: Optional[str], user_agent: Optional[str]
+    ) -> tuple:
+        """
+        DATA-11 cutover: mint one database-authenticated session. Returns (raw token, its base64url text, the new session id).
+        The raw token exists only in this frame and the caller's response; the database receives its SHA-256.
+        """
+        from clinical.session_tokens import encode_token, new_token, token_hash
+
+        raw = new_token()
+        row = self._query_one(
+            statement,
+            (
+                *principal,
+                token_hash(raw),
+                _datetime.timedelta(hours=SESSION_ABSOLUTE_HOURS),
+                SESSION_IDLE_MINUTES,
+                ip_address,
+                user_agent,
+            ),
+        )
+        if row is None or row[0] is None:
+            raise AuthenticationError()
+        return raw, encode_token(raw), row[0]
+
+    def _validate_token_session(self, presented: Any, kind: str) -> tuple:
+        """
+        DATA-11 cutover: validate a presented bearer token THROUGH THE DATABASE and bind the transaction to its organisation.
+        Returns (org_id, principal_id, session_id, token_text). Every failure -- not a token, a legacy UUID, unknown, expired,
+        idle, revoked, or a token of the other principal kind -- is the same `SessionExpired`.
+        """
+        from clinical.session_tokens import MalformedToken, parse_token, token_hash
+
+        if not isinstance(presented, str):
+            raise SessionExpired()
+        try:
+            raw = parse_token(presented)
+        except MalformedToken:
+            raise SessionExpired() from None
+        try:
+            row = self._query_one(
+                "SELECT org_id, principal_kind, principal_id, session_id FROM public.bind_tenant_by_hash(%s)", (token_hash(raw),)
+            )
+        except Exception as exc:  # noqa: BLE001
+            if (getattr(exc, "sqlstate", None) or "") in ("28000", "42501"):
+                self.__connection.rollback()
+                raise SessionExpired() from None
+            raise
+        if row is None or row[1] != kind:
+            self.__connection.rollback()
+            raise SessionExpired()
+        touched = self._query_one("SELECT public.session_touch_by_hash(%s)", (token_hash(raw),))
+        if not touched or not touched[0]:
+            self.__connection.rollback()
+            raise SessionExpired()
+        return row[0], row[2], row[3], presented
+
     def _equalise_password_work(self, password: str) -> None:
         """
         Verify against a fixed dummy hash so an absent user costs the same as
@@ -1935,14 +3125,16 @@ class DataAccess:
         current_attempts: int,
         now: _datetime.datetime,
     ) -> None:
-        attempts = current_attempts + 1
-        locked_until = (
-            now + _datetime.timedelta(minutes=LOCKOUT_MINUTES) if attempts >= MAX_FAILED_LOGIN_ATTEMPTS else None
-        )
+        # AUTH-03: the counter is incremented IN the statement. It used to be written as `current_attempts + 1` from a value
+        # read earlier with no row lock, so N parallel wrong passwords all read the same number and registered as ONE attempt
+        # (reproduced: 8 parallel wrong passwords -> failed_login_attempts = 1, locked_until NULL), which let an attacker
+        # make K guesses per lockout round instead of 1. `current_attempts` is kept for call compatibility and is not used.
         self._execute(
-            "UPDATE users SET failed_login_attempts = %s, locked_until = %s, updated_at = %s "
+            "UPDATE users SET failed_login_attempts = failed_login_attempts + 1, "
+            "    locked_until = CASE WHEN failed_login_attempts + 1 >= %s THEN %s ELSE NULL END, "
+            "    updated_at = %s "
             "WHERE user_id = %s AND org_id = %s",
-            (attempts, locked_until, now, user_id, org_id),
+            (MAX_FAILED_LOGIN_ATTEMPTS, now + _datetime.timedelta(minutes=LOCKOUT_MINUTES), now, user_id, org_id),
         )
 
     def _verify_second_factor(
@@ -2013,10 +3205,17 @@ class DataAccess:
             if last_used_step is not None and step <= last_used_step:
                 self._audit("totp_code_replayed", org_id, user_id, {"step": str(step)})
                 return False
-            self._execute(
-                "UPDATE users SET totp_last_used_step = %s WHERE user_id = %s AND org_id = %s",
-                (step, user_id, org_id),
+            # DATA-07: compare-and-set. The check above used the step READ at the start of login; two simultaneous logins
+            # with the same code both passed it and both set the step, so one code opened two sessions. The row accepts the
+            # step only if it is still newer than what is stored NOW; zero rows means the other login spent it first.
+            won = self._execute_rowcount(
+                "UPDATE users SET totp_last_used_step = %s "
+                "WHERE user_id = %s AND org_id = %s AND (totp_last_used_step IS NULL OR totp_last_used_step < %s)",
+                (step, user_id, org_id, step),
             )
+            if won == 0:
+                self._audit("totp_code_replayed", org_id, user_id, {"step": str(step)})
+                return False
             return True
 
         return self._consume_backup_code(user_id, org_id, code, now)
@@ -2038,11 +3237,14 @@ class DataAccess:
         )
         for code_id, code_hash in rows:
             if self._hasher.verify(code, code_hash):
-                self._execute(
+                # DATA-07: the UPDATE is the compare-and-set; only the login that actually marked the row used may proceed.
+                won = self._execute_rowcount(
                     "UPDATE totp_backup_codes SET used_at = %s "
                     "WHERE code_id = %s AND user_id = %s AND org_id = %s AND used_at IS NULL",
                     (now, code_id, user_id, org_id),
                 )
+                if won == 0:
+                    return False
                 self._audit("backup_code_used", org_id, user_id, {"code_id": str(code_id)})
                 return True
         return False
@@ -2057,7 +3259,7 @@ class DataAccess:
         reason="validation read on every request; session activity audit trail records only creation and termination, not use",
     )
     @transactional
-    def session_valid(self, session_id: uuid.UUID) -> Session:
+    def session_valid(self, session_id: Any) -> Session:
         """
         Validate a session id and refresh its idle window.
 
@@ -2073,6 +3275,14 @@ class DataAccess:
         expired. The boundary is inclusive by decision, not by accident -- a
         session idle for exactly the timeout has reached the timeout.
         """
+        if self._tenant_mode in _BOUND_TENANT_MODES:
+            org_id, principal_id, bound_session_id, token_text = self._validate_token_session(session_id, "staff")
+            try:
+                self._require_enrolled_staff(principal_id, org_id)  # AUTH-15: no session survives without an enrolled factor
+            except SessionExpired:
+                self.__connection.rollback()
+                raise
+            return Session(session_id=bound_session_id, user_id=principal_id, org_id=org_id, token=token_text)
         now = self._clock.now()
         row = self._query_one(
             "SELECT user_id, org_id, expires_at, last_activity_at, idle_timeout_minutes, "
@@ -2091,6 +3301,7 @@ class DataAccess:
             raise SessionExpired()
         if now >= last_activity_at + _datetime.timedelta(minutes=idle_minutes):
             raise SessionExpired()
+        self._require_enrolled_staff(user_id, org_id)  # AUTH-15: no session survives without an enrolled factor
 
         # Idle window refreshes on activity; the absolute cap never moves.
         self._execute(
@@ -2098,6 +3309,44 @@ class DataAccess:
             (now, session_id, org_id),
         )
         return Session(session_id=session_id, user_id=user_id, org_id=org_id)
+
+    @auditable(
+        action="password_change_required_checked",
+        resource_type="user",
+        requires_session=True,
+        auditable=False,
+        reason="validation read on every request (the AUTH-14 forced-change gate); it reads one flag and changes nothing",
+    )
+    @transactional
+    def password_change_required(self, session: Session) -> bool:
+        """
+        AUTH-14: does the session's STAFF account have `password_reset_required` set (a password an Administrator chose for it, which the
+        person must replace before using the account for anything else)? Read on the request connection (the request role can read the
+        flag; it can read no credential). `_get_session` refuses every route but the change-own-password route and logout while this is
+        True. A missing row reads False: session validity is `session_valid`'s decision, not this flag's.
+        """
+        row = self._query_one(
+            "SELECT password_reset_required FROM users WHERE user_id = %s AND org_id = %s", (session.user_id, session.org_id)
+        )
+        return bool(row[0]) if row else False
+
+    @auditable(
+        action="patient_password_change_required_checked",
+        resource_type="patient_login",
+        requires_session=False,
+        auditable=False,
+        reason="validation read on every portal request (the AUTH-14 forced-change gate); it reads one flag and changes nothing",
+    )
+    @transactional
+    def patient_password_change_required(self, patient_session: "PatientSession") -> bool:
+        """`password_change_required` for the PATIENT principal: the flag on the patient's own `patient_logins` row. `patient_session_
+        valid` itself still reads only the sessions tables (the w133 ruling); this is a SEPARATE read the portal dependency makes."""
+        self._require_patient_session(patient_session)
+        row = self._query_one(
+            "SELECT password_reset_required FROM patient_logins WHERE patient_login_id = %s AND org_id = %s",
+            (patient_session.patient_login_id, patient_session.org_id),
+        )
+        return bool(row[0]) if row else False
 
     @auditable(
         action="session_terminated",
@@ -2120,6 +3369,9 @@ class DataAccess:
         administrator cannot end a session in another organisation even by id.
         """
         self._require_role(session, "Administrator")
+        if self._tenant_mode in _BOUND_TENANT_MODES:
+            self._execute("SELECT public.tenant_session_terminate(%s)", (target_session_id,))
+            return
         now = self._clock.now()
         self._execute(
             "UPDATE sessions SET terminated_at = %s, terminated_by = %s "
@@ -2172,6 +3424,9 @@ class DataAccess:
         correct for logout and is NOT what `users.disabled` /
         `patient_logins.disabled` are for.
         """
+        if self._tenant_mode in _BOUND_TENANT_MODES:
+            self._end_token_session(session.token)
+            return session.session_id
         now = self._clock.now()
         self._execute(
             "UPDATE sessions SET terminated_at = %s, terminated_by = %s "
@@ -2179,6 +3434,16 @@ class DataAccess:
             (now, session.user_id, session.session_id, session.org_id),
         )
         return session.session_id
+
+    def _end_token_session(self, token_text: Optional[str]) -> None:
+        """DATA-11 cutover: end the session a token stands for, through `session_end` (the web role has no UPDATE on sessions)."""
+        from clinical.session_tokens import MalformedToken, parse_token, token_hash
+
+        try:
+            raw = parse_token(token_text)
+        except MalformedToken:
+            raise SessionExpired() from None
+        self._execute("SELECT public.session_end_by_hash(%s)", (token_hash(raw),))
 
     # ── roles ────────────────────────────────────────────────────────────────
 
@@ -2224,6 +3489,15 @@ class DataAccess:
         without it learns nothing about which roles are assignable.
         """
         self._require_role(session, "Administrator")
+        # WP9 (founder decision, 2026-11-29): EVERY grant of the Administrator role needs a fresh second-factor confirmation. This method cannot give it (it takes
+        # no ticket); the one path that can is `assign_role_confirmed`, which confirms and then sets a private, single-use mark for exactly this (actor,
+        # organisation, target). Anything else that reaches this line with Administrator is refused with the step-up refusal the Approver path gives.
+        if role == "Administrator":
+            held, self._administrator_grant_confirmed = self._administrator_grant_confirmed, None
+            if held != (session.user_id, session.org_id, target_user_id):
+                raise self._step_up_refused(session, "administrator_grant", str(target_user_id), "confirmation_required")
+        # AUTH-09 follow-up (after the role gate): bounded, NUL-free free text.
+        _bound_text(basis, "basis", FREE_TEXT_MAX)
         if role not in ROLES:
             raise ValueError(f"Unknown role: {role!r}. Known roles: {', '.join(ROLES)}")
         if role not in HUMAN_ASSIGNABLE_ROLES:
@@ -2235,6 +3509,12 @@ class DataAccess:
             raise ValueError(
                 "Assigning Approver requires a qualification basis "
                 "(ISO 15189 7.4.1.5 c): reviewer authority must be retrievable)."
+            )
+        if role == "Approver" and target_user_id == session.user_id:
+            # FOUNDER DECISION (AUTH-04): administrators cannot grant themselves Approver. Refused before anything is read
+            # or written; a different Administrator has to grant it.
+            raise SelfRoleGrantError(
+                "An administrator cannot grant themselves the Approver role. Another administrator must grant it."
             )
 
         # The target must be in the acting session's organisation. Checked
@@ -2377,6 +3657,11 @@ class DataAccess:
         # user" from "a real user in another organisation".
         self.get_user(session, target_user_id)
 
+        if role == "Administrator":
+            # D6 (hospital onboarding, ONBOARDING_DESIGN.md 2d / decision D6; migration 0024 era): never leave an organisation with no active
+            # Administrator. This REPLACES the earlier, deliberately undecided "no such rule" stated above (re-authored in test_w154).
+            self._guard_last_administrator(session, target_user_id)
+
         now = self._clock.now()
         revoked = self._query(
             "UPDATE role_assignments SET revoked_at = %s, revoked_by = %s "
@@ -2399,7 +3684,23 @@ class DataAccess:
         Active role assignments, scoped to the session's organisation.
         Defaults to the session's own user.
         """
+        return self._user_roles_rows(session, target_user_id)
+
+    def _user_roles_rows(self, session: Session, target_user_id: Optional[uuid.UUID] = None) -> List[RoleAssignment]:
+        """
+        The role read behind `get_user_roles`, WITHOUT a transaction boundary of its own. B11 (found by running the suite under the bound
+        roles): the role gates (`_require_role` and its siblings) used to call the PUBLIC `get_user_roles`, which is `@transactional` and so
+        COMMITS when it is the outermost transactional call -- which it is inside a gate-and-delegate wrapper (`approve_report`,
+        `release_report`, `record_disagreement_claim`: `audit_denials_only`, no transaction of their own). The commit ended the transaction
+        the request role had bound to its organisation, so every later statement of the same call ran UNBOUND: row-level security hid the
+        report, the gate saw no roles, and a legitimate Approver was answered "not permitted" (HTTP 403 on `/review/reports/{id}/approval`
+        and `/release`, 404 on `/disagreement`). The owner connection of the pre-cutover suite has no row-level security, so nothing noticed.
+        """
         user_id = target_user_id or session.user_id
+        if self._tenant_mode == "auth":
+            # VF-14: the authenticator holds no privilege on `role_assignments`; it asks for ONE named user of ONE named organisation.
+            rows = self._query("SELECT * FROM public.auth_role_assignments(%s, %s)", (user_id, session.org_id))
+            return [RoleAssignment(*r) for r in rows]
         rows = self._query(
             "SELECT assignment_id, user_id, org_id, role, assigned_by, assigned_at, basis "
             "FROM role_assignments "
@@ -2409,16 +3710,108 @@ class DataAccess:
         )
         return [RoleAssignment(*r) for r in rows]
 
-    def _require_role(self, session: Session, role: str) -> None:
-        held = {a.role for a in self.get_user_roles(session)}
+    def _enforce_password_policy(
+        self,
+        password: str,
+        *,
+        org_id: Optional[uuid.UUID] = None,
+        email: Optional[str] = None,
+        user_id: Optional[uuid.UUID] = None,
+        patient_login_id: Optional[uuid.UUID] = None,
+        org_name: Optional[str] = None,
+    ) -> None:
+        """
+        AUTH-14 (Option A): apply the password policy (`clinical.password_policy.check_password`: 12 code points, local blocklist,
+        not the account's e-mail address / local part or the organisation's name, not one repeated character) to a password that is
+        about to be stored. CALLED ON EVERY PATH THAT SETS A PASSWORD. Raises `InvalidPasswordError` (fixed text).
+
+        The structural checks (`validate_password`) always run first. The policy is skipped, with NO database read, while the module
+        switch is pinned off (the older suites). The context (e-mail, organisation name) is read here, on the connection the caller
+        already holds, from the CALLER'S OWN organisation and account; the values are used for the comparison and never stored,
+        logged or returned.
+        """
+        validate_password(password)
+        if not _password_policy.PASSWORD_POLICY_ENFORCED:
+            return
+        if org_name is None and org_id is not None and self._tenant_mode != "provision":
+            row = self._query_one("SELECT name FROM organisations WHERE org_id = %s", (org_id,))
+            org_name = row[0] if row else None
+        if email is None and org_id is not None and user_id is not None:
+            row = self._query_one("SELECT email FROM users WHERE user_id = %s AND org_id = %s", (user_id, org_id))
+            email = row[0] if row else None
+        if email is None and org_id is not None and patient_login_id is not None:
+            row = self._query_one(
+                "SELECT email FROM patient_logins WHERE patient_login_id = %s AND org_id = %s", (patient_login_id, org_id)
+            )
+            email = row[0] if row else None
+        _password_policy.check_password(password, email=email, org_name=org_name)
+
+    def _hash_new_password(
+        self,
+        password: str,
+        *,
+        org_id: Optional[uuid.UUID] = None,
+        email: Optional[str] = None,
+        user_id: Optional[uuid.UUID] = None,
+        patient_login_id: Optional[uuid.UUID] = None,
+        org_name: Optional[str] = None,
+    ) -> str:
+        """IDN-03 / AUTH-14: validate a password that is about to be stored, apply the policy, then hash it. Raises
+        InvalidPasswordError."""
+        self._enforce_password_policy(
+            password, org_id=org_id, email=email, user_id=user_id, patient_login_id=patient_login_id, org_name=org_name
+        )
+        return self._hasher.hash(password)
+
+    def _require_role(self, session: Session, role: str, *, _second_factor_exempt: bool = False) -> None:
+        held = {a.role for a in self._user_roles_rows(session)}
         if role not in held:
             raise AuthorizationError(f"This action requires the {role} role.")
+        if not _second_factor_exempt:
+            self._enforce_second_factor(session, {role})  # AUTH-15 (default OFF)
+        self._gate_role = (session.user_id, session.org_id, role)  # AUTH-05
+
+    def _enforce_second_factor(self, session: Session, exercised_roles: Iterable[str]) -> None:
+        """
+        AUTH-15 (MANDATORY, no switch): every gated action, whatever role it needs, is refused (`SecondFactorRequiredError`, a denial, so
+        audited as one) when the caller's account has no enrolled second factor. This is the THIRD line behind the login refusal and the
+        per-request session refusal (`_require_enrolled_staff`): a session of an unenrolled account should not exist, and if one ever did
+        (a pre-policy session, a hand-built row, a minting bug) no privileged call would succeed with it either. System sessions are
+        background principals, not staff members, and are exempt.
+
+        `exercised_roles` is kept for call compatibility; the policy no longer depends on which role is exercised.
+        """
+        if not staff_mfa_mandatory() or session.system:
+            return
+        row = self._query_one(
+            "SELECT totp_enrolled_at, is_system_account FROM users WHERE user_id = %s AND org_id = %s",
+            (session.user_id, session.org_id),
+        )
+        if row is None or (row[0] is None and not row[1]):  # a system account is a background principal, not a staff member
+            raise SecondFactorRequiredError("A second factor must be enrolled before access is granted.")
+
+    def _require_enrolled_staff(self, user_id: uuid.UUID, org_id: uuid.UUID) -> None:
+        """
+        AUTH-15: refuse, as the one generic `SessionExpired`, a session whose staff account has no enrolled second factor. Run on EVERY
+        request that validates a staff session, so a session opened before the policy (or by any path that skipped the login check)
+        stops working on its next request: no grace period. A non-staff (system) account is exempt; a missing row is a refusal.
+        """
+        if not staff_mfa_mandatory():
+            return
+        row = self._query_one(
+            "SELECT totp_enrolled_at, is_system_account FROM users WHERE user_id = %s AND org_id = %s", (user_id, org_id)
+        )
+        if row is None or (row[0] is None and not row[1]):
+            raise SessionExpired()
 
     def _require_any_role(self, session: Session, roles: Sequence[str]) -> None:
         """Like `_require_role`, satisfied by holding ANY ONE of `roles`. The message names them all."""
-        held = {a.role for a in self.get_user_roles(session)}
+        held = {a.role for a in self._user_roles_rows(session)}
         if not held.intersection(roles):
             raise AuthorizationError(f"This action requires one of the roles: {', '.join(roles)}.")
+        self._enforce_second_factor(session, held.intersection(roles))  # AUTH-15 (default OFF)
+        # AUTH-05: the first of the listed roles the caller holds (the list is written most-specific first)
+        self._gate_role = (session.user_id, session.org_id, next(r for r in roles if r in held))
 
     # ── users ────────────────────────────────────────────────────────────────
 
@@ -2450,6 +3843,489 @@ class DataAccess:
             raise NotFoundError(f"No such user in this organisation: {user_id}")
         return User(*row)
 
+    # ── credential lifecycle (AUTH-14) ───────────────────────────────────────
+    #
+    # BEFORE THIS BLOCK NO CODE ANYWHERE WROTE `password_hash` EXCEPT AN INSERT: no change, no reset, no unlock, no staff-creation
+    # route (register AUTH-14). What is here is the part that does not depend on a policy decision; what is NOT here, and why, is
+    # listed after the methods.
+    #
+    # WHO RUNS WHAT, under the bound architecture of clinical/tenancy.py and migrations 0022/0023:
+    #
+    #   * `change_own_password`, `reset_user_password` and `change_own_patient_password` read or write `password_hash`. The request
+    #     role (`clinical_web`) can do neither for STAFF (no SELECT on the column, no UPDATE on it), so these three run on the
+    #     AUTHENTICATOR connection (`tenant_mode='auth'`, `clinical_auth`: SELECT/UPDATE on `users` and `patient_logins`, SELECT on
+    #     `role_assignments`, INSERT on `audit_log`) -- or on the owner connection in the explicit legacy mode the suite uses. The
+    #     HTTP routes (clinical/credential_endpoints.py) validate the caller's session on the REQUEST connection first and hand the
+    #     validated `Session` over; the authenticator re-reads the caller's roles from `role_assignments` for the gated call.
+    #   * `end_user_sessions`, `unlock_user`, `unlock_patient_login`, `reset_patient_password` and `create_staff_user` touch nothing
+    #     the request role cannot (non-secret columns; `patient_logins` carries column grants for the web role; sessions end through
+    #     the bound Administrator functions of migration 0023), so they run on the request connection like every other
+    #     administrative act, bound to the organisation by the database.
+    #
+    # WHAT A DATABASE FUNCTION WOULD ADD, and why it is not here: ending the OTHER sessions of a user who changed their own
+    # password needs a function executable by `clinical_auth` (it holds no UPDATE on `sessions`), and a staff password reset that
+    # is one transaction with the session termination needs one executable by the request role. Both are migrations, which this
+    # change may not add; see the report. Until then: an Administrator reset ends the target's sessions in a SECOND transaction
+    # (`end_user_sessions`), and a self-service change ends the CALLING session only (the route logs the caller out) in the bound
+    # deployment; in the legacy mode both end every session in the same transaction.
+
+    def _require_authenticator(self, method: str) -> None:
+        """The methods that read or write a staff password hash run on the authenticator (or the explicit legacy owner connection)."""
+        if self._tenant_mode not in ("legacy", "auth"):
+            raise ConfigurationError(
+                f"{method} reads or writes a password hash and runs on the authenticator connection (clinical_auth), "
+                f"not on the {self._tenant_mode!r} request role."
+            )
+
+    def _refuse_reauthentication(
+        self,
+        org_id: uuid.UUID,
+        user_id: Optional[uuid.UUID],
+        action: str,
+        reason: str,
+        ip_address: Optional[str],
+    ) -> None:
+        """
+        THE ONE REFUSAL OF A PASSWORD CHANGE THAT FAILED ITS RE-AUTHENTICATION: the failed-attempt counter (written by the caller)
+        and a row naming the reason are COMMITTED, then `AuthenticationError` -- GENERIC_AUTH_ERROR, whatever the reason -- is
+        raised. The explicit commit is what `login` gets from `@transactional` committing on the refusal: this method is wrapped by
+        an ATOMIC `@auditable`, which would otherwise roll the counter back with the refused act and let an attacker holding a
+        stolen session guess the current password for free.
+        """
+        self._audit(action, org_id, user_id, {"reason": reason}, ip_address)
+        self.__connection.commit()
+        raise AuthenticationError()
+
+    @auditable(
+        action="password_changed",
+        resource_type="user",
+        resource_id_from_result=True,
+        requires_session=True,
+        details_builder=lambda params, result: {"self_service": True},
+        # the refusal paths write their own `password_change_failed` row (see `_refuse_reauthentication`)
+        skip_error_audit_for=(AuthenticationError,),
+    )
+    @transactional
+    def change_own_password(
+        self,
+        session: Session,
+        current_password: str,
+        new_password: str,
+        ip_address: Optional[str] = None,
+    ) -> uuid.UUID:
+        """
+        Self-service password change for the STAFF principal the session belongs to. Authenticator connection only.
+
+        THE CURRENT PASSWORD IS REQUIRED AND IS VERIFIED EXACTLY AS LOGIN VERIFIES IT: against the stored hash, with the same
+        lockout counter (a wrong current password counts toward `MAX_FAILED_LOGIN_ATTEMPTS` and a locked account is refused), the
+        same dummy-hash work on the paths that would otherwise be cheap, and the same single `AuthenticationError` /
+        GENERIC_AUTH_ERROR for every way it can fail -- wrong password, locked, disabled, system account, no such row. A session
+        stolen from a browser therefore cannot be turned into a permanent account takeover without the password, and cannot guess
+        the password faster than login allows.
+
+        THE NEW PASSWORD IS CHECKED BEFORE THE OLD ONE: against what this service can store (`validate_password`: not empty, at most
+        1024 bytes), against the AUTH-14 policy (`_enforce_password_policy`: 12 code points, local blocklist, not the account's e-mail
+        address or the organisation's name) and against being the same string the caller sent as the current password. These checks
+        compare or measure caller-supplied text and the caller's own e-mail, so none says anything about the stored credential.
+
+        On success: the new bcrypt hash, `password_changed_at` = now, `password_reset_required` cleared, the lockout counter
+        cleared, and one `password_changed` audit row in the SAME transaction. In the explicit legacy mode every OTHER session of
+        the user is ended too; under the bound architecture the authenticator cannot (no UPDATE on `sessions`), so the route ends
+        the calling session and the others live until their own windows close -- see the block comment above.
+
+        Returns the user id (what the audit row names). The password is in no audit row, log line or exception text.
+        """
+        self._require_authenticator("change_own_password")
+        _bound_text(current_password, "password", 1024)
+        _bound_text(new_password, "password", 1024)
+        self._enforce_password_policy(new_password, org_id=session.org_id, user_id=session.user_id)  # AUTH-14
+        if new_password == current_password:
+            raise PasswordUnchangedError("The new password must differ from the current one.")
+
+        now = self._clock.now()
+        row = self._query_one(
+            "SELECT password_hash, failed_login_attempts, locked_until, disabled, is_system_account "
+            "FROM users WHERE user_id = %s AND org_id = %s",
+            (session.user_id, session.org_id),
+        )
+        if row is None or row[3] or row[4]:
+            self._equalise_password_work(current_password)
+            self._refuse_reauthentication(
+                session.org_id,
+                session.user_id if row is not None else None,
+                "password_change_failed",
+                "account_not_usable",
+                ip_address,
+            )
+        assert row is not None
+        stored_hash, failed_attempts, locked_until = row[0], row[1], row[2]
+        if locked_until is not None and locked_until > now:
+            self._equalise_password_work(current_password)
+            self._refuse_reauthentication(
+                session.org_id, session.user_id, "password_change_failed", "locked_out", ip_address
+            )
+        if not self._hasher.verify(current_password, stored_hash):
+            self._register_failed_attempt(session.user_id, session.org_id, failed_attempts, now)
+            self._refuse_reauthentication(
+                session.org_id, session.user_id, "password_change_failed", "invalid_password", ip_address
+            )
+
+        self._execute(
+            "UPDATE users SET password_hash = %s, password_changed_at = %s, password_reset_required = FALSE, "
+            "    failed_login_attempts = 0, locked_until = NULL, updated_at = %s "
+            "WHERE user_id = %s AND org_id = %s",
+            (self._hasher.hash(new_password), now, now, session.user_id, session.org_id),
+        )
+        if self._tenant_mode == "legacy":
+            self._execute(
+                "UPDATE sessions SET terminated_at = %s, terminated_by = %s "
+                "WHERE user_id = %s AND org_id = %s AND terminated_at IS NULL AND session_id <> %s",
+                (now, session.user_id, session.user_id, session.org_id, session.session_id),
+            )
+        else:  # the bound architecture: through the authenticator's narrow definer function (migration 0023)
+            self._execute(
+                "SELECT public.auth_sessions_end_user(%s, %s, %s)", (session.user_id, session.org_id, session.session_id)
+            )
+        return session.user_id
+
+    @auditable(
+        action="user_password_reset",
+        resource_type="user",
+        resource_id_param="target_user_id",
+        requires_session=True,
+        details_builder=lambda params, result: {"target_user_id": str(params.get("target_user_id"))},
+    )
+    @transactional
+    def reset_user_password(self, session: Session, target_user_id: uuid.UUID, new_password: str) -> None:
+        """
+        Administrator-initiated reset of a STAFF user's password in the caller's OWN organisation. Authenticator connection only.
+
+        THE ADMINISTRATOR NAMES THE NEW PASSWORD (there is no outbound channel in this deployment to deliver a generated one, and
+        an e-mail reset link is a separate, undecided feature), so the reset is a hand-over: the user's account is left with
+        `password_reset_required` SET and `password_changed_at` = now, the lockout counter and lock CLEARED (a reset is also an
+        unlock), and the user's live sessions ended (legacy mode: in this transaction; bound mode: the route calls
+        `end_user_sessions`). The user then changes it themselves with `change_own_password`. AUTH-14 ENFORCES THE FORCED CHANGE: a
+        session of an account with the flag set may do nothing but change the password and log out (`password_change_required`,
+        enforced centrally in the session dependency, clinical/endpoints.py `_get_session`). The new password follows the AUTH-14 policy
+        with the TARGET's e-mail address as context.
+
+        NOT FOR ONE'S OWN ACCOUNT (`SelfPasswordResetError`): the self-service change asks for the current password, this route
+        does not, and an Administrator session in the wrong hands must not be able to replace the administrator's password.
+
+        The order of refusals is the domain's usual one: role gate, self-target, existence in THIS organisation (a user of another
+        organisation reads exactly like an invented id; a system account is not a person and reads the same), then the password.
+        """
+        self._require_authenticator("reset_user_password")
+        self._require_role(session, "Administrator")
+        if target_user_id == session.user_id:
+            raise SelfPasswordResetError("An Administrator changes their own password through the self-service route.")
+        target = self._query_one(
+            "SELECT user_id FROM users WHERE user_id = %s AND org_id = %s AND NOT is_system_account",
+            (target_user_id, session.org_id),
+        )
+        if target is None:
+            raise NotFoundError(f"No such user in this organisation: {target_user_id}")
+        _bound_text(new_password, "password", 1024)
+        new_hash = self._hash_new_password(new_password, org_id=session.org_id, user_id=target_user_id)  # AUTH-14: the TARGET's e-mail
+        now = self._clock.now()
+        self._execute(
+            "UPDATE users SET password_hash = %s, password_changed_at = %s, password_reset_required = TRUE, "
+            "    failed_login_attempts = 0, locked_until = NULL, updated_at = %s "
+            "WHERE user_id = %s AND org_id = %s",
+            (new_hash, now, now, target_user_id, session.org_id),
+        )
+        if self._tenant_mode == "legacy":
+            self._execute(
+                "UPDATE sessions SET terminated_at = %s, terminated_by = %s "
+                "WHERE user_id = %s AND org_id = %s AND terminated_at IS NULL",
+                (now, session.user_id, target_user_id, session.org_id),
+            )
+
+    @auditable(
+        action="user_sessions_ended",
+        resource_type="user",
+        resource_id_param="target_user_id",
+        requires_session=True,
+        details_builder=lambda params, result: {
+            "target_user_id": str(params.get("target_user_id")),
+            "sessions_ended": result if result is not None else 0,
+        },
+    )
+    @transactional
+    def end_user_sessions(self, session: Session, target_user_id: uuid.UUID) -> int:
+        """
+        End EVERY live session of one staff user of the caller's own organisation. Administrator only; request connection (or the
+        explicit legacy owner connection). Returns how many ended.
+
+        This is the second half of a bound-mode password reset (`reset_user_password` runs on the authenticator, which cannot end
+        sessions) and is safe to call alone: ending a session is idempotent and `terminated_at IS NULL` keeps the first moment.
+        """
+        if self._tenant_mode == "auth":
+            raise ConfigurationError(
+                "end_user_sessions runs on the request connection: the authenticator cannot end sessions."
+            )
+        self._require_role(session, "Administrator")
+        self.get_user(session, target_user_id)
+        if self._tenant_mode in _BOUND_TENANT_MODES:
+            row = self._query_one("SELECT public.tenant_sessions_terminate_user(%s)", (target_user_id,))
+            return int(row[0]) if row and row[0] is not None else 0
+        now = self._clock.now()
+        ended = self._query(
+            "UPDATE sessions SET terminated_at = %s, terminated_by = %s "
+            "WHERE user_id = %s AND org_id = %s AND terminated_at IS NULL RETURNING session_id",
+            (now, session.user_id, target_user_id, session.org_id),
+        )
+        return len(ended)
+
+    @auditable(
+        action="user_unlocked",
+        resource_type="user",
+        resource_id_param="target_user_id",
+        requires_session=True,
+        details_builder=lambda params, result: {"target_user_id": str(params.get("target_user_id"))},
+    )
+    @transactional
+    def unlock_user(self, session: Session, target_user_id: uuid.UUID) -> None:
+        """
+        Administrative unlock of a staff account locked out by repeated wrong passwords: the failed-attempt counter and `locked_until`
+        are cleared. Administrator only, own organisation only. It changes nothing else -- not the password, not the sessions, not
+        `disabled` -- and unlocking an account that is not locked is a successful no-op (the post-condition holds).
+
+        Before this, the only way out of a lockout was waiting `LOCKOUT_MINUTES` and then a successful login, and any five wrong
+        guesses by anyone re-locked it: an availability attack on a clinician with no remedy. The per-source login throttle
+        (clinical/auth_endpoints.py) limits how often that can be repeated; this is the remedy.
+        """
+        self._require_role(session, "Administrator")
+        self.get_user(session, target_user_id)
+        self._execute(
+            "UPDATE users SET failed_login_attempts = 0, locked_until = NULL, updated_at = %s "
+            "WHERE user_id = %s AND org_id = %s",
+            (self._clock.now(), target_user_id, session.org_id),
+        )
+
+    @auditable(
+        action="patient_login_unlocked",
+        resource_type="patient_login",
+        resource_id_param="target_patient_login_id",
+        requires_session=True,
+        details_builder=lambda params, result: {"patient_login_id": str(params.get("target_patient_login_id"))},
+    )
+    @transactional
+    def unlock_patient_login(self, session: Session, target_patient_login_id: uuid.UUID) -> None:
+        """`unlock_user` for a patient portal credential. Administrator only; the credential must be in the caller's organisation."""
+        self._require_role(session, "Administrator")
+        existing = self._query_one(
+            "SELECT patient_login_id FROM patient_logins WHERE patient_login_id = %s AND org_id = %s",
+            (target_patient_login_id, session.org_id),
+        )
+        if existing is None:
+            raise NotFoundError(PATIENT_NOT_FOUND)
+        self._execute(
+            "UPDATE patient_logins SET failed_login_attempts = 0, locked_until = NULL, updated_at = %s "
+            "WHERE patient_login_id = %s AND org_id = %s",
+            (self._clock.now(), target_patient_login_id, session.org_id),
+        )
+
+    @auditable(
+        action="patient_password_reset",
+        resource_type="patient_login",
+        resource_id_param="target_patient_login_id",
+        requires_session=True,
+        details_builder=lambda params, result: {"patient_login_id": str(params.get("target_patient_login_id"))},
+    )
+    @transactional
+    def reset_patient_password(self, session: Session, target_patient_login_id: uuid.UUID, new_password: str) -> None:
+        """
+        Administrator-initiated reset of a PATIENT portal password. Request connection (or the explicit legacy owner connection).
+
+        The patient's credential is written by the request role already (`enrol_patient_login` INSERTs it, and `patient_logins`
+        carries column grants for it), so the whole reset is ONE transaction here: the new hash, `password_reset_required` SET, the
+        lockout cleared, the credential's live sessions ended (through the bound Administrator function, or directly in the legacy
+        mode), and one audit row. A failure anywhere leaves nothing and no success row.
+        """
+        if self._tenant_mode not in ("legacy", "web"):
+            raise ConfigurationError(
+                "reset_patient_password runs on the request connection or the explicit legacy owner connection."
+            )
+        self._require_role(session, "Administrator")
+        existing = self._query_one(
+            "SELECT patient_login_id FROM patient_logins WHERE patient_login_id = %s AND org_id = %s",
+            (target_patient_login_id, session.org_id),
+        )
+        if existing is None:
+            raise NotFoundError(PATIENT_NOT_FOUND)
+        _bound_text(new_password, "password", 1024)
+        new_hash = self._hash_new_password(  # AUTH-14: the policy, with the login's own e-mail as context
+            new_password, org_id=session.org_id, patient_login_id=target_patient_login_id
+        )
+        now = self._clock.now()
+        self._execute(
+            "UPDATE patient_logins SET password_hash = %s, password_changed_at = %s, password_reset_required = TRUE, "
+            "    failed_login_attempts = 0, locked_until = NULL, updated_at = %s "
+            "WHERE patient_login_id = %s AND org_id = %s",
+            (new_hash, now, now, target_patient_login_id, session.org_id),
+        )
+        if self._tenant_mode in _BOUND_TENANT_MODES:
+            self._execute("SELECT public.tenant_patient_sessions_terminate_login(%s)", (target_patient_login_id,))
+        else:
+            self._execute(
+                "UPDATE patient_sessions SET terminated_at = %s, terminated_by = %s "
+                "WHERE patient_login_id = %s AND org_id = %s AND terminated_at IS NULL",
+                (now, session.user_id, target_patient_login_id, session.org_id),
+            )
+
+    @auditable(
+        action="patient_password_changed",
+        resource_type="patient_login",
+        resource_id_from_result=True,
+        # requires_session=False for the reason `terminate_my_patient_session` gives: a patient session is not a staff `Session`
+        # and the decorator refuses one where it is required (w130 decision 7). The acting principal's organisation is read from
+        # it by the decorator.
+        requires_session=False,
+        details_builder=lambda params, result: {
+            "self_service": True,
+            "org_id": str(getattr(params.get("patient_session"), "org_id", None)),
+        },
+        skip_error_audit_for=(AuthenticationError,),
+    )
+    @transactional
+    def change_own_patient_password(
+        self,
+        patient_session: "PatientSession",
+        current_password: str,
+        new_password: str,
+        ip_address: Optional[str] = None,
+    ) -> uuid.UUID:
+        """
+        `change_own_password` for the PATIENT principal: the same re-authentication (current password, lockout, equalised work,
+        one generic refusal), the same new-password checks, against `patient_logins`. Authenticator connection only. No target
+        identifier exists: the credential changed is the one the patient session belongs to.
+
+        In the explicit legacy mode the patient's other sessions end in this transaction; under the bound architecture the route
+        ends the calling session only (the authenticator has no UPDATE on `patient_sessions`).
+        """
+        self._require_authenticator("change_own_patient_password")
+        self._require_patient_session(patient_session)
+        _bound_text(current_password, "password", 1024)
+        _bound_text(new_password, "password", 1024)
+        self._enforce_password_policy(  # AUTH-14
+            new_password, org_id=patient_session.org_id, patient_login_id=patient_session.patient_login_id
+        )
+        if new_password == current_password:
+            raise PasswordUnchangedError("The new password must differ from the current one.")
+
+        now = self._clock.now()
+        org_id = patient_session.org_id
+        login_id = patient_session.patient_login_id
+        row = self._query_one(
+            "SELECT password_hash, failed_login_attempts, locked_until, disabled "
+            "FROM patient_logins WHERE patient_login_id = %s AND org_id = %s",
+            (login_id, org_id),
+        )
+        detail = {"patient_login_id": str(login_id)}
+        if row is None or row[3]:
+            self._equalise_password_work(current_password)
+            self._audit(
+                "patient_password_change_failed", org_id, None, {**detail, "reason": "account_not_usable"}, ip_address
+            )
+            self.__connection.commit()
+            raise AuthenticationError()
+        stored_hash, failed_attempts, locked_until = row[0], row[1], row[2]
+        if locked_until is not None and locked_until > now:
+            self._equalise_password_work(current_password)
+            self._audit("patient_password_change_failed", org_id, None, {**detail, "reason": "locked_out"}, ip_address)
+            self.__connection.commit()
+            raise AuthenticationError()
+        if not self._hasher.verify(current_password, stored_hash):
+            self._register_failed_patient_attempt(login_id, org_id, failed_attempts, now)
+            self._audit(
+                "patient_password_change_failed", org_id, None, {**detail, "reason": "invalid_password"}, ip_address
+            )
+            self.__connection.commit()
+            raise AuthenticationError()
+
+        self._execute(
+            "UPDATE patient_logins SET password_hash = %s, password_changed_at = %s, password_reset_required = FALSE, "
+            "    failed_login_attempts = 0, locked_until = NULL, updated_at = %s "
+            "WHERE patient_login_id = %s AND org_id = %s",
+            (self._hasher.hash(new_password), now, now, login_id, org_id),
+        )
+        if self._tenant_mode == "legacy":
+            self._execute(
+                "UPDATE patient_sessions SET terminated_at = %s, terminated_by = %s "
+                "WHERE patient_login_id = %s AND org_id = %s AND terminated_at IS NULL AND session_id <> %s",
+                (now, login_id, login_id, org_id, patient_session.session_id),
+            )
+        else:
+            self._execute(
+                "SELECT public.auth_patient_sessions_end_login(%s, %s, %s)", (login_id, org_id, patient_session.session_id)
+            )
+        return login_id
+
+    @auditable(
+        action="user_created",
+        resource_type="user",
+        resource_id_from_result=True,
+        requires_session=True,
+        details_builder=lambda params, result: {
+            "email": audit_email_detail(params.get("email")),
+            "by_administrator": True,
+        },
+    )
+    @transactional
+    def create_staff_user(
+        self,
+        session: Session,
+        email: str,
+        password: str,
+        full_name: Optional[str] = None,
+        registration_number: Optional[str] = None,
+        hospital: Optional[str] = None,
+    ) -> uuid.UUID:
+        """
+        The staff-creation path the register found missing: an Administrator creates a staff account IN THEIR OWN ORGANISATION
+        (the organisation is `session.org_id` and there is no parameter that could name another). Request connection.
+
+        The account is created with NO ROLE (granting one is the existing `assign_role`, which keeps the self-grant and Approver-
+        basis rules) and with `password_reset_required` SET: the Administrator chose the initial password and the user is expected
+        to change it. It is not a system account and cannot be made one here. `create_user`, the session-free provisioning entry
+        point, is unchanged.
+
+        Refusals, after the Administrator gate: a blank or over-long address or password (ValueError / InvalidPasswordError with
+        fixed text), and an address already used in the organisation (`UserEmailInUseError`, 409 -- checked before the INSERT so
+        no constraint text carries the address).
+        """
+        self._require_role(session, "Administrator")
+        _bound_text(email, "email", 320)
+        _bound_text(password, "password", 1024)
+        if not isinstance(email, str) or not email.strip() or "@" not in email:
+            raise ValueError("email must be an e-mail address.")
+        password_hash = self._hash_new_password(password, org_id=session.org_id, email=email)  # AUTH-14
+        identity = (
+            _clean_identity_value(full_name, "full_name", allow_none=True),
+            _clean_identity_value(registration_number, "registration_number", allow_none=True),
+            _clean_identity_value(hospital, "hospital", allow_none=True),
+        )
+        if self._query_one("SELECT 1 FROM users WHERE org_id = %s AND email = %s", (session.org_id, email)):
+            raise UserEmailInUseError("That e-mail address is already used by another user of this organisation.")
+        user_id = uuid.uuid4()
+        now = self._clock.now()
+        self._execute(
+            "INSERT INTO users (user_id, org_id, email, password_hash, password_changed_at, password_reset_required, "
+            "                   full_name, registration_number, hospital, created_at, updated_at) "
+            "VALUES (%s, %s, %s, %s, %s, TRUE, %s, %s, %s, %s, %s)",
+            (user_id, session.org_id, email, password_hash, now, *identity, now, now),
+        )
+        return user_id
+
+    # WHAT IS DELIBERATELY NOT IN THIS BLOCK (AUTH-14), each a decision or a dependency rather than an omission:
+    #   * (DECIDED AND DONE, founder decision Option A) a 12-character minimum, a local common-password blocklist, identity checks, long
+    #     passphrases up to 1024 bytes, NO expiry, and refusing a session whose account has `password_reset_required` set: see
+    #     `clinical/password_policy.py`, `_enforce_password_policy`, `BcryptHasher` and the `_get_session` / `_get_patient_session` dependencies.
+    #   * a reset the USER starts (a mailed link or code): needs an outbound channel the deployment does not have, and a decision on
+    #     the address of record. The Administrator hand-over above is the only reset.
+    #   * a staff `terminate_session` route by session id: Administrators do not know session ids. `end_user_sessions` (by user) is
+    #     the usable form and is exposed through the reset route.
     # ── provisioning helpers (used by administrators and by the tests) ───────
 
     @auditable(
@@ -2459,9 +4335,24 @@ class DataAccess:
         requires_session=False,
         reason="provisioning: called before any session exists",
         details_builder=lambda params, result: {"name": params.get("name")},
+        # migration 0024 fence (below): a refused call writes no `organisation_created` row, not even an error one
+        skip_error_audit_for=(ConfigurationError,),
     )
     @transactional
     def create_organisation(self, name: str) -> uuid.UUID:
+        # FENCE (hospital onboarding, docs/review/ONBOARDING_DESIGN.md 2a, migration 0024). This is a TEST-FIXTURE helper: it takes no session, accepts and
+        # records a missing actor (`organisation_created` with a NULL user), and has ZERO production callers (measured by an AST scan, pinned by
+        # test_onb_dao_structural.py). It is therefore refused in every tenant mode except the explicit `legacy` mode the suite runs in (the bound-role
+        # harness runs it as the owner in that same mode). In production an organisation is registered by an authenticated PLATFORM OPERATOR
+        # (`platform_register_organisation`, clinical/platform_access.py) or, as the documented break-glass, by `provision_organisation` (which
+        # states its NULL actor). The 0024 grant tightening already makes the INSERT below impossible for clinical_web / clinical_worker; this is the
+        # explicit refusal in front of it.
+        if self._tenant_mode != "legacy":
+            raise ConfigurationError(
+                "create_organisation is not available here: organisations are created by the platform operator plane "
+                "(platform_register_organisation), or by the documented break-glass provision_organisation; "
+                "this helper exists only for the legacy test mode."
+            )
         org_id = uuid.uuid4()
         now = self._clock.now()
         self._execute(
@@ -2515,7 +4406,7 @@ class DataAccess:
                 user_id,
                 org_id,
                 email,
-                self._hasher.hash(password),
+                self._hash_new_password(password, org_id=org_id, email=email),  # AUTH-14
                 now,
                 _clean_identity_value(full_name, "full_name", allow_none=True),
                 _clean_identity_value(registration_number, "registration_number", allow_none=True),
@@ -2620,6 +4511,7 @@ class DataAccess:
         full_name: Optional[str] = None,
         registration_number: Optional[str] = None,
         hospital: Optional[str] = None,
+        enrolment_code: Optional[str] = None,
     ) -> uuid.UUID:
         """
         Organisation row -> first user -> first Administrator role assignment,
@@ -2659,21 +4551,28 @@ class DataAccess:
             "INSERT INTO organisations (org_id, name, created_at) VALUES (%s, %s, %s)",
             (org_id, name, now),
         )
+        # AUTH-15: the first Administrator has nobody to issue their enrolment code, so the operator who provisions chooses it here (the
+        # provisioning CLI generates and prints one). Stored only as a bcrypt hash, valid `ENROLMENT_CODE_HOURS`; without it the first
+        # Administrator could never enrol, and so could never log in.
+        code_hash = self._hasher.hash(enrolment_code) if enrolment_code else None
         self._execute(
             "INSERT INTO users (user_id, org_id, email, password_hash, password_changed_at, "
-            "                   full_name, registration_number, hospital, created_at, updated_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            "                   full_name, registration_number, hospital, created_at, updated_at, "
+            "                   mfa_enrolment_code_hash, mfa_enrolment_code_expires_at) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (
                 user_id,
                 org_id,
                 admin_email,
-                self._hasher.hash(admin_password),
+                self._hash_new_password(admin_password, email=admin_email, org_name=name),  # AUTH-14
                 now,
                 _clean_identity_value(full_name, "full_name", allow_none=True),
                 _clean_identity_value(registration_number, "registration_number", allow_none=True),
                 _clean_identity_value(hospital, "hospital", allow_none=True),
                 now,
                 now,
+                code_hash,
+                (now + _datetime.timedelta(hours=ENROLMENT_CODE_HOURS)) if code_hash else None,
             ),
         )
         self._execute(
@@ -2886,13 +4785,18 @@ class DataAccess:
         """
         self._require_role(session, "Administrator")
         self.get_user(session, target_user_id)
+        if disabled:
+            # D6 (hospital onboarding, decision D6): the last active Administrator of an organisation cannot be deactivated.
+            self._guard_last_administrator(session, target_user_id)
         now = self._clock.now()
         self._execute(
             "UPDATE users SET disabled = %s, updated_at = %s WHERE user_id = %s AND org_id = %s",
             (disabled, now, target_user_id, session.org_id),
         )
 
-        if disabled:
+        if disabled and self._tenant_mode in _BOUND_TENANT_MODES:
+            self._execute("SELECT public.tenant_sessions_terminate_user(%s)", (target_user_id,))
+        elif disabled:
             self._execute(
                 "UPDATE sessions SET terminated_at = %s, terminated_by = %s "
                 "WHERE user_id = %s AND org_id = %s AND terminated_at IS NULL",
@@ -2955,7 +4859,17 @@ class DataAccess:
         all -- there is no state in which the column has been replaced and the
         codes have not.
         """
-        self._require_role(session, "Administrator")
+        # AUTH-15: with the opt-in requirement ON, an Administrator who has no factor yet may enrol ONE FOR THEMSELVES (or they could
+        # never get one: the deadlock the switch would otherwise create) and for nobody else. Enrolling or replacing another
+        # person's factor is a privileged act and needs the caller's own.
+        self._require_role(session, "Administrator", _second_factor_exempt=(target_user_id == session.user_id))
+        if staff_mfa_mandatory() and target_user_id != session.user_id:
+            # AUTH-15 (mandatory MFA): an Administrator must never learn or choose someone else's secret. Another person's factor is
+            # created by that person at login with an enrolment code (`issue_mfa_enrolment_code`) or replaced by the two-custodian
+            # recovery (`request_mfa_recovery` / `approve_mfa_recovery`); only one's OWN authenticator can be rotated here.
+            raise MfaRecoveryError(
+                "A second factor is enrolled by its owner; use an enrolment code or the two-custodian recovery."
+            )
         self.get_user(session, target_user_id)
         if self._cipher is None:
             raise ConfigurationError(
@@ -2964,6 +4878,17 @@ class DataAccess:
 
         now = self._clock.now()
         secret = generate_totp_secret()
+        if self._tenant_mode in _BOUND_TENANT_MODES:
+            # The web role cannot touch the second-factor tables; the definer function replaces secret and codes atomically for
+            # the BOUND organisation only.
+            codes = [secrets.token_hex(5) for _ in range(BACKUP_CODE_COUNT)]
+            self._execute(
+                "SELECT public.tenant_totp_enrol(%s, %s, %s, %s::text[])",
+                (target_user_id, self._cipher.encrypt(secret), now, [self._hasher.hash(c) for c in codes]),
+            )
+            if target_user_id != session.user_id:  # AUTH-15: ends their sessions, as in the legacy branch below
+                self._execute("SELECT public.tenant_sessions_terminate_user(%s)", (target_user_id,))
+            return TotpEnrolment(secret=secret, backup_codes=codes)
         self._execute(
             "UPDATE users SET totp_secret = %s, totp_enrolled_at = %s, totp_last_used_step = NULL, "
             "                 updated_at = %s "
@@ -2988,7 +4913,1752 @@ class DataAccess:
                 "VALUES (%s, %s, %s, %s, %s)",
                 (uuid.uuid4(), target_user_id, session.org_id, self._hasher.hash(code), now),
             )
+        # AUTH-15: ENROLLING OR REPLACING SOMEONE ELSE'S SECOND FACTOR ENDS THEIR LIVE SESSIONS, in this transaction. A session
+        # opened before the factor existed (or with the factor being replaced) never proved the new one, and a stolen session
+        # must not outlive the replacement of the authenticator it was meant to be protected by. Not applied to one's own
+        # enrolment: the acting session is the one in use, and ending it would end the response that carries the new secret.
+        if target_user_id != session.user_id:
+            self._execute(
+                "UPDATE sessions SET terminated_at = %s, terminated_by = %s "
+                "WHERE user_id = %s AND org_id = %s AND terminated_at IS NULL",
+                (now, session.user_id, target_user_id, session.org_id),
+            )
         return TotpEnrolment(secret=secret, backup_codes=codes)
+
+    # ── AUTH-15: mandatory second factor -- secure first enrolment and two-custodian recovery ────────────────────────────────────
+
+    def _enrolment_candidate(
+        self,
+        email: str,
+        org_id: uuid.UUID,
+        password: str,
+        enrolment_code: str,
+        ip_address: Optional[str],
+        *,
+        action: str,
+    ) -> tuple:
+        """
+        The checks both halves of a first enrolment share, in the order of `login`, and with its discipline: every refusal is the one
+        `AuthenticationError`, every refusal is audited with its real reason, a wrong password OR a wrong enrolment code counts toward
+        the account's lockout, and an unknown address costs the same bcrypt work as a known one. Returns the account row.
+
+        WHAT MAKES THE ENROLMENT SECURE (the founder's "before access is granted"): the person needs BOTH the password and a one-time
+        enrolment code an Administrator issued for this account (24 h, single use, stored only as a bcrypt hash); an account that
+        already has a factor can never be enrolled through here (replacing a factor is the two-custodian recovery); and nothing here
+        opens a session -- the session is minted only by `complete_second_factor_enrolment`, after the first authenticator code proves
+        the factor works.
+        """
+        now = self._clock.now()
+        org = self._query_one("SELECT org_id, disabled FROM organisations WHERE org_id = %s", (org_id,))
+        if org is None or org[1]:
+            self._equalise_password_work(password)
+            self.log_failed_login(email, None if org is None else org_id, ip_address, reason=f"{action}_unknown_or_disabled_organisation")
+            raise AuthenticationError()
+        row = self._query_one(
+            "SELECT user_id, password_hash, failed_login_attempts, locked_until, disabled, totp_secret, is_system_account, "
+            "       mfa_enrolment_code_hash, mfa_enrolment_code_expires_at, password_reset_required "
+            "FROM users WHERE org_id = %s AND email = %s",
+            (org_id, email),
+        )
+        if row is None:
+            self._equalise_password_work(password)
+            self.log_failed_login(email, org_id, ip_address, reason=f"{action}_unknown_user")
+            raise AuthenticationError()
+        (user_id, password_hash, failed_attempts, locked_until, disabled, totp_secret, is_system, code_hash, code_expires, _reset) = row
+        if locked_until is not None and locked_until > now:
+            self._equalise_password_work(password)
+            self.log_failed_login(email, org_id, ip_address, reason=f"{action}_locked_out")
+            raise AuthenticationError()
+        if not self._hasher.verify(password, password_hash):
+            self._register_failed_attempt(user_id, org_id, failed_attempts, now)
+            self.log_failed_login(email, org_id, ip_address, reason=f"{action}_invalid_password")
+            raise AuthenticationError()
+        if disabled or is_system:
+            self.log_failed_login(email, org_id, ip_address, reason=f"{action}_account_not_usable")
+            raise AuthenticationError()
+        if totp_secret is not None:
+            # an enrolled account is NEVER re-enrolled by password + code: that would be a way around the two-custodian recovery
+            self.log_failed_login(email, org_id, ip_address, reason=f"{action}_already_enrolled")
+            raise AuthenticationError()
+        if (
+            not isinstance(enrolment_code, str)
+            or not enrolment_code
+            or len(enrolment_code) > 256
+            or code_hash is None
+            or code_expires is None
+            or code_expires <= now
+            or not self._hasher.verify(enrolment_code, code_hash)
+        ):
+            if code_hash is not None:
+                self._register_failed_attempt(user_id, org_id, failed_attempts, now)
+            self.log_failed_login(email, org_id, ip_address, reason=f"{action}_invalid_enrolment_code")
+            raise AuthenticationError()
+        return row
+
+    @auditable(
+        action="second_factor_enrolment_begun",
+        resource_type="user",
+        resource_id_from_result=lambda result: result.user_id if result else None,
+        requires_session=False,
+        details_builder=lambda params, result: {"user_id": str(result.user_id) if result else None},
+        atomic=False,  # the failed-attempt counter and the login_failed row must survive the AuthenticationError (as login)
+        skip_error_audit_for=(AuthenticationError,),
+    )
+    @transactional
+    def begin_second_factor_enrolment(
+        self,
+        email: str,
+        org_id: uuid.UUID,
+        password: str,
+        enrolment_code: str,
+        ip_address: Optional[str] = None,
+    ) -> SecondFactorEnrolmentBegin:
+        """
+        AUTH-15, step 1 of the secure first enrolment. Needs the password AND the Administrator-issued enrolment code. Generates the
+        secret and the backup codes and returns them ONCE together with a TICKET: the secret and codes sealed (authenticated
+        encryption under the deployment's TOTP key) with the account, the organisation, the identity of the enrolment code and an
+        expiry. NOTHING IS WRITTEN: the factor does not exist until `complete_second_factor_enrolment` is given a code from the
+        authenticator, so an abandoned or mistyped enrolment leaves the account exactly as it was. No session is opened here.
+        """
+        self._require_authenticator("begin_second_factor_enrolment")
+        if self._cipher is None:
+            raise ConfigurationError(f"Enrolling a second factor requires a secret cipher; {TOTP_SECRET_KEYS_ENV} is not configured.")
+        row = self._enrolment_candidate(email, org_id, password, enrolment_code, ip_address, action="enrol_begin")
+        user_id, code_hash = row[0], row[7]
+        now = self._clock.now()
+        secret = generate_totp_secret()
+        codes = [secrets.token_hex(5) for _ in range(BACKUP_CODE_COUNT)]
+        ticket = self._cipher.encrypt(
+            json.dumps(
+                {
+                    "v": 1,
+                    "u": str(user_id),
+                    "o": str(org_id),
+                    "s": secret,
+                    "b": codes,
+                    "c": hashlib.sha256(code_hash.encode("utf-8")).hexdigest(),
+                    "x": (now + _datetime.timedelta(minutes=ENROLMENT_TICKET_MINUTES)).isoformat(),
+                },
+                separators=(",", ":"),
+            )
+        )
+        from urllib.parse import quote
+
+        uri = f"otpauth://totp/GEPER:{quote(email, safe='@')}?secret={secret}&issuer=GEPER"
+        return SecondFactorEnrolmentBegin(user_id=user_id, secret=secret, provisioning_uri=uri, backup_codes=codes, ticket=ticket)
+
+    @auditable(
+        action="second_factor_enrolled",
+        resource_type="session",
+        resource_id_from_result=lambda result: result.session_id if result else None,
+        resource_id_transform=session_audit_ref,
+        requires_session=False,
+        details_builder=lambda params, result: {
+            "session_ref": session_audit_ref(result.session_id) if result else None,
+            "user_id": str(result.user_id) if result else None,
+        },
+        atomic=False,
+        skip_error_audit_for=(AuthenticationError,),
+    )
+    @transactional
+    def complete_second_factor_enrolment(
+        self,
+        email: str,
+        org_id: uuid.UUID,
+        password: str,
+        enrolment_code: str,
+        ticket: str,
+        totp_code: str,
+        new_password: Optional[str] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Session:
+        """
+        AUTH-15, step 2: the password, the enrolment code, the ticket and the FIRST CODE FROM THE AUTHENTICATOR. Only a code that
+        matches the ticket's secret activates the factor; then, in this one transaction: the secret is stored encrypted, the backup
+        codes are stored hashed (any earlier ones voided), the enrolment code is CONSUMED (and any pending recovery request cleared),
+        the code's step is marked spent (it cannot be replayed at login), and a session is opened -- a session that has genuinely
+        proved the second factor.
+
+        A hand-over password (the account is flagged `password_reset_required`: created or reset by an Administrator, who therefore
+        knows it) must be replaced here: `new_password` is REQUIRED in that case, validated, different from the old one, so the
+        Administrator who issued the code cannot go on using the account. The ticket, the code and the account must all agree; a
+        ticket is single use because the account stops being enrollable the moment it is used.
+        """
+        self._require_authenticator("complete_second_factor_enrolment")
+        if self._cipher is None or self._totp is None:
+            raise ConfigurationError("Enrolling a second factor requires a secret cipher and a TOTP verifier.")
+        row = self._enrolment_candidate(email, org_id, password, enrolment_code, ip_address, action="enrol_complete")
+        user_id, failed_attempts, code_hash, reset_required = row[0], row[2], row[7], row[9]
+        now = self._clock.now()
+
+        def refuse(reason: str) -> AuthenticationError:
+            self._register_failed_attempt(user_id, org_id, failed_attempts, now)
+            self.log_failed_login(email, org_id, ip_address, reason=f"enrol_complete_{reason}")
+            return AuthenticationError()
+
+        try:
+            payload = json.loads(self._cipher.decrypt(ticket if isinstance(ticket, str) else ""))
+            secret = payload["s"]
+            plain_codes = payload["b"]
+            valid = (
+                payload["v"] == 1
+                and payload["u"] == str(user_id)
+                and payload["o"] == str(org_id)
+                and payload["c"] == hashlib.sha256(code_hash.encode("utf-8")).hexdigest()
+                and _datetime.datetime.fromisoformat(payload["x"]) > now
+                and isinstance(secret, str)
+                and isinstance(plain_codes, list)
+                and len(plain_codes) == BACKUP_CODE_COUNT
+            )
+        except Exception:  # noqa: BLE001 -- a ticket that does not decrypt, parse or match is a refusal, whatever the reason
+            valid = False
+        if not valid:
+            raise refuse("invalid_ticket")
+        step = None
+        try:
+            step = self._totp.matching_step(secret, totp_code, now) if isinstance(totp_code, str) else None
+        except Exception:  # noqa: BLE001
+            step = None
+        if step is None:
+            raise refuse("invalid_code")
+        new_hash = None
+        if reset_required:
+            if not new_password:
+                raise refuse("new_password_required")
+            try:
+                new_hash = self._hash_new_password(new_password, org_id=org_id, user_id=user_id)  # AUTH-14
+            except InvalidPasswordError:
+                raise refuse("new_password_rejected") from None
+            if new_password == password:
+                raise refuse("new_password_unchanged")
+        backup_hashes = [self._hasher.hash(c) for c in plain_codes]
+
+        won = self._execute_rowcount(
+            "UPDATE users SET totp_secret = %s, totp_enrolled_at = %s, totp_last_used_step = %s, "
+            "    mfa_enrolment_code_hash = NULL, mfa_enrolment_code_expires_at = NULL, "
+            "    mfa_recovery_requested_by = NULL, mfa_recovery_requested_at = NULL, "
+            "    failed_login_attempts = 0, locked_until = NULL, updated_at = %s "
+            "WHERE user_id = %s AND org_id = %s AND totp_secret IS NULL AND mfa_enrolment_code_hash = %s",
+            (self._cipher.encrypt(secret), now, step, now, user_id, org_id, code_hash),
+        )
+        if won == 0:  # another request enrolled this account first (or consumed the code): this ticket is spent
+            raise AuthenticationError()
+        if new_hash is not None:
+            self._execute(
+                "UPDATE users SET password_hash = %s, password_changed_at = %s, password_reset_required = FALSE "
+                "WHERE user_id = %s AND org_id = %s",
+                (new_hash, now, user_id, org_id),
+            )
+        self._execute(
+            "UPDATE totp_backup_codes SET used_at = %s WHERE user_id = %s AND org_id = %s AND used_at IS NULL",
+            (now, user_id, org_id),
+        )
+        for backup_hash in backup_hashes:
+            self._execute(
+                "INSERT INTO totp_backup_codes (code_id, user_id, org_id, code_hash, created_at) VALUES (%s, %s, %s, %s, %s)",
+                (uuid.uuid4(), user_id, org_id, backup_hash, now),
+            )
+        return self._open_session_after_verification(user_id, org_id, now, ip_address, user_agent)
+
+    def _open_session_after_verification(
+        self,
+        user_id: uuid.UUID,
+        org_id: uuid.UUID,
+        now: _datetime.datetime,
+        ip_address: Optional[str],
+        user_agent: Optional[str],
+    ) -> Session:
+        """The session half of `login`, for a caller that has just verified the user (password AND a second factor)."""
+        if self._tenant_mode != "legacy":
+            self._execute("UPDATE users SET auth_verified_at = now() WHERE user_id = %s AND org_id = %s", (user_id, org_id))
+            raw, token_text, minted = self._mint_token_session(
+                "SELECT public.mint_session(%s, %s, %s, %s, %s, %s::inet, %s)", (user_id, org_id), ip_address, user_agent
+            )
+            return Session(session_id=minted, user_id=user_id, org_id=org_id, token=token_text)
+        session_id = uuid.uuid4()
+        self._execute(
+            "INSERT INTO sessions (session_id, user_id, org_id, created_at, expires_at, last_activity_at, "
+            "                      idle_timeout_minutes, ip_address, user_agent) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                session_id, user_id, org_id, now, now + _datetime.timedelta(hours=SESSION_ABSOLUTE_HOURS), now,
+                SESSION_IDLE_MINUTES, ip_address, user_agent,
+            ),
+        )
+        return Session(session_id=session_id, user_id=user_id, org_id=org_id)
+
+    def _issue_enrolment_code(self, user_id: uuid.UUID, org_id: uuid.UUID, now: _datetime.datetime) -> EnrolmentCode:
+        code = secrets.token_urlsafe(18)
+        expires = now + _datetime.timedelta(hours=ENROLMENT_CODE_HOURS)
+        self._execute(
+            "UPDATE users SET mfa_enrolment_code_hash = %s, mfa_enrolment_code_expires_at = %s, updated_at = %s "
+            "WHERE user_id = %s AND org_id = %s",
+            (self._hasher.hash(code), expires, now, user_id, org_id),
+        )
+        return EnrolmentCode(user_id=user_id, code=code, expires_at=expires)
+
+    def _enrolment_target(self, session: Session, target_user_id: uuid.UUID) -> tuple:
+        row = self._query_one(
+            "SELECT user_id, totp_secret IS NOT NULL, mfa_recovery_requested_by, mfa_recovery_requested_at "
+            "FROM users WHERE user_id = %s AND org_id = %s AND NOT is_system_account",
+            (target_user_id, session.org_id),
+        )
+        if row is None:
+            raise NotFoundError(f"No such user in this organisation: {target_user_id}")
+        return row
+
+    @auditable(
+        action="mfa_enrolment_code_issued",
+        resource_type="user",
+        resource_id_param="target_user_id",
+        requires_session=True,
+        details_builder=lambda params, result: {"target_user_id": str(params.get("target_user_id"))},
+    )
+    @transactional
+    def issue_mfa_enrolment_code(self, session: Session, target_user_id: uuid.UUID) -> EnrolmentCode:
+        """
+        AUTH-15: an Administrator issues the one-time code a person needs to enrol their FIRST second factor at login (new accounts,
+        or an account whose factor was cleared by a recovery). Only for an account that has NO factor: replacing one is the
+        two-custodian recovery. Not for the Administrator's own account. The code is returned once; only its bcrypt hash is stored;
+        the audit row names the target and never the code. Reissuing replaces the previous code.
+        """
+        self._require_authenticator("issue_mfa_enrolment_code")
+        self._require_role(session, "Administrator")
+        if target_user_id == session.user_id:
+            raise MfaRecoveryError("An Administrator cannot issue an enrolment code for their own account.")
+        _, enrolled, _, _ = self._enrolment_target(session, target_user_id)
+        if enrolled:
+            raise MfaRecoveryError("This account already has a second factor; replacing it needs the two-custodian recovery.")
+        return self._issue_enrolment_code(target_user_id, session.org_id, self._clock.now())
+
+    def _require_step_up(self, session: Session, totp_code: Any) -> None:
+        """
+        D-09 STEP-UP: the acting Administrator must present a FRESH second-factor code OF THEIR OWN, now, for this one act. It is the
+        same verification login uses -- the decrypted TOTP secret, a code inside the skew window, and the REPLAY GUARD
+        (`totp_last_used_step` compare-and-set), so a code that opened this session at login, or any code already used, is refused and
+        the Administrator waits for the next 30-second step. Backup codes are NOT accepted here (a printed list is not "fresh"). A
+        wrong code counts toward the account's lockout exactly as at login. ONE fixed refusal for every cause; the code is never echoed.
+        Raises `StepUpVerificationError`.
+        """
+        now = self._clock.now()
+        refusal = "A fresh second-factor code of your own is required for this action."
+        if not isinstance(totp_code, str) or not totp_code.strip():
+            raise _step_up_refusal(refusal, "code_missing")
+        if self._cipher is None or self._totp is None:
+            raise ConfigurationError("The step-up check requires a secret cipher and a TOTP verifier.")
+        row = self._query_one(
+            "SELECT totp_secret, totp_last_used_step, failed_login_attempts, locked_until "
+            "FROM users WHERE user_id = %s AND org_id = %s AND NOT disabled AND NOT is_system_account",
+            (session.user_id, session.org_id),
+        )
+        step: Optional[int] = None
+        reason = "invalid_code"
+        if row is None or row[0] is None:
+            reason = "no_factor"
+        elif row[3] is not None and row[3] > now:
+            reason = "locked_out"
+        else:
+            try:
+                step = self._totp.matching_step(self._cipher.decrypt(row[0]), totp_code.strip(), now)
+            except Exception:  # noqa: BLE001 -- an unreadable secret is a refusal, never an admission (as in `_verify_second_factor`)
+                step = None
+            if step is not None:
+                if row[1] is not None and step <= row[1]:
+                    reason, step = "replayed_code", None
+                else:
+                    won = self._execute_rowcount(
+                        "UPDATE users SET totp_last_used_step = %s "
+                        "WHERE user_id = %s AND org_id = %s AND (totp_last_used_step IS NULL OR totp_last_used_step < %s)",
+                        (step, session.user_id, session.org_id, step),
+                    )
+                    if won == 0:
+                        reason, step = "replayed_code", None
+        if step is None:
+            if row is not None and reason != "locked_out":
+                self._register_failed_attempt(session.user_id, session.org_id, row[2], now)
+            self._audit("mfa_step_up_failed", session.org_id, session.user_id, {"reason": reason})
+            # COMMIT BEFORE REFUSING: the decorator rolls a refused act back, which would take the failed-attempt counter and this row
+            # with it and let a stolen session guess codes for free (the same reason `_refuse_reauthentication` commits).
+            self.__connection.commit()
+            raise _step_up_refusal(refusal, reason)
+
+    @auditable(
+        action="mfa_recovery_requested",
+        resource_type="user",
+        resource_id_param="target_user_id",
+        requires_session=True,
+        details_builder=lambda params, result: {
+            "target_user_id": str(params.get("target_user_id")),
+            # D-09: custodian 1's attestation, recorded verbatim; the acting custodian is the audit row's user_id. The step-up code is never
+            # recorded (only that one was required and accepted: a refused one is a `mfa_step_up_failed` row and no success row).
+            "identity_verification": _verification_audit(params.get("verification")),
+            "step_up_required": True,
+        },
+    )
+    @transactional
+    def request_mfa_recovery(
+        self,
+        session: Session,
+        target_user_id: uuid.UUID,
+        verification: Optional[IdentityVerification] = None,
+        totp_code: Optional[str] = None,
+    ) -> None:
+        """
+        AUTH-15 / D-09, two-custodian recovery, step 1 (the person lost their authenticator AND their backup codes). An Administrator
+        (CUSTODIAN 1) records the request against the account; NOTHING changes for the account yet. A DIFFERENT Administrator
+        (CUSTODIAN 2) must approve it within `MFA_RECOVERY_REQUEST_HOURS`. Not for one's own account; only for an account that has a
+        factor (otherwise issue an enrolment code). A new request replaces an older one (and restarts the clock).
+
+        D-09 ADDS, in this order after the role gate and the target checks: (1) an INDEPENDENT IDENTITY-VERIFICATION ATTESTATION
+        (`IdentityVerification`: method from a fixed vocabulary, a bounded reference, who verified), refused if absent or malformed, and
+        recorded in the audit row; (2) a FRESH SECOND-FACTOR CODE of the acting Administrator's own (`_require_step_up`: replay-guarded,
+        counted toward lockout). The attestation is checked before the code is spent, so a malformed form does not burn a code.
+        """
+        self._require_authenticator("request_mfa_recovery")
+        self._require_role(session, "Administrator")
+        if target_user_id == session.user_id:
+            raise MfaRecoveryError("An Administrator cannot request recovery of their own second factor.")
+        _, enrolled, _, _ = self._enrolment_target(session, target_user_id)
+        if not enrolled:
+            raise MfaRecoveryError("This account has no second factor to recover; issue an enrolment code instead.")
+        if not isinstance(verification, IdentityVerification):
+            raise IdentityVerificationError("An identity verification is required to request a recovery.")
+        verification = verification.validated()
+        self._require_step_up(session, totp_code)
+        now = self._clock.now()
+        self._execute(
+            "UPDATE users SET mfa_recovery_requested_by = %s, mfa_recovery_requested_at = %s, updated_at = %s "
+            "WHERE user_id = %s AND org_id = %s",
+            (session.user_id, now, now, target_user_id, session.org_id),
+        )
+
+    @auditable(
+        action="mfa_recovery_approved",
+        resource_type="user",
+        resource_id_param="target_user_id",
+        requires_session=True,
+        details_builder=lambda params, result: {
+            "target_user_id": str(params.get("target_user_id")),
+            "enrolment_code_issued": result is not None,
+            # D-09: custodian 2's own attestation and, from the pending request, custodian 1's id and attestation. Neither custodian can
+            # be the target; the two ids are different (refused otherwise). No code, no secret.
+            "approver_identity_verification": _verification_audit(params.get("verification")),
+            "custody": getattr(result, "custody", None),
+            "step_up_required": True,
+        },
+    )
+    @transactional
+    def approve_mfa_recovery(
+        self,
+        session: Session,
+        target_user_id: uuid.UUID,
+        verification: Optional[IdentityVerification] = None,
+        totp_code: Optional[str] = None,
+    ) -> EnrolmentCode:
+        """
+        AUTH-15 / D-09, two-custodian recovery, step 2. A SECOND Administrator (CUSTODIAN 2) -- not the one who asked, not the account's
+        owner -- approves a fresh request. In one transaction: the account's factor is CLEARED (secret, spent-step, and every backup code
+        voided), its live sessions are ended, the request is consumed, and a NEW first-enrolment code is issued and returned to the
+        approver once. The person then enrols a new factor at their next login exactly like a new account. Nobody learns or chooses the
+        new secret: the person generates it from their own enrolment code and password.
+
+        Refused (`MfaRecoveryError`, fixed texts): approving one's own request, approving for oneself, no pending request, a request
+        older than `MFA_RECOVERY_REQUEST_HOURS`, and (D-09) a pending request that carries no recorded identity verification of its own
+        custodian. The compare-and-set on the requester means two approvals of one request cannot both win.
+
+        D-09 ADDS: custodian 2's OWN identity-verification attestation, independent of custodian 1's (it is a second claim, recorded
+        separately), and custodian 2's own FRESH second-factor code (`_require_step_up`), exactly as for the request. The returned
+        `EnrolmentCode.custody` and the audit row name BOTH custodians' account ids and BOTH verification attestations. WHAT SOFTWARE
+        CANNOT ENFORCE: that the two accounts are two different PEOPLE and that each really verified the identity. It enforces two
+        different authenticated accounts, each holding its own second factor, each bound to a recorded attestation.
+        """
+        self._require_authenticator("approve_mfa_recovery")
+        self._require_role(session, "Administrator")
+        if target_user_id == session.user_id:
+            raise MfaRecoveryError("An Administrator cannot approve recovery of their own second factor.")
+        _, enrolled, requested_by, requested_at = self._enrolment_target(session, target_user_id)
+        now = self._clock.now()
+        if requested_by is None or requested_at is None:
+            raise MfaRecoveryError("There is no pending recovery request for this account.")
+        if requested_at + _datetime.timedelta(hours=MFA_RECOVERY_REQUEST_HOURS) <= now:
+            raise MfaRecoveryError("The recovery request has expired; a new request is needed.")
+        if requested_by == session.user_id:
+            raise MfaRecoveryError("A recovery must be approved by a different Administrator than the one who requested it.")
+        if requested_by == target_user_id:
+            raise MfaRecoveryError("A recovery cannot be requested and approved on the account's own behalf.")
+        if not isinstance(verification, IdentityVerification):
+            raise IdentityVerificationError("An identity verification is required to approve a recovery.")
+        verification = verification.validated()
+        if self._tenant_mode == "auth":
+            # VF-14: the authenticator holds no SELECT on the audit trail. This one row (custodian 1's recorded attestation) is read
+            # through a definer function that answers for exactly this action, this requester, this target and this organisation.
+            first = self._query_one(
+                "SELECT public.auth_recovery_request_details(%s, %s, %s)", (session.org_id, requested_by, target_user_id)
+            )
+            first = first if first and first[0] is not None else None
+        else:
+            first = self._query_one(
+                "SELECT details FROM audit_log WHERE org_id = %s AND user_id = %s AND action = 'mfa_recovery_requested' "
+                "AND outcome = 'success' AND resource_id = %s ORDER BY log_id DESC LIMIT 1",
+                (session.org_id, requested_by, str(target_user_id)),
+            )
+        first_attestation = (first[0] or {}).get("identity_verification") if first else None
+        if not isinstance(first_attestation, dict) or first_attestation.get("method") not in IDENTITY_VERIFICATION_METHODS:
+            raise IdentityVerificationError(
+                "The pending request carries no recorded identity verification; a new request is needed."
+            )
+        self._require_step_up(session, totp_code)
+        won = self._execute_rowcount(
+            "UPDATE users SET totp_secret = NULL, totp_enrolled_at = NULL, totp_last_used_step = NULL, "
+            "    mfa_recovery_requested_by = NULL, mfa_recovery_requested_at = NULL, failed_login_attempts = 0, "
+            "    locked_until = NULL, updated_at = %s "
+            "WHERE user_id = %s AND org_id = %s AND mfa_recovery_requested_by = %s",
+            (now, target_user_id, session.org_id, requested_by),
+        )
+        if won == 0:
+            raise MfaRecoveryError("There is no pending recovery request for this account.")
+        self._execute(
+            "UPDATE totp_backup_codes SET used_at = %s WHERE user_id = %s AND org_id = %s AND used_at IS NULL",
+            (now, target_user_id, session.org_id),
+        )
+        if self._tenant_mode == "legacy":
+            self._execute(
+                "UPDATE sessions SET terminated_at = %s, terminated_by = %s "
+                "WHERE user_id = %s AND org_id = %s AND terminated_at IS NULL",
+                (now, session.user_id, target_user_id, session.org_id),
+            )
+        else:
+            self._execute("SELECT public.auth_sessions_end_user(%s, %s, NULL)", (target_user_id, session.org_id))
+        issued = self._issue_enrolment_code(target_user_id, session.org_id, now)
+        custody = {
+            "custodian_requested": {"user_id": str(requested_by), "identity_verification": first_attestation},
+            "custodian_approved": {"user_id": str(session.user_id), "identity_verification": _verification_audit(verification)},
+        }
+        return EnrolmentCode(user_id=issued.user_id, code=issued.code, expires_at=issued.expires_at, custody=custody)
+
+    # ── hospital onboarding: invitations, activation, organisation profile, administration activity (migration 0024) ────────────────────
+    #
+    # docs/review/ONBOARDING_DESIGN.md section 9 ("WP3 DataAccess contract") is the contract for everything in this block; section 7 is the SQL it sits on.
+    #
+    # THE RULES THAT HOLD FOR EVERY METHOD HERE, because the database enforces them and a second implementation here would only diverge:
+    #
+    #   * THE WRITES ARE THE 0024 DEFINER FUNCTIONS' (`tenant_invitation_*`, `tenant_password_reset_invite`, `tenant_organisation_update_profile`,
+    #     `auth_invitation_activate`, `auth_password_reset_complete`). They check the actor (the bound Administrator), the organisation (the binding
+    #     or the invitation row, never an argument), the roles allowed in an invitation, the uniqueness of a pending invitation, the expiry bound
+    #     and the single use of a token, and THEY WRITE THE AUDIT ROW INSIDE THE SAME TRANSACTION. So no method here writes a second row for the same
+    #     action: the decorators are `auditable=False, audit_denials_only=True` (one `denied` row when this layer's own role gate refuses; nothing on
+    #     success, because the function has recorded it).
+    #   * TOKENS NEVER REACH THE DATABASE OR ANY LOG. A token is generated here (256 bits), only its SHA-256 is sent, the raw value is returned once.
+    #   * THE LEGACY TEST MODE reaches the same functions: its connection is the database owner's and carries no tenant binding, so `_bind_definer_
+    #     principal` binds the session's own principal through the database's internal binder (executable by no application role, so this branch can
+    #     only run over the owner connection of the legacy mode; production never uses it). One implementation, tested in all three harnesses.
+    #   * EVERY REFUSAL IS AN `OnboardingError` (or an existing class) CARRYING THE SQLSTATE AND A STABLE REASON TOKEN; database text is never repeated.
+
+    #: the reason tokens a definer function may put at the start of a message (section 7.1); anything else maps to the class's generic reason
+    _ONB_INPUT_REASONS = frozenset(
+        {
+            "invalid_email",
+            "invalid_name",
+            "invalid_reason",
+            "invalid_expiry",
+            "invalid_token_hash",
+            "invalid_role",
+            "approver_basis_required",
+            "approver_basis_not_applicable",
+            "field_not_editable",
+            "field_patch_invalid",
+        }
+    )
+    _ONB_CONFLICT_REASONS = frozenset(
+        {
+            "invitation_already_pending",
+            "user_email_in_use",
+            "organisation_not_active",
+            "organisation_suspended",
+            "invitation_not_open",
+            "user_not_resettable",
+            "stale_organisation",
+        }
+    )
+    _ONB_CONSTRAINT_REASONS = {
+        "staff_invitations_one_pending_per_email": "invitation_already_pending",
+        "users_org_lower_email_unique": "user_email_in_use",
+    }
+    #: the profile fields an Administrator may edit (D10; the allow-list is ENFORCED IN SQL, this tuple only drives the `editable` flags of the read)
+    _ONB_PROFILE_EDITABLE = (
+        "address_line1",
+        "address_line2",
+        "city",
+        "region",
+        "postal_code",
+        "country",
+        "phone",
+        "general_email",
+        "external_reference",
+    )
+    #: D5: a change of one of these needs a fresh second-factor confirmation
+    _ONB_PROFILE_CONTACT_FIELDS = ("phone", "general_email")
+    _ONB_PROFILE_READ = (
+        "org_id",
+        "name",
+        "org_code",
+        "status",
+        "disabled",
+        "created_at",
+        "updated_at",
+        "updated_by_kind",
+        "status_changed_at",
+        "registration_channel",
+        "address_line1",
+        "address_line2",
+        "city",
+        "region",
+        "postal_code",
+        "country",
+        "phone",
+        "general_email",
+        "authorised_contact_name",
+        "authorised_contact_email",
+        "authorised_contact_phone",
+        "external_reference",
+    )
+    _ONB_EMAIL_SHAPE = re.compile(r"^[^@\s]+@[^@\s]+[.][^@\s]+$")
+
+    # -- plumbing ------------------------------------------------------------------------------------------------------------------
+
+    def _call_definer(self, sql: str, params: Sequence[Any] = ()) -> List[tuple]:
+        """
+        Run ONE statement that calls a 0024 definer function and translate its refusals. The cursor is the connection's own (not `_query`),
+        so the database's SQLSTATE and message token reach `_onboarding_refusal` untouched (`_query` would flatten every class-22 error to
+        a `ClientDataError`). A refused statement aborts the transaction, so it is rolled back here BEFORE the typed refusal is raised: the
+        caller (`transactional`) then holds no half-done work. An error the vocabulary does not know is re-raised unchanged.
+        """
+        _reject_nul_parameters(params)
+        cursor = self.__connection.cursor()
+        try:
+            try:
+                cursor.execute(sql, tuple(params))
+                return list(cursor.fetchall()) if cursor.description else []
+            except Exception as exc:  # noqa: BLE001 -- classified below; unknown errors are re-raised
+                refusal = self._onboarding_refusal(exc)
+                if refusal is None:
+                    raise
+                try:
+                    self.__connection.rollback()
+                except Exception:  # noqa: BLE001 -- the refusal below is what matters
+                    pass
+                raise refusal from None
+        finally:
+            cursor.close()
+
+    @classmethod
+    def _onboarding_refusal(cls, exc: BaseException) -> Optional[Exception]:
+        """The typed refusal for a database error raised by a 0024 definer function, or None when it is not one of the documented ones."""
+        state = getattr(exc, "sqlstate", None) or ""
+        if not state:
+            return None
+        text = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
+        match = re.match(r"([a-z][a-z0-9_]*)", text)
+        token = match.group(1) if match else ""
+        constraint = getattr(getattr(exc, "diag", None), "constraint_name", None) or ""
+        if state == "42501":
+            return AuthorizationError("This action requires the Administrator role of this organisation.")
+        if state == "28000":
+            return InvalidInvitationError()
+        if state == "P0002":
+            return NotFoundError("No such invitation, user or organisation here.")
+        if state in ("22023", "23514"):
+            return OnboardingInputError(token if token in cls._ONB_INPUT_REASONS else "invalid_input", sqlstate=state)
+        if state.startswith("22"):
+            # any other malformed-value error of class 22 (for instance 22001, a value too long for `organisations.country`, which the 0024 patch function
+            # does not pre-check): the person's value cannot be stored, which is a validation error, never a 500 and never database text
+            return OnboardingInputError("field_patch_invalid", sqlstate=state)
+        if state == "23505":
+            reason = token if token in cls._ONB_CONFLICT_REASONS else cls._ONB_CONSTRAINT_REASONS.get(constraint, "conflict")
+            return OnboardingConflictError(reason, sqlstate=state)
+        if state == "55000":
+            return OnboardingConflictError(token if token in cls._ONB_CONFLICT_REASONS else "conflict", sqlstate=state)
+        if state == "40001" and token == "stale_organisation":
+            return OnboardingConflictError("stale_organisation", sqlstate=state)
+        if state == "54000":
+            return OnboardingConflictError("rate_limited", sqlstate=state)
+        return None
+
+    def _bind_definer_principal(self, session: Session) -> None:
+        """
+        Make the database know WHO is acting before a `tenant_*` function runs. In the bound modes the decorators have already bound the
+        transaction from the session's token (`bind_tenant_by_hash`); nothing is done here. In the LEGACY mode (the owner's connection, no
+        binding) the session's own principal is bound through the internal binder, which no application role may execute: this branch fails
+        closed (42501 -> AuthorizationError) on any restricted connection.
+        """
+        if self._tenant_mode == "legacy":
+            self._call_definer("SELECT public._tenant_bind(%s, 'staff', %s)", (session.org_id, session.user_id))
+
+    @staticmethod
+    def _new_invitation_token() -> tuple[str, bytes]:
+        """(the raw token as the text a person is handed, its SHA-256). The SAME format as the platform plane's (`clinical.platform_access.new_invitation_token`)
+        and as a session token (`clinical.session_tokens`): 32 CSPRNG bytes = 256 bits, written as 43 URL-safe characters; the database stores the SHA-256 of
+        THE 32 BYTES. The text is returned to the person once and kept nowhere."""
+        from clinical.session_tokens import encode_token, new_token, token_hash
+
+        raw = new_token()
+        return encode_token(raw), token_hash(raw)
+
+    @staticmethod
+    def _presented_token_hash(token: Any) -> bytes:
+        """The SHA-256 of a presented token (`token_hash(parse_token(text))`), or the one generic refusal for anything that is not in the token format
+        (not text, not exactly 43 canonical URL-safe characters, a NUL, a UUID, a padded or oversized value): refused before any database round trip."""
+        from clinical.session_tokens import MalformedToken, parse_token, token_hash
+
+        try:
+            return token_hash(parse_token(token))
+        except MalformedToken:
+            raise InvalidInvitationError() from None
+
+    @staticmethod
+    def _invitation_ttl(ttl_hours: Any) -> _datetime.timedelta:
+        if ttl_hours is None:
+            ttl_hours = INVITATION_DEFAULT_TTL_HOURS
+        if isinstance(ttl_hours, bool) or not isinstance(ttl_hours, (int, float)) or not 0 < ttl_hours <= INVITATION_MAX_TTL_HOURS:
+            raise OnboardingInputError("invalid_expiry", "ttl_hours must be a number from above 0 to 336.", sqlstate="22023")
+        return _datetime.timedelta(hours=ttl_hours)
+
+    @classmethod
+    def _clean_invitation_email(cls, email: Any) -> str:
+        if not isinstance(email, str):
+            raise OnboardingInputError("invalid_email", "email must be an e-mail address.", sqlstate="22023")
+        text = email.strip()
+        if not 3 <= len(text) <= 320 or "\x00" in text or not cls._ONB_EMAIL_SHAPE.match(text):
+            raise OnboardingInputError("invalid_email", "email must be an e-mail address.", sqlstate="22023")
+        return text
+
+    @staticmethod
+    def _clean_invitation_roles(roles: Any) -> List[str]:
+        if isinstance(roles, (str, bytes)) or not isinstance(roles, (list, tuple)) or len(roles) > len(ROLES):
+            raise OnboardingInputError("invalid_role", "roles must be a list of role names.", sqlstate="22023")
+        cleaned: List[str] = []
+        for role in roles:
+            if not isinstance(role, str) or role not in HUMAN_ASSIGNABLE_ROLES:
+                raise OnboardingInputError("invalid_role", "a role is not assignable to a person.", sqlstate="22023")
+            if role not in cleaned:
+                cleaned.append(role)
+        return cleaned
+
+    #: WP9: the private mark `assign_role_confirmed` sets for the ONE `assign_role` it then calls, and `assign_role` consumes: (actor, organisation, target) of an
+    #: Administrator grant whose step-up ticket was accepted. Never an argument, never set by a request; None the rest of the time.
+    _administrator_grant_confirmed: Optional[tuple[uuid.UUID, uuid.UUID, uuid.UUID]] = None
+
+    # -- WP9: the audit of the step-up -------------------------------------------------------------------------------------------------
+    #
+    # EXACTLY ONE place writes the two step-up rows (`_record_step_up_event`), so the vocabulary and the "never a code, a ticket or a secret" rule are kept in
+    # one function. `admin_step_up_verified` is written by the ACT, after the act succeeded and in the act's own transaction (`_record_step_up_verified`), so
+    # it exists if and only if the act committed; it also makes the ticket SINGLE USE (a second spend of the same ticket finds this row and is refused).
+    # `admin_step_up_refused` is written when a step-up is refused, COMMITTED BEFORE the refusal is raised (the decorator rolls the refused act back; the row
+    # of the attempt must survive it, exactly as `_require_step_up`'s `mfa_step_up_failed` row does).
+
+    def _record_step_up_event(
+        self,
+        session: Session,
+        action: str,
+        purpose: str,
+        kind: str,
+        ident: Optional[str],
+        outcome: str,
+        details: dict[str, Any],
+    ) -> None:
+        resource_type = {"user": "user", "organisation": "organisation"}.get(kind, "staff_invitation")
+        body: dict[str, Any] = {"act": purpose, "target_kind": kind}
+        if ident is not None:
+            body["target_id"] = ident
+        body["outcome"] = "verified" if action == STEP_UP_AUDIT_VERIFIED else "refused"
+        body.update(details)
+        self._write_audit_entry(
+            action,
+            resource_type,
+            resource_id=ident if ident is not None else "<none>",
+            outcome=outcome,
+            org_id=session.org_id,
+            user_id=session.user_id,
+            actor_role=self._get_actor_role(session),
+            details=body,
+        )
+
+    def _step_up_refused(self, session: Session, purpose: str, target: str, reason: str) -> StepUpVerificationError:
+        """Record `admin_step_up_refused` (the act, the target's kind and id, a fixed reason word), COMMIT it, and return the one fixed refusal for the caller
+        to raise. Nothing about the code or the ticket is recorded."""
+        self._record_step_up_refusal(session, purpose, target, reason)
+        return _step_up_refusal("A fresh second-factor confirmation of your own is required for this action.", reason)
+
+    def _record_step_up_verified(
+        self, session: Session, proof: _StepUpProof, kind: str, ident: Any, **details: Any
+    ) -> None:
+        """Called by an act that spent a ticket, AFTER the act succeeded, in the act's transaction: `admin_step_up_verified` with the act, the target's kind and
+        id and the ticket's random reference (the single-use mark; not the ticket)."""
+        self._record_step_up_event(
+            session,
+            STEP_UP_AUDIT_VERIFIED,
+            proof.purpose,
+            kind,
+            None if ident is None else str(ident),
+            "success",
+            {**details, "step_up_ref": proof.ref},
+        )
+
+    def _require_step_up_ticket(self, session: Session, ticket: Any, purpose: str, target: str) -> _StepUpProof:
+        """
+        D5. Accept a step-up ticket (`issue_admin_step_up`) for THIS user, THIS organisation, THIS purpose and THIS target, still inside its
+        120 seconds, ONCE. The ticket is authenticated encryption under the deployment's TOTP key, so it cannot be forged or altered by a client, and
+        it never reaches a client (the handler obtains it and uses it in the same request). ONE fixed refusal for every cause, never echoed.
+
+        WP9: a refusal is audited (`admin_step_up_refused`, a fixed reason word; see `_step_up_refused`); SINGLE USE is enforced here: the ticket carries a
+        random reference and the act that spends it records that reference in its `admin_step_up_verified` row, so a ticket already spent by a COMMITTED act is
+        refused (`ticket_replayed`); the check holds a per-reference advisory lock until the transaction ends, so two requests racing with one ticket cannot
+        both pass. Returns the proof the act hands to `_record_step_up_verified` once it has succeeded.
+        """
+        if ticket is None or ticket == "":
+            raise self._step_up_refused(session, purpose, target, "ticket_missing")
+        if not isinstance(ticket, str) or len(ticket) > 8192:
+            raise self._step_up_refused(session, purpose, target, "ticket_invalid")
+        if self._cipher is None:
+            raise ConfigurationError("The step-up confirmation requires a secret cipher.")
+        try:
+            payload = json.loads(self._cipher.decrypt(ticket))
+            shape = payload["v"] == 1
+            holder, organisation, act, bound = payload["u"], payload["o"], payload["p"], payload["t"]
+            expires = _datetime.datetime.fromisoformat(payload["x"])
+            issued = _datetime.datetime.fromisoformat(payload["i"])
+            ref = payload["j"]
+            shape = shape and isinstance(ref, str) and re.fullmatch(r"[0-9a-f]{32}", ref) is not None
+        except Exception:  # noqa: BLE001 -- a ticket that does not decrypt or parse is a refusal, whatever the reason
+            raise self._step_up_refused(session, purpose, target, "ticket_invalid") from None
+        if not shape:
+            raise self._step_up_refused(session, purpose, target, "ticket_invalid")
+        if holder != str(session.user_id):
+            raise self._step_up_refused(session, purpose, target, "ticket_wrong_user")
+        if organisation != str(session.org_id):
+            raise self._step_up_refused(session, purpose, target, "ticket_wrong_organisation")
+        if act != purpose:
+            raise self._step_up_refused(session, purpose, target, "ticket_wrong_act")
+        if bound != target:
+            raise self._step_up_refused(session, purpose, target, "ticket_wrong_target")
+        if expires <= self._clock.now():
+            raise self._step_up_refused(session, purpose, target, "ticket_expired")
+        self._query_one("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"step-up-ticket:{ref}",))
+        spent = self._query_one(
+            'SELECT 1 FROM audit_log WHERE org_id = %s AND action = %s AND "timestamp" >= %s AND details ->> \'step_up_ref\' = %s LIMIT 1',
+            (session.org_id, STEP_UP_AUDIT_VERIFIED, issued - _datetime.timedelta(seconds=5), ref),
+        )
+        if spent is not None:
+            raise self._step_up_refused(session, purpose, target, "ticket_replayed")
+        return _StepUpProof(purpose=purpose, target=target, ref=ref)
+
+    @auditable(
+        action="mfa_step_up_confirmed",
+        resource_type="user",
+        requires_session=True,
+        auditable=False,
+        audit_denials_only=True,
+        reason="the fresh-code check (`_require_step_up`) writes its own `mfa_step_up_failed` row on a refusal; the act that follows writes its own row",
+    )
+    @transactional
+    def issue_admin_step_up(self, session: Session, totp_code: Any, purpose: str, target: Optional[str] = None) -> str:
+        """
+        D5. An Administrator proves, NOW, that they hold their own second factor: the existing replay-guarded, lockout-counted `_require_step_up`
+        (a code that opened this session at login, or any code already used, is refused). Returns a SEALED TICKET that the act (`invite_staff`
+        with an Approver, `assign_role_confirmed`, `revoke_role_confirmed`, `invite_password_reset`, `update_organisation_profile`) takes as
+        `step_up_ticket`; it is bound to this user, organisation, `purpose` and `target` and valid for `STEP_UP_TICKET_SECONDS`. AUTHENTICATOR
+        connection (it reads the factor). Purposes: see `STEP_UP_PURPOSES`; targets: see design section 9.1. The ticket is a server-internal value:
+        never send it to a browser.
+        """
+        self._require_authenticator("issue_admin_step_up")
+        self._require_role(session, "Administrator")
+        if purpose not in STEP_UP_PURPOSES:
+            raise ValueError(f"purpose must be one of: {', '.join(STEP_UP_PURPOSES)}.")
+        target_text = "" if target is None else str(target)
+        if len(target_text) > 400 or "\x00" in target_text:
+            raise ValueError("target is at most 400 characters.")
+        if self._cipher is None:
+            raise ConfigurationError("The step-up confirmation requires a secret cipher.")
+        try:
+            self._require_step_up(session, totp_code)
+        except StepUpVerificationError as refused:
+            # WP9: the code check wrote `mfa_step_up_failed` (a reason, for a code that was tried); this row says WHICH act the attempt was for
+            self._record_step_up_refusal(session, purpose, target_text, refused.reason)
+            raise
+        issued = self._clock.now()
+        expires = issued + _datetime.timedelta(seconds=STEP_UP_TICKET_SECONDS)
+        return self._cipher.encrypt(
+            json.dumps(
+                {
+                    "v": 1,
+                    "u": str(session.user_id),
+                    "o": str(session.org_id),
+                    "p": purpose,
+                    "t": target_text,
+                    "x": expires.isoformat(),
+                    "i": issued.isoformat(),
+                    "j": secrets.token_hex(16),  # the ticket's own reference: what makes it single use (see `_require_step_up_ticket`)
+                },
+                separators=(",", ":"),
+            )
+        )
+
+    def _record_step_up_refusal(self, session: Session, purpose: str, target: str, reason: str) -> None:
+        """WP9: `admin_step_up_refused` (the act, the target's kind and id, a fixed reason word), COMMITTED: a refused act is rolled back by its decorator and the
+        row of the attempt must survive it. Used for a fresh code that was not accepted when a ticket was asked for, and for a ticket that was refused."""
+        kind, ident = _step_up_audit_target(purpose, target, session.org_id)
+        self._record_step_up_event(session, STEP_UP_AUDIT_REFUSED, purpose, kind, ident, "denied", {"reason": reason})
+        self.__connection.commit()
+
+    # -- inviting staff ---------------------------------------------------------------------------------------------------------------
+
+    @auditable(
+        action="staff_invited",
+        resource_type="staff_invitation",
+        requires_session=True,
+        auditable=False,
+        audit_denials_only=True,
+        reason="`tenant_invitation_create` writes the `staff_invited` row itself, in the act's transaction (migration 0024); this wrapper records only a refusal of its own gate",
+    )
+    @transactional
+    def invite_staff(
+        self,
+        session: Session,
+        email: str,
+        roles: Any,
+        approver_basis: Optional[str] = None,
+        ttl_hours: Any = None,
+        step_up_ticket: Optional[str] = None,
+    ) -> InvitationIssued:
+        """
+        An Administrator invites a member of staff into THEIR OWN organisation. The person (not the Administrator) later chooses the password and
+        enrols the second factor at activation, and the roles are the ones recorded here (read from the invitation row, never from a request at
+        activation). Returns the raw token ONCE (hand it over out of band); only its SHA-256 is stored.
+
+        Order: role gate; input checks (e-mail, roles from the human-assignable vocabulary, never `System`; an `Approver` role needs
+        `approver_basis`); D5: an invitation that proposes Approver needs a `step_up_ticket` (`approver_grant`, target = the lower-cased
+        address), and WP9: one that proposes ADMINISTRATOR needs one of purpose `administrator_grant` (same target; it also covers an Approver proposed
+        with it), and the verified step-up is recorded (`admin_step_up_verified`, in this transaction); then the function, which refuses an address that is already a user (`user_email_in_use`), a second pending invitation for
+        the address (`invitation_already_pending`), a lifetime over 14 days and an organisation that is not active (`organisation_not_active`).
+        """
+        self._require_role(session, "Administrator")
+        address = self._clean_invitation_email(email)
+        role_list = self._clean_invitation_roles(roles)
+        _bound_text(approver_basis, "approver_basis", 500)
+        basis = approver_basis.strip() if isinstance(approver_basis, str) and approver_basis.strip() else None
+        ttl = self._invitation_ttl(ttl_hours)
+        if "Approver" in role_list:
+            if basis is None:
+                raise OnboardingInputError("approver_basis_required", "An Approver needs a qualification basis.", sqlstate="22023")
+        elif basis is not None:
+            raise OnboardingInputError("approver_basis_not_applicable", "A basis applies only to the Approver role.", sqlstate="22023")
+        # WP9 (founder decision): an invitation that proposes ADMINISTRATOR is a grant of that role and needs a ticket of purpose `administrator_grant` (the one
+        # ticket also covers an Approver proposed with it); an invitation that proposes only Approver needs `approver_grant`, as before; any other roles need none.
+        proof: Optional[_StepUpProof] = None
+        if "Administrator" in role_list:
+            proof = self._require_step_up_ticket(session, step_up_ticket, "administrator_grant", address.lower())
+        elif "Approver" in role_list:
+            proof = self._require_step_up_ticket(session, step_up_ticket, "approver_grant", address.lower())
+        raw, digest = self._new_invitation_token()
+        self._bind_definer_principal(session)
+        rows = self._call_definer(
+            "SELECT public.tenant_invitation_create(%s, %s, %s::text[], %s, %s::interval)", (address, digest, role_list, basis, ttl)
+        )
+        invitation_id = rows[0][0]
+        if proof is not None:
+            self._record_step_up_verified(session, proof, "invitation", invitation_id, roles=role_list)
+        return InvitationIssued(
+            invitation_id=invitation_id,
+            token=raw,
+            expires_at=self._invitation_expires_at(session, invitation_id),
+            email=address,
+            purpose="staff_member",
+            roles=role_list,
+        )
+
+    def _invitation_expires_at(self, session: Session, invitation_id: uuid.UUID) -> _datetime.datetime:
+        row = self._query_one(
+            "SELECT expires_at FROM staff_invitations WHERE org_id = %s AND invitation_id = %s", (session.org_id, invitation_id)
+        )
+        if row is None:  # cannot happen inside the transaction that created it; fail loudly rather than invent a time
+            raise NotFoundError("No such invitation here.")
+        return row[0]
+
+    _INVITATION_EFFECTIVE_STATUS_SQL = (
+        "(CASE WHEN i.status = 'pending' AND i.expires_at <= now() THEN 'expired' ELSE i.status END)"
+    )
+    _INVITATION_VIEW_KEYS = (
+        "invitation_id",
+        "email",
+        "purpose",
+        "roles",
+        "status",
+        "created_at",
+        "created_by_user",
+        "expires_at",
+        "last_sent_at",
+        "resend_count",
+        "target_user_id",
+        "accepted_at",
+        "revoked_at",
+    )
+
+    @auditable(action="staff_invitation_list", resource_type="staff_invitation", requires_session=True)
+    @transactional
+    def list_invitations(self, session: Session, status: Any = None, limit: Any = None, offset: Any = None) -> dict[str, Any]:
+        """
+        A page of the caller's organisation's invitations (staff and password-reset ones; the operator's initial-administrator invitation is not an
+        Administrator's to see), newest first. `status` in `pending` / `expired` / `accepted` / `revoked`: EXPIRY IS DERIVED (a pending row past
+        its `expires_at` is `expired`). NEVER A TOKEN OR ITS HASH: the column list below names neither (and the request role has no SELECT on the
+        column). Administrator only.
+        """
+        self._require_role(session, "Administrator")
+        lim, off = self._staff_page(limit, offset)
+        want = self._staff_text_filter(status)
+        if want is not None and want not in INVITATION_STATUSES:
+            raise ValueError(f"status must be one of: {', '.join(INVITATION_STATUSES)}.")
+        conditions, params = ["i.org_id = %s", "i.purpose <> 'initial_administrator'"], [session.org_id]
+        if want is not None:
+            conditions.append(self._INVITATION_EFFECTIVE_STATUS_SQL + " = %s")
+            params.append(want)
+        total, rows = self._staff_page_of(
+            "staff_invitations i",
+            "i.invitation_id, i.email, i.purpose, i.proposed_roles, " + self._INVITATION_EFFECTIVE_STATUS_SQL + ", i.created_at, "
+            "i.created_by_user, i.expires_at, i.last_sent_at, i.resend_count, i.target_user_id, i.accepted_at, i.revoked_at",
+            conditions,
+            params,
+            "i.created_at DESC, i.invitation_id DESC",
+            lim,
+            off,
+        )
+        items = [dict(zip(self._INVITATION_VIEW_KEYS, (r[0], r[1], r[2], list(r[3]), *r[4:]))) for r in rows]
+        return {"items": items, "total": total, "limit": lim, "offset": off}
+
+    @auditable(
+        action="invitation_revoked",
+        resource_type="staff_invitation",
+        requires_session=True,
+        auditable=False,
+        audit_denials_only=True,
+        reason="`tenant_invitation_revoke` writes the `invitation_revoked` row itself (migration 0024)",
+    )
+    @transactional
+    def revoke_invitation(self, session: Session, invitation_id: uuid.UUID) -> bool:
+        """Revoke a pending invitation of the caller's organisation (its token dies). True if it was pending, False if it was already closed.
+        An id of another organisation, or one that does not exist, is `NotFoundError`. Administrator only."""
+        self._require_role(session, "Administrator")
+        target = self._staff_id_filter(invitation_id) or uuid.UUID(int=0)
+        self._bind_definer_principal(session)
+        rows = self._call_definer("SELECT public.tenant_invitation_revoke(%s)", (target,))
+        return bool(rows[0][0])
+
+    @auditable(
+        action="invitation_resent",
+        resource_type="staff_invitation",
+        requires_session=True,
+        auditable=False,
+        audit_denials_only=True,
+        reason="`tenant_invitation_rotate` writes the `invitation_resent` row itself (migration 0024)",
+    )
+    @transactional
+    def resend_invitation(
+        self, session: Session, invitation_id: uuid.UUID, ttl_hours: Any = None, step_up_ticket: Optional[str] = None
+    ) -> InvitationIssued:
+        """Resend = ROTATE: a new token and a new expiry replace the old (the old token is dead at once); a pending or expired, unaccepted, unrevoked
+        invitation of an ACTIVE organisation. Returns the new token once. Administrator only.
+
+        WP9 (founder decision): the resend of a PASSWORD-RESET invitation needs a fresh second-factor confirmation, exactly as its creation does
+        (`step_up_ticket` of purpose `privileged_invitation_resend`, target = the invitation id; one ticket, one resend). The same ticket is required to resend a
+        pending invitation that PROPOSES ADMINISTRATOR: a new token for it is a new credential for an Administrator grant, so gating only the first issue would
+        leave the grant reachable by rotation. An ordinary resend (every other staff invitation) needs none. An id that is not an invitation of THIS
+        organisation is not looked at by the gate: it is the same `NotFoundError` as before (nothing about another organisation is learned from the gate)."""
+        self._require_role(session, "Administrator")
+        target = self._staff_id_filter(invitation_id) or uuid.UUID(int=0)
+        ttl = self._invitation_ttl(ttl_hours)
+        kind = self._query_one(
+            "SELECT purpose, proposed_roles FROM staff_invitations WHERE org_id = %s AND invitation_id = %s", (session.org_id, target)
+        )
+        proof: Optional[_StepUpProof] = None
+        if kind is not None and kind[0] != "initial_administrator" and (kind[0] == "password_reset" or "Administrator" in (kind[1] or [])):
+            proof = self._require_step_up_ticket(session, step_up_ticket, "privileged_invitation_resend", str(target))
+        raw, digest = self._new_invitation_token()
+        self._bind_definer_principal(session)
+        rows = self._call_definer("SELECT public.tenant_invitation_rotate(%s, %s, %s::interval)", (target, digest, ttl))
+        expires = rows[0][0]
+        if proof is not None:
+            self._record_step_up_verified(session, proof, "invitation", target, invitation_purpose=kind[0] if kind else None)
+        info = self._query_one(
+            "SELECT email, purpose, proposed_roles FROM staff_invitations WHERE org_id = %s AND invitation_id = %s", (session.org_id, target)
+        )
+        if info is None:
+            raise NotFoundError("No such invitation here.")
+        return InvitationIssued(
+            invitation_id=target, token=raw, expires_at=expires, email=info[0], purpose=info[1], roles=list(info[2])
+        )
+
+    @auditable(
+        action="password_reset_invited",
+        resource_type="staff_invitation",
+        requires_session=True,
+        auditable=False,
+        audit_denials_only=True,
+        reason="`tenant_password_reset_invite` writes the `password_reset_invited` row itself (migration 0024)",
+    )
+    @transactional
+    def invite_password_reset(
+        self, session: Session, target_user_id: uuid.UUID, step_up_ticket: Optional[str] = None, ttl_hours: Any = None
+    ) -> InvitationIssued:
+        """
+        Password-reset INITIATION without the Administrator ever knowing the new password: an invitation for an existing user of the organisation
+        (not a system account, not a disabled one, not the caller); the person follows the link and sets their own password
+        (`complete_password_reset`), their sessions end, their second factor is untouched. D5: needs a `step_up_ticket`
+        (`password_reset_invite`, target = the user id). Returns the token once. The hand-over `reset_user_password` is unchanged.
+        """
+        self._require_role(session, "Administrator")
+        target = self._staff_id_filter(target_user_id) or uuid.UUID(int=0)
+        ttl = self._invitation_ttl(ttl_hours)
+        proof = self._require_step_up_ticket(session, step_up_ticket, "password_reset_invite", str(target))
+        raw, digest = self._new_invitation_token()
+        self._bind_definer_principal(session)
+        rows = self._call_definer("SELECT public.tenant_password_reset_invite(%s, %s, %s::interval)", (target, digest, ttl))
+        invitation_id = rows[0][0]
+        self._record_step_up_verified(session, proof, "user", target, invitation_id=str(invitation_id))
+        info = self._query_one(
+            "SELECT email, expires_at FROM staff_invitations WHERE org_id = %s AND invitation_id = %s", (session.org_id, invitation_id)
+        )
+        if info is None:
+            raise NotFoundError("No such invitation here.")
+        return InvitationIssued(invitation_id=invitation_id, token=raw, expires_at=info[1], email=info[0], purpose="password_reset", roles=[])
+
+    # -- the confirmed (step-up) role acts ---------------------------------------------------------------------------------------------
+
+    @auditable(
+        action="role_assigned",
+        resource_type="role_assignment",
+        requires_session=True,
+        auditable=False,
+        audit_denials_only=True,
+        reason="gate-and-delegate: `assign_role` writes the one `role_assigned` row for the act",
+    )
+    @transactional
+    def assign_role_confirmed(
+        self,
+        session: Session,
+        target_user_id: uuid.UUID,
+        role: str,
+        basis: Optional[str] = None,
+        step_up_ticket: Optional[str] = None,
+    ) -> uuid.UUID:
+        """D5: `assign_role` with the fresh second-factor confirmation an APPROVER GRANT needs (`approver_grant`, target = the user id). For every
+        other role the ticket is not required and the call is exactly `assign_role` (self-grant block, basis rule, cross-organisation refusal).
+
+        WP9 (founder decision): a grant of ADMINISTRATOR needs the confirmation too (`administrator_grant`, target = the user id). This method is the ONLY
+        way to grant that role: it confirms, then lets the one `assign_role` that follows (and no other) through, by a private mark that `assign_role` consumes;
+        the plain `assign_role` refuses Administrator by itself. A verified step-up is recorded after the grant (`admin_step_up_verified`, same transaction)."""
+        self._require_role(session, "Administrator")
+        proof: Optional[_StepUpProof] = None
+        if role == "Approver":
+            proof = self._require_step_up_ticket(session, step_up_ticket, "approver_grant", str(target_user_id))
+        elif role == "Administrator":
+            proof = self._require_step_up_ticket(session, step_up_ticket, "administrator_grant", str(target_user_id))
+            self._administrator_grant_confirmed = (session.user_id, session.org_id, target_user_id)
+        try:
+            assignment_id = self.assign_role(session, target_user_id, role, basis)
+        finally:
+            self._administrator_grant_confirmed = None
+        if proof is not None:
+            self._record_step_up_verified(session, proof, "user", target_user_id, role=role)
+        return assignment_id
+
+    @auditable(
+        action="role_revoked",
+        resource_type="role_assignment",
+        requires_session=True,
+        auditable=False,
+        audit_denials_only=True,
+        reason="gate-and-delegate: `revoke_role` writes the one `role_revoked` row for the act",
+    )
+    @transactional
+    def revoke_role_confirmed(
+        self, session: Session, target_user_id: uuid.UUID, role: str, step_up_ticket: Optional[str] = None
+    ) -> int:
+        """D5: `revoke_role` with the fresh second-factor confirmation that REVOKING THE ADMINISTRATOR ROLE needs (`administrator_revoke`, target =
+        the user id). For every other role exactly `revoke_role`. D6 (never the last active Administrator) is enforced in `revoke_role` itself."""
+        self._require_role(session, "Administrator")
+        proof: Optional[_StepUpProof] = None
+        if role == "Administrator":
+            proof = self._require_step_up_ticket(session, step_up_ticket, "administrator_revoke", str(target_user_id))
+        revoked = self.revoke_role(session, target_user_id, role)
+        if proof is not None:
+            self._record_step_up_verified(session, proof, "user", target_user_id, role=role)
+        return revoked
+
+    def _guard_last_administrator(self, session: Session, target_user_id: uuid.UUID) -> None:
+        """
+        D6. Refuse (`LastAdministratorError`) an act that would leave the organisation with no ACTIVE Administrator (an assignment not revoked,
+        on an account that is not disabled and not a system account): revoking the Administrator role from, or deactivating, the last one.
+        A per-organisation transaction-scoped advisory lock serialises the check, so two Administrators removing each other at the same
+        moment cannot both pass it. Only a target that IS currently an active Administrator is affected.
+        """
+        self._query_one("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"last-administrator:{session.org_id}",))
+        row = self._query_one(
+            "SELECT count(DISTINCT ra.user_id) FILTER (WHERE ra.user_id = %s), count(DISTINCT ra.user_id) FILTER (WHERE ra.user_id <> %s) "
+            "FROM role_assignments ra JOIN users u ON u.user_id = ra.user_id AND u.org_id = ra.org_id "
+            "WHERE ra.org_id = %s AND ra.role = 'Administrator' AND ra.revoked_at IS NULL AND NOT u.disabled AND NOT u.is_system_account",
+            (target_user_id, target_user_id, session.org_id),
+        )
+        if row is not None and row[0] and not row[1]:
+            raise LastAdministratorError(message="The organisation would be left without an active Administrator.")
+
+    # -- activation (the person chooses the password and the second factor) ------------------------------------------------------------
+
+    def _refuse_invitation(self, stage: str, reason: str, ip_address: Optional[str] = None) -> InvalidInvitationError:
+        """Record the refusal of an unauthenticated invitation call (no token, no hash, no address: a stage and a reason from this module's own
+        vocabulary), COMMIT it (the caller's refusal would otherwise roll it back), and return the one generic error to raise."""
+        self._audit("invitation_refused", None, None, {"stage": stage, "reason": reason}, self._clean_ip(ip_address))
+        self.__connection.commit()
+        return InvalidInvitationError()
+
+    @staticmethod
+    def _clean_ip(value: Any) -> Optional[str]:
+        """An address the database can store as `inet`, or None (a malformed one must not turn an audit write or a mint into an error)."""
+        if not isinstance(value, str) or not value or len(value) > 64:
+            return None
+        import ipaddress
+
+        try:
+            return str(ipaddress.ip_address(value.strip()))
+        except ValueError:
+            return None
+
+    def _lookup_invitation(self, digest: bytes, purposes: Sequence[str], stage: str, ip_address: Optional[str] = None) -> tuple:
+        """`auth_invitation_lookup`, then the purpose rule: one row (invitation_id, org_id, org_name, email, purpose, roles, expires_at,
+        target_user_id) or the generic refusal (audited with its stage). Not tenant-bound: the token is the credential."""
+        rows = self._call_definer(
+            "SELECT invitation_id, org_id, org_name, email, purpose, proposed_roles, expires_at, target_user_id "
+            "FROM public.auth_invitation_lookup(%s)",
+            (digest,),
+        )
+        if not rows or rows[0][4] not in purposes:
+            raise self._refuse_invitation(stage, "no_such_open_invitation", ip_address)
+        return rows[0]
+
+    @auditable(
+        action="invitation_inspected",
+        resource_type="staff_invitation",
+        requires_session=False,
+        auditable=False,
+        reason="read-only lookup by the SHA-256 of a token (`auth_invitation_lookup`); a refusal is audited by `_refuse_invitation` with a stage and a reason, never a token",
+    )
+    @transactional
+    def inspect_invitation(self, token: Any) -> InvitationInspection:
+        """What the activation / reset page may show before any secret is chosen: the organisation's NAME, the address, the purpose, the roles, the
+        expiry. One generic `InvalidInvitationError` for unknown, used, revoked, expired, malformed, or a suspended organisation. AUTHENTICATOR."""
+        self._require_authenticator("inspect_invitation")
+        try:
+            digest = self._presented_token_hash(token)
+        except InvalidInvitationError:
+            raise self._refuse_invitation("inspect", "malformed_token") from None
+        row = self._lookup_invitation(digest, ("initial_administrator", "staff_member", "password_reset"), "inspect")
+        return InvitationInspection(
+            invitation_id=row[0], org_name=row[2], email=row[3], purpose=row[4], roles=list(row[5]), expires_at=row[6]
+        )
+
+    @auditable(
+        action="invitation_activation_begun",
+        resource_type="staff_invitation",
+        requires_session=False,
+        auditable=False,
+        reason="writes nothing (the ticket carries the secret and the codes, sealed); a refusal is audited by `_refuse_invitation`",
+    )
+    @transactional
+    def begin_invitation_activation(
+        self, token: Any, password: str, full_name: Optional[str] = None, ip_address: Optional[str] = None
+    ) -> ActivationBegin:
+        """
+        Step 1 of an activation (`initial_administrator` or `staff_member`). The password is checked against the AUTH-14 policy (12 characters, the
+        blocklist, not the address or the organisation's name) BEFORE anything is generated; the TOTP secret and 8 backup codes are generated and
+        returned ONCE together with a sealed, 15-minute ticket bound to this invitation. NOTHING IS WRITTEN: the account does not exist until
+        `complete_invitation_activation` is given the first authenticator code. AUTHENTICATOR.
+        """
+        self._require_authenticator("begin_invitation_activation")
+        if self._cipher is None:
+            raise ConfigurationError(f"Activating an account requires a secret cipher; {TOTP_SECRET_KEYS_ENV} is not configured.")
+        try:
+            digest = self._presented_token_hash(token)
+        except InvalidInvitationError:
+            raise self._refuse_invitation("activation_begin", "malformed_token", ip_address) from None
+        row = self._lookup_invitation(digest, ("initial_administrator", "staff_member"), "activation_begin", ip_address)
+        self._enforce_password_policy(password, email=row[3], org_name=row[2])
+        _clean_identity_value(full_name, "full_name", allow_none=True)
+        secret = generate_totp_secret()
+        codes = [secrets.token_hex(5) for _ in range(BACKUP_CODE_COUNT)]
+        now = self._clock.now()
+        ticket = self._cipher.encrypt(
+            json.dumps(
+                {
+                    "v": 1,
+                    "i": str(row[0]),
+                    "k": hashlib.sha256(digest).hexdigest(),
+                    "s": secret,
+                    "b": codes,
+                    "x": (now + _datetime.timedelta(minutes=ENROLMENT_TICKET_MINUTES)).isoformat(),
+                },
+                separators=(",", ":"),
+            )
+        )
+        from urllib.parse import quote
+
+        return ActivationBegin(
+            secret=secret,
+            provisioning_uri=f"otpauth://totp/GEPER:{quote(row[3], safe='@')}?secret={secret}&issuer=GEPER",
+            backup_codes=codes,
+            ticket=ticket,
+            email=row[3],
+            org_name=row[2],
+            purpose=row[4],
+            expires_at=row[6],
+        )
+
+    @auditable(
+        action="invitation_activation_completed",
+        resource_type="staff_invitation",
+        requires_session=False,
+        auditable=False,
+        reason="`auth_invitation_activate` writes `role_assigned`, `invitation_accepted`, `user_activated` and `second_factor_enrolled` itself, in the act's transaction (migration 0024); a refusal is audited by `_refuse_invitation`",
+    )
+    @transactional
+    def complete_invitation_activation(
+        self,
+        token: Any,
+        password: str,
+        ticket: Any,
+        totp_code: Any,
+        full_name: Optional[str] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> ActivationResult:
+        """
+        Step 2: the token, the password, the ticket from `begin_invitation_activation` and THE FIRST CODE FROM THE AUTHENTICATOR. The code is
+        verified against the ticket's secret BEFORE anything is written; then, in this one transaction: the account is created with the password the
+        person chose (bcrypt) and the factor enrolled (secret encrypted, backup codes hashed, the code's step recorded so it cannot be replayed at
+        login), the roles are taken from the invitation ROW, the invitation is consumed (single use; a replay is the generic refusal), an initial
+        administrator's organisation becomes active, and a session is opened as `login` opens one (`auth_verified_at`, then `mint_session`).
+        EVERY token / ticket / first-code refusal is the same `InvalidInvitationError`. AUTHENTICATOR.
+        """
+        self._require_authenticator("complete_invitation_activation")
+        if self._cipher is None or self._totp is None:
+            raise ConfigurationError("Activating an account requires a secret cipher and a TOTP verifier.")
+        try:
+            digest = self._presented_token_hash(token)
+        except InvalidInvitationError:
+            raise self._refuse_invitation("activation_complete", "malformed_token", ip_address) from None
+        row = self._lookup_invitation(digest, ("initial_administrator", "staff_member"), "activation_complete", ip_address)
+        now = self._clock.now()
+        try:
+            payload = json.loads(self._cipher.decrypt(ticket if isinstance(ticket, str) else ""))
+            secret = payload["s"]
+            plain_codes = payload["b"]
+            valid = (
+                payload["v"] == 1
+                and payload["i"] == str(row[0])
+                and payload["k"] == hashlib.sha256(digest).hexdigest()
+                and _datetime.datetime.fromisoformat(payload["x"]) > now
+                and isinstance(secret, str)
+                and isinstance(plain_codes, list)
+                and len(plain_codes) == BACKUP_CODE_COUNT
+                and all(isinstance(c, str) for c in plain_codes)
+            )
+        except Exception:  # noqa: BLE001 -- a ticket that does not decrypt, parse or match is a refusal, whatever the reason
+            valid = False
+        if not valid:
+            raise self._refuse_invitation("activation_complete", "invalid_ticket", ip_address)
+        step = None
+        try:
+            step = self._totp.matching_step(secret, totp_code, now) if isinstance(totp_code, str) else None
+        except Exception:  # noqa: BLE001
+            step = None
+        if step is None:
+            raise self._refuse_invitation("activation_complete", "invalid_first_code", ip_address)
+        name = _clean_identity_value(full_name, "full_name", allow_none=True)
+        password_hash = self._hash_new_password(password, email=row[3], org_name=row[2])  # AUTH-14: the policy, then bcrypt
+        backup_hashes = [self._hasher.hash(c) for c in plain_codes]
+        rows = self._call_definer(
+            "SELECT user_id, org_id FROM public.auth_invitation_activate(%s, %s, %s, %s, %s::text[], %s, %s::inet)",
+            (digest, password_hash, self._cipher.encrypt(secret), step, backup_hashes, name, self._clean_ip(ip_address)),
+        )
+        user_id, org_id = rows[0]
+        session = self._open_session_after_verification(user_id, org_id, now, self._clean_ip(ip_address), user_agent)
+        return ActivationResult(session=session, user_id=user_id, org_id=org_id, purpose=row[4])
+
+    @auditable(
+        action="password_reset_completed",
+        resource_type="user",
+        requires_session=False,
+        auditable=False,
+        reason="`auth_password_reset_complete` writes the `password_reset_completed` row itself (migration 0024); a refusal is audited by `_refuse_invitation`",
+    )
+    @transactional
+    def complete_password_reset(self, token: Any, new_password: str, ip_address: Optional[str] = None) -> PasswordResetResult:
+        """
+        The person sets their OWN new password with the one-time token an Administrator initiated (`invite_password_reset`). The policy is applied
+        with the account's address and the organisation's name as context; the database sets the hash, clears the reset / lockout flags, ends every
+        live session of the user and consumes the token (single use). The second factor is untouched; NO session is opened (the person logs in).
+        One generic `InvalidInvitationError` for every token refusal. AUTHENTICATOR.
+        """
+        self._require_authenticator("complete_password_reset")
+        try:
+            digest = self._presented_token_hash(token)
+        except InvalidInvitationError:
+            raise self._refuse_invitation("reset_complete", "malformed_token", ip_address) from None
+        row = self._lookup_invitation(digest, ("password_reset",), "reset_complete", ip_address)
+        password_hash = self._hash_new_password(new_password, email=row[3], org_name=row[2])
+        rows = self._call_definer(
+            "SELECT user_id, org_id FROM public.auth_password_reset_complete(%s, %s, %s::inet)",
+            (digest, password_hash, self._clean_ip(ip_address)),
+        )
+        return PasswordResetResult(user_id=rows[0][0], org_id=rows[0][1])
+
+    # -- organisation-aware login (design 2c) --------------------------------------------------------------------------------------------
+
+    @auditable(
+        action="login_succeeded",
+        resource_type="session",
+        requires_session=False,
+        auditable=False,
+        audit_denials_only=True,
+        reason="with an `org_id` this IS `login` (which writes its own `login_succeeded` row); without one the success row is written here, in the same shape; every failure row is written by `log_failed_login`",
+    )
+    @transactional
+    def login_resolving(
+        self,
+        email: Any,
+        password: Any,
+        org_id: Optional[uuid.UUID] = None,
+        totp_code: Optional[str] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Session:
+        """
+        LOGIN WITHOUT KNOWING THE ORGANISATION. With `org_id` this is exactly `login` (the legacy contract: same errors, same audit row, same
+        timing). Without it the account is resolved from the verified credentials:
+
+          * the candidates are the non-system accounts whose lower-cased address equals the (lower-cased) address, ordered by organisation, at
+            most `LOGIN_RESOLUTION_BUDGET` (3). More than three need `org_id`, and the answer is the same generic failure (nothing is learned);
+          * EXACTLY THREE bcrypt verifications are spent, whatever the candidates are (the slots that have no real hash to compare, or whose account
+            is locked or whose organisation is not active, are spent on the dummy hash), so the number of accounts behind an address is not visible
+            in latency;
+          * the answer is the generic `AuthenticationError` for an unknown address, a wrong password, a locked account, a disabled account, an
+            organisation that is `pending` / `suspended`, and a system account. Only AFTER the password was proven are the differentiated answers
+            given: `SecondFactorEnrolmentRequiredError` (the account has no factor) and `OrganisationChoiceRequiredError` (the SAME password
+            opened accounts in several ACTIVE organisations; it names those organisations only; the client then sends `org_id`);
+          * a failed attempt is counted only when NO candidate matched, and only against the candidates whose real hash was compared: logging
+            into one organisation never locks the person's account in another;
+          * no user-supplied organisation is trusted without the password proof: the chosen one must be one the password opened.
+        """
+        if org_id is not None:
+            return self.login(email, org_id, password, totp_code, ip_address, user_agent)
+        now = self._clock.now()
+        pw = password if isinstance(password, str) else ""
+        address = email if isinstance(email, str) and 0 < len(email) <= 320 and "\x00" not in email else None
+        candidates: List[tuple] = []
+        if address is not None:
+            candidates = self._query(
+                "SELECT u.user_id, u.org_id, u.password_hash, u.failed_login_attempts, u.locked_until, u.disabled, u.totp_secret, "
+                "       u.totp_last_used_step, o.name, o.status "
+                "FROM users u JOIN organisations o ON o.org_id = u.org_id "
+                "WHERE lower(u.email) = lower(%s) AND NOT u.is_system_account ORDER BY u.org_id LIMIT %s",
+                (address, LOGIN_RESOLUTION_BUDGET + 1),
+            )
+        logged = email if isinstance(email, str) else ""
+        if len(candidates) > LOGIN_RESOLUTION_BUDGET:
+            for _slot in range(LOGIN_RESOLUTION_BUDGET):
+                self._equalise_password_work(pw)
+            self.log_failed_login(logged, None, ip_address, reason="organisation_required")
+            raise AuthenticationError()
+        # EXACTLY `LOGIN_RESOLUTION_BUDGET` verifications, always. A slot with no candidate, a locked account or an organisation that is not
+        # active is spent on the dummy hash (as `login` does for a locked account and a disabled organisation: no real hash is consulted).
+        verdicts: List[Optional[bool]] = []
+        for slot in range(LOGIN_RESOLUTION_BUDGET):
+            candidate = candidates[slot] if slot < len(candidates) else None
+            if candidate is None or (candidate[4] is not None and candidate[4] > now) or candidate[9] != "active":
+                self._equalise_password_work(pw)
+                verdicts.append(None)
+            else:
+                verdicts.append(bool(self._hasher.verify(pw, candidate[2])))
+        matched = [c for c, v in zip(candidates, verdicts) if v]
+        if not matched:
+            if not candidates:
+                self.log_failed_login(logged, None, ip_address, reason="unknown_user")
+            for candidate, verdict in zip(candidates, verdicts):
+                if verdict is None:
+                    locked = candidate[4] is not None and candidate[4] > now
+                    self.log_failed_login(
+                        logged, candidate[1], ip_address, reason="locked_out" if locked else "organisation_disabled"
+                    )
+                else:
+                    self._register_failed_attempt(candidate[0], candidate[1], candidate[3], now)
+                    self.log_failed_login(logged, candidate[1], ip_address, reason="invalid_password")
+            raise AuthenticationError()
+        eligible = []
+        for candidate in matched:
+            if candidate[5]:  # `disabled`: checked AFTER the password, so the answer to "is this account disabled?" needs the password
+                self.log_failed_login(logged, candidate[1], ip_address, reason="user_disabled")
+            else:
+                eligible.append(candidate)
+        if not eligible:
+            raise AuthenticationError()
+        if len(eligible) > 1:
+            self.log_failed_login(logged, None, ip_address, reason="organisation_choice_required")
+            self.__connection.commit()  # the row above must survive the refusal (this class is not one `transactional` commits on)
+            raise OrganisationChoiceRequiredError([{"org_id": c[1], "name": c[8]} for c in eligible])
+        user_id, found_org, _hash, failed_attempts, _locked, _disabled, totp_secret, last_step = eligible[0][:8]
+        if totp_secret is None and staff_mfa_mandatory():
+            self.log_failed_login(logged, found_org, ip_address, reason="second_factor_enrolment_required")
+            raise SecondFactorEnrolmentRequiredError()
+        if totp_secret is not None:
+            if not self._verify_second_factor(user_id, found_org, totp_secret, totp_code, now, last_step):
+                self._register_failed_attempt(user_id, found_org, failed_attempts, now)
+                self.log_failed_login(logged, found_org, ip_address, reason="invalid_totp")
+                raise AuthenticationError()
+        self._execute(
+            "UPDATE users SET failed_login_attempts = 0, locked_until = NULL, updated_at = %s WHERE user_id = %s AND org_id = %s",
+            (now, user_id, found_org),
+        )
+        session = self._open_session_after_verification(user_id, found_org, now, ip_address, user_agent)
+        self._write_audit_entry(
+            "login_succeeded",
+            "session",
+            resource_id=session_audit_ref(session.session_id) or "<none>",
+            outcome="success",
+            org_id=found_org,
+            user_id=user_id,
+            actor_role=None,
+            details={"session_ref": session_audit_ref(session.session_id), "user_id": str(user_id)},
+            ip_address=ip_address,
+        )
+        return session
+
+    # -- the organisation's own profile (D10) -------------------------------------------------------------------------------------------
+
+    @auditable(action="staff_organisation_profile_read", resource_type="organisation", requires_session=True)
+    @transactional
+    def read_organisation_profile(self, session: Session) -> Optional[dict[str, Any]]:
+        """
+        The ADMINISTRATOR VIEW of the caller's own organisation: name, `org_code`, `status` (`pending` / `active` / `suspended`), the profile and
+        contact fields, who last changed it (`updated_by_kind`) and when, and `editable`: for each field whether THIS role may change it (the D10
+        allow-list; the server refuses the rest). It carries no deployment metadata, no operator id and no status reason (the request role has no
+        SELECT on them). Takes no identifier: the organisation is `session.org_id`. Administrator only. `read_own_organisation` is unchanged.
+        """
+        self._require_role(session, "Administrator")
+        row = self._query_one(
+            "SELECT org_id, name, org_code, status, disabled, created_at, updated_at, updated_by_kind, status_changed_at, registration_channel, "
+            "       address_line1, address_line2, city, region, postal_code, country, phone, general_email, "
+            "       authorised_contact_name, authorised_contact_email, authorised_contact_phone, external_reference "
+            "FROM organisations WHERE org_id = %s",
+            (session.org_id,),
+        )
+        if row is None:
+            return None
+        view: dict[str, Any] = dict(zip(self._ONB_PROFILE_READ, row))
+        view["editable"] = {k: k in self._ONB_PROFILE_EDITABLE for k in self._ONB_PROFILE_READ}
+        return view
+
+    @auditable(
+        action="organisation_profile_updated",
+        resource_type="organisation",
+        requires_session=True,
+        auditable=False,
+        audit_denials_only=True,
+        reason="`tenant_organisation_update_profile` writes the `organisation_profile_updated` row itself (none for a no-op), migration 0024",
+    )
+    @transactional
+    def update_organisation_profile(
+        self, session: Session, changes: Any, step_up_ticket: Optional[str] = None
+    ) -> dict[str, Any]:
+        """
+        Edit the caller's OWN organisation's profile. The allow-list is IN SQL (address, phone, general e-mail, `external_reference`); the name, the
+        code, the status, the authorised contact, the deployment fields and the organisation id are refused (`OnboardingInputError`,
+        `field_not_editable`). `changes` maps field -> text or None (clears). D5: a change of `phone` or `general_email` needs a `step_up_ticket`
+        (`contact_change`, target `organisation`). Returns `{"changes": {field: {"old", "new"}}, "updated_at"}`; a patch that changes nothing
+        writes nothing. Administrator only; the organisation must be active.
+        """
+        self._require_role(session, "Administrator")
+        if not isinstance(changes, dict) or not changes or len(changes) > 32:
+            raise OnboardingInputError("field_patch_invalid", "changes must be a non-empty mapping of field to text.", sqlstate="22023")
+        patch: dict[str, Optional[str]] = {}
+        for key, value in changes.items():
+            if not isinstance(key, str) or not re.fullmatch(r"[a-z_][a-z0-9_]{0,63}", key):
+                raise OnboardingInputError("field_not_editable", "unknown field.", sqlstate="22023")
+            if value is not None and (not isinstance(value, str) or len(value) > 500 or "\x00" in value):
+                raise OnboardingInputError("field_patch_invalid", "a value is at most 500 characters of text.", sqlstate="22023")
+            patch[key] = value
+        proof: Optional[_StepUpProof] = None
+        if any(k in patch for k in self._ONB_PROFILE_CONTACT_FIELDS):
+            proof = self._require_step_up_ticket(session, step_up_ticket, "contact_change", "organisation")
+        self._bind_definer_principal(session)
+        rows = self._call_definer("SELECT public.tenant_organisation_update_profile(%s::jsonb)", (json.dumps(patch),))
+        if proof is not None:
+            self._record_step_up_verified(session, proof, "organisation", session.org_id)
+        result = rows[0][0]
+        if isinstance(result, str):
+            result = json.loads(result)
+        return {"changes": result.get("changes", {}), "updated_at": result.get("updated_at")}
+
+    # -- the administration activity an Administrator may read (D7) -----------------------------------------------------------------------
+
+    @auditable(
+        action="administration_activity_read",
+        resource_type="audit_log",
+        requires_session=True,
+        auditable=False,
+        reason="a read of the caller's own organisation's administration events; the full audit read (`read_audit`) is Auditor-only and is likewise not itself an audited act",
+    )
+    @transactional
+    def read_administration_activity(
+        self, session: Session, limit: Any = None, before: Any = None, actions: Any = None
+    ) -> dict[str, Any]:
+        """
+        D7: the events an ADMINISTRATOR may read about their OWN organisation: only the actions in `ADMIN_ACTIVITY_ACTIONS` (invitations,
+        activation, roles, deactivation, password resets, second-factor administration, profile and status changes), newest first, a keyset page
+        (`before` = the `log_id` of the last row seen; `next_before` continues). Each row is reduced to who (`actor_user_id`; a platform
+        operator is `actor_kind = "platform"` with no id), what, to which resource, the outcome, when, and the allow-listed keys of its details
+        (`ADMIN_ACTIVITY_DETAIL_KEYS`): no address, name, e-mail, token, hash or secret. Clinical events and the full trail stay Auditor-only. Administrator only.
+        """
+        self._require_role(session, "Administrator")
+        lim, _ = self._staff_page(limit, 0)
+        before_id: Optional[int] = None
+        if before is not None and before != "":
+            try:
+                before_id = int(str(before))
+            except ValueError:
+                raise ValueError("before must be a whole number.") from None
+            if not 0 < before_id < 2**62:
+                raise ValueError("before must be a whole number.")
+        wanted = list(ADMIN_ACTIVITY_ACTIONS)
+        if actions is not None:
+            if isinstance(actions, (str, bytes)) or not isinstance(actions, (list, tuple, set, frozenset)):
+                raise ValueError("actions must be a list of action names.")
+            wanted = [a for a in ADMIN_ACTIVITY_ACTIONS if a in set(actions)]
+        rows = self._query(
+            'SELECT log_id, "timestamp", user_id, actor_role, action, resource_type, resource_id, outcome, details '
+            "FROM audit_log WHERE org_id = %s AND action = ANY(%s) AND (%s::bigint IS NULL OR log_id < %s) "
+            "ORDER BY log_id DESC LIMIT %s",
+            (session.org_id, wanted, before_id, before_id, lim + 1),
+        )
+        page = rows[:lim]
+        items = []
+        for log_id, stamp, user_id, actor_role, action, resource_type, resource_id, outcome, details in page:
+            platform = actor_role in ("PlatformOperator", "PlatformBootstrap")
+            allowed = ADMIN_ACTIVITY_DETAIL_KEYS + ADMIN_STEP_UP_ACTIVITY_DETAIL_KEYS.get(action, ())
+            keep = {k: _audit_safe_value(v) for k, v in (details or {}).items() if k in allowed} if isinstance(details, dict) else {}
+            items.append(
+                {
+                    "log_id": log_id,
+                    "timestamp": stamp,
+                    "action": action,
+                    "resource_type": resource_type,
+                    "resource_id": resource_id,
+                    "outcome": outcome,
+                    "actor_user_id": None if platform else user_id,
+                    "actor_kind": "platform" if platform else "staff",
+                    "details": keep,
+                }
+            )
+        return {"items": items, "next_before": page[-1][0] if len(rows) > lim and page else None}
+
+    # -- the directory: users and open invitations in one list ------------------------------------------------------------------------------
+
+    _STAFF_DIRECTORY_STATES = ("invited", "invitation_expired", "active", "mfa_pending", "locked", "deactivated")
+    _STAFF_DIRECTORY_CTE = (
+        "WITH d AS ("
+        "SELECT 'user'::text AS kind, u.user_id AS id, u.email AS email, u.full_name AS full_name, "
+        "  (CASE WHEN u.disabled THEN 'deactivated' WHEN u.locked_until IS NOT NULL AND u.locked_until > now() THEN 'locked' "
+        "        WHEN u.totp_enrolled_at IS NULL THEN 'mfa_pending' ELSE 'active' END)::text AS state, "
+        "  u.created_at AS created_at, "
+        "  ARRAY(SELECT ra.role FROM role_assignments ra WHERE ra.org_id = u.org_id AND ra.user_id = u.user_id AND ra.revoked_at IS NULL "
+        "        GROUP BY ra.role ORDER BY ra.role)::text[] AS roles, "
+        "  EXISTS (SELECT 1 FROM staff_invitations r WHERE r.org_id = u.org_id AND r.target_user_id = u.user_id AND r.purpose = 'password_reset' "
+        "          AND r.status = 'pending' AND r.expires_at > now()) AS password_reset_pending "
+        "FROM users u WHERE u.org_id = %s AND NOT u.is_system_account "
+        "UNION ALL "
+        "SELECT 'invitation'::text, i.invitation_id, i.email, NULL::text, "
+        "  (CASE WHEN i.status = 'pending' AND i.expires_at > now() THEN 'invited' ELSE 'invitation_expired' END)::text, "
+        "  i.created_at, i.proposed_roles::text[], false "
+        "FROM staff_invitations i WHERE i.org_id = %s AND i.purpose = 'staff_member' AND i.status IN ('pending', 'expired')) "
+    )
+    _STAFF_DIRECTORY_FILTER = (
+        "WHERE (%s::text IS NULL OR email ILIKE %s ESCAPE '\\' OR full_name ILIKE %s ESCAPE '\\') "
+        "AND (%s::text IS NULL OR state = %s) AND (%s::text IS NULL OR %s = ANY(roles)) "
+        "AND (%s::uuid IS NULL OR (kind = 'user' AND id = %s))"
+    )
+
+    @auditable(action="staff_directory_with_invitations_list", resource_type="user", requires_session=True)
+    @transactional
+    def list_staff_directory(
+        self,
+        session: Session,
+        q: Any = None,
+        state: Any = None,
+        role: Any = None,
+        user_id: Any = None,
+        limit: Any = None,
+        offset: Any = None,
+    ) -> dict[str, Any]:
+        """
+        The staff directory WITH invitation state: every non-system user and every open `staff_member` invitation of the caller's organisation in
+        one list, newest first. `state` is derived: `invited` (a pending, unexpired invitation: no account yet), `invitation_expired`, `active`,
+        `mfa_pending` (an account with no second factor: it cannot log in), `locked`, `deactivated`; `password_reset_pending` marks an account that
+        has an open reset invitation. `q` is a CONTAINS match on the address or name; `role` a currently held (or proposed) role; `user_id`
+        narrows to one account. NEVER a secret, a token or its hash. Administrator only. The existing `list_staff_users` / `read_staff_user` are unchanged.
+        """
+        self._require_role(session, "Administrator")
+        lim, off = self._staff_page(limit, offset)
+        pattern = self._staff_like(q)
+        want_state = self._staff_text_filter(state)
+        if want_state is not None and want_state not in self._STAFF_DIRECTORY_STATES:
+            raise ValueError(f"state must be one of: {', '.join(self._STAFF_DIRECTORY_STATES)}.")
+        want_role = self._staff_text_filter(role)
+        if want_role is not None and want_role not in HUMAN_ASSIGNABLE_ROLES:
+            raise ValueError(f"role must be one of: {', '.join(HUMAN_ASSIGNABLE_ROLES)}.")
+        want_user = self._staff_id_filter(user_id)
+        scope = [
+            session.org_id,
+            session.org_id,
+            pattern,
+            pattern,
+            pattern,
+            want_state,
+            want_state,
+            want_role,
+            want_role,
+            want_user,
+            want_user,
+        ]
+        total = self._query(
+            self._STAFF_DIRECTORY_CTE + "SELECT count(*) FROM d " + self._STAFF_DIRECTORY_FILTER, scope
+        )[0][0]
+        rows = self._query(
+            self._STAFF_DIRECTORY_CTE
+            + "SELECT kind, id, email, full_name, state, created_at, roles, password_reset_pending FROM d "
+            + self._STAFF_DIRECTORY_FILTER
+            + " ORDER BY created_at DESC, id DESC LIMIT %s OFFSET %s",
+            [*scope, lim, off],
+        )
+        items = [
+            {
+                "kind": r[0],
+                "id": r[1],
+                "email": r[2],
+                "full_name": r[3],
+                "state": r[4],
+                "created_at": r[5],
+                "roles": list(r[6] or []),
+                "password_reset_pending": bool(r[7]),
+            }
+            for r in rows
+        ]
+        return {"items": items, "total": int(total), "limit": lim, "offset": off}
 
     # ── audit reads ──────────────────────────────────────────────────────────
 
@@ -3005,6 +6675,12 @@ class DataAccess:
         session: Session,
         actions: Optional[Iterable[str]] = None,
         limit: int = 100,
+        *,
+        after: Optional[tuple] = None,
+        newest_first: bool = False,
+        since: Optional[_datetime.datetime] = None,
+        until: Optional[_datetime.datetime] = None,
+        user_id: Optional[uuid.UUID] = None,
     ) -> List[tuple]:
         """
         Auditor-only read of this organisation's audit trail.
@@ -3022,21 +6698,49 @@ class DataAccess:
 
         as the database owner or the clinical_app role. This is the interim
         until a formal platform-scope reader role is designed and implemented.
+
+        IDN-06 -- EVERY ROW IS REACHABLE. Before, the only controls were `actions` and `limit`, and the order was
+        oldest first, so the rows after the first `limit` of an organisation could never be read through the
+        application. Now, all keyword-only (the positional signature and the default order are unchanged):
+
+          * `after`: a `(timestamp, log_id)` cursor, normally the last row of the previous page. A page starts strictly
+            after it in the chosen order. (timestamp, log_id) is a total order, so no row is skipped or repeated even
+            when several rows share a timestamp.
+          * `newest_first`: reverse the order, so the most recent entries are the first page.
+          * `since` / `until`: `since <= timestamp < until`.
+          * `user_id`: only entries by that user.
+
+        The organisation predicate is still bound from the session first and is never a parameter.
         """
         self._require_role(session, "Auditor")
+        conditions = ["org_id = %s"]
+        params: list[Any] = [session.org_id]
         if actions:
             action_list = list(actions)
-            placeholders = ", ".join(["%s"] * len(action_list))
-            return self._query(
-                'SELECT log_id, org_id, user_id, action, details, ip_address, "timestamp" '
-                f"FROM audit_log WHERE org_id = %s AND action IN ({placeholders}) "
-                'ORDER BY "timestamp", log_id LIMIT %s',
-                (session.org_id, *action_list, limit),
-            )
+            conditions.append("action IN (" + ", ".join(["%s"] * len(action_list)) + ")")
+            params.extend(action_list)
+        if user_id is not None:
+            conditions.append("user_id = %s")
+            params.append(user_id)
+        if since is not None:
+            conditions.append('"timestamp" >= %s')
+            params.append(since)
+        if until is not None:
+            conditions.append('"timestamp" < %s')
+            params.append(until)
+        if after is not None:
+            cursor_timestamp, cursor_log_id = after
+            comparison = "<" if newest_first else ">"
+            conditions.append(f'("timestamp", log_id) {comparison} (%s, %s)')
+            params.extend([cursor_timestamp, cursor_log_id])
+        direction = " DESC" if newest_first else ""
+        params.append(limit)
         return self._query(
             'SELECT log_id, org_id, user_id, action, details, ip_address, "timestamp" '
-            'FROM audit_log WHERE org_id = %s ORDER BY "timestamp", log_id LIMIT %s',
-            (session.org_id, limit),
+            "FROM audit_log WHERE "
+            + " AND ".join(conditions)
+            + f' ORDER BY "timestamp"{direction}, log_id{direction} LIMIT %s',
+            tuple(params),
         )
 
     # ── Phase 3: Clinical domain ─────────────────────────────────────────────
@@ -3046,11 +6750,11 @@ class DataAccess:
         resource_type="patient",
         resource_id_from_result=True,
         requires_session=True,
-        details_builder=lambda params, result: {
-            "name": params.get("name"),
-            "dob": str(params.get("dob")) if params.get("dob") else None,
-            "sex": params.get("sex"),
-        },
+        # FOUNDER DECISION (AUTH-07): a patient's NAME and DATE OF BIRTH are no longer written into NEW audit entries; the
+        # entry names the patient by identifier (`resource_id` is the new patient's id, from the result). Existing rows are
+        # append-only and are NOT rewritten. This builder also serves the `denied` and `error` rows of a failed attempt, so
+        # those carry no name or date either.
+        details_builder=lambda params, result: {"sex": params.get("sex")},
     )
     @transactional
     def create_patient(
@@ -3106,6 +6810,16 @@ class DataAccess:
         content of the body.
         """
         self._require_role(session, "Orderer")
+
+        # AUTH-09 (after the role gate, which must answer first): a patient name is 1 to STAFF_PATIENT_NAME_MAX characters of
+        # text without NUL bytes. A 2,000,000-character name used to be stored AND copied into the append-only audit row, an
+        # empty name was accepted, and a NUL byte was a 500 that also lost the audit row of the failed attempt.
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("A patient name is required.")
+        if len(name) > STAFF_PATIENT_NAME_MAX or "\x00" in name:
+            raise ValueError(
+                f"A patient name is at most {STAFF_PATIENT_NAME_MAX} characters and cannot contain NUL bytes."
+            )
 
         if isinstance(dob, str):
             try:
@@ -3166,6 +6880,8 @@ class DataAccess:
         verified one.
         """
         self._require_role(session, "Orderer")
+        # AUTH-09 follow-up (after the role gate): bounded, NUL-free free text.
+        _bound_text(scope, "scope", SHORT_TEXT_MAX)
 
         # Validate patient exists in this org
         patient = self._query_one(
@@ -3174,6 +6890,22 @@ class DataAccess:
         )
         if patient is None:
             raise NotFoundError(f"Patient {patient_id} not found")
+
+        # DATA-12: a supersession is validated BEFORE anything is written. The old consent must be THIS patient's, in THIS
+        # organisation, and not already superseded -- it used to be silently ignored when it did not match (a consent recorded as
+        # replacing nothing) and silently overwritten when it had already been replaced (the first successor was lost).
+        if supersedes_id:
+            old = self._query_one(
+                "SELECT superseded_by FROM consents WHERE consent_id = %s AND patient_id = %s AND org_id = %s FOR UPDATE",
+                (supersedes_id, patient_id, session.org_id),
+            )
+            # FOUNDER DECISION (DATA-12): a supersedes_id that names nothing of THIS patient in THIS organisation (unknown, another
+            # patient's, another organisation's) is refused with NotFound -- the same answer for all three, so it is not an
+            # existence oracle -- and nothing is recorded. (It used to be accepted: 201, pointer silently ignored.)
+            if old is None:
+                raise NotFoundError(f"Consent {supersedes_id} not found")
+            if old[0] is not None:
+                raise ValueError("That consent has already been superseded; supersede the current one.")
 
         # Create new consent
         consent_id = uuid.uuid4()
@@ -3187,15 +6919,10 @@ class DataAccess:
 
         # If superseding an old consent, update its superseded_by pointer
         if supersedes_id:
-            old = self._query_one(
-                "SELECT consent_id FROM consents WHERE consent_id = %s AND patient_id = %s AND org_id = %s",
-                (supersedes_id, patient_id, session.org_id),
+            self._execute(
+                "UPDATE consents SET superseded_by = %s WHERE consent_id = %s AND patient_id = %s AND org_id = %s",
+                (consent_id, supersedes_id, patient_id, session.org_id),
             )
-            if old:
-                self._execute(
-                    "UPDATE consents SET superseded_by = %s WHERE consent_id = %s AND org_id = %s",
-                    (consent_id, supersedes_id, session.org_id),
-                )
 
         return consent_id
 
@@ -3253,6 +6980,10 @@ class DataAccess:
         it was RULED, and the token was then resolved against `ROLES`.
         """
         self._require_role(session, "Orderer")
+        # AUTH-09 follow-up (after the role gate): bounded, NUL-free free text.
+        _bound_text(required_scope, "required_scope", SHORT_TEXT_MAX)
+        _bound_text(priority, "priority", SHORT_TEXT_MAX)
+        _bound_text(clinical_indication, "clinical_indication", FREE_TEXT_MAX)
 
         if priority not in ("routine", "urgent"):
             raise ValueError(f"Priority must be 'routine' or 'urgent', not {priority!r}")
@@ -3336,8 +7067,11 @@ class DataAccess:
         """
         self._require_role(session, "Orderer")
 
+        # DATA-05: the order row is LOCKED while its state is checked and changed (it was read without a lock, so a concurrent
+        # cancel and this placement both passed their checks and the later writer overwrote the earlier one), and the UPDATE
+        # names the state it expects.
         order = self._query_one(
-            "SELECT order_id, state FROM orders WHERE order_id = %s AND org_id = %s",
+            "SELECT order_id, state FROM orders WHERE order_id = %s AND org_id = %s FOR UPDATE",
             (order_id, session.org_id),
         )
         if order is None:
@@ -3348,7 +7082,7 @@ class DataAccess:
 
         now = self._clock.now()
         self._execute(
-            "UPDATE orders SET state = %s, placed_at = %s WHERE order_id = %s AND org_id = %s",
+            "UPDATE orders SET state = %s, placed_at = %s WHERE order_id = %s AND org_id = %s AND state = 'draft'",
             ("placed", now, order_id, session.org_id),
         )
 
@@ -3373,8 +7107,9 @@ class DataAccess:
         """
         self._require_role(session, "Orderer")
 
+        # DATA-05: row lock + state predicate, see `place_order`.
         order = self._query_one(
-            "SELECT order_id, state FROM orders WHERE order_id = %s AND org_id = %s",
+            "SELECT order_id, state FROM orders WHERE order_id = %s AND org_id = %s FOR UPDATE",
             (order_id, session.org_id),
         )
         if order is None:
@@ -3385,7 +7120,8 @@ class DataAccess:
 
         now = self._clock.now()
         self._execute(
-            "UPDATE orders SET state = %s, cancelled_at = %s WHERE order_id = %s AND org_id = %s",
+            "UPDATE orders SET state = %s, cancelled_at = %s WHERE order_id = %s AND org_id = %s "
+            "AND state NOT IN ('reported', 'closed', 'cancelled')",
             ("cancelled", now, order_id, session.org_id),
         )
 
@@ -3495,8 +7231,9 @@ class DataAccess:
             raise
         for symbol in symbols:
             self._execute(
-                "INSERT INTO test_genes (gene_id, test_id, gene, added_at, added_by) VALUES (%s, %s, %s, %s, %s)",
-                (uuid.uuid4(), test_id, symbol, now, session.user_id),
+                "INSERT INTO test_genes (gene_id, test_id, org_id, gene, added_at, added_by) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                (uuid.uuid4(), test_id, session.org_id, symbol, now, session.user_id),
             )
         return test_id
 
@@ -3542,14 +7279,14 @@ class DataAccess:
         former maintains it, the latter must be able to see what can be
         ordered. Neither role implies the other.
         """
-        held = {a.role for a in self.get_user_roles(session)}
+        held = {a.role for a in self._user_roles_rows(session)}
         if not held & {"Administrator", "Orderer"}:
             raise AuthorizationError("This action requires the Administrator or Orderer role.")
         rows = self._query(
             "SELECT t.test_id, t.name, t.cdsco_class, t.assembly, t.status, t.created_at, "
             "       COALESCE(array_agg(g.gene ORDER BY g.added_at, g.gene) "
             "                FILTER (WHERE g.gene IS NOT NULL), '{}') "
-            "FROM tests t LEFT JOIN test_genes g ON g.test_id = t.test_id "
+            "FROM tests t LEFT JOIN test_genes g ON g.test_id = t.test_id AND g.org_id = t.org_id "
             "WHERE t.org_id = %s AND (%s OR t.status = 'active') "
             "GROUP BY t.test_id ORDER BY t.created_at, t.name",
             (session.org_id, include_retired),
@@ -3616,13 +7353,18 @@ class DataAccess:
         either -- the ruling gives it organisation/staff administration.
         """
         self._require_role(session, "Lab technician")
+        # AUTH-09 follow-up (after the role gate): bounded, NUL-free free text.
+        _bound_text(sample_type, "sample_type", SHORT_TEXT_MAX)
 
         if sample_type not in ("blood", "saliva", "tissue", "dna"):
             raise ValueError(f"Sample type must be one of: blood, saliva, tissue, dna; not {sample_type!r}")
 
-        # Validate order exists and is in a state that can receive samples
+        # Validate order exists and is in a state that can receive samples. DATA-05: the order row is locked, so a concurrent
+        # cancel_order either committed first (and this call now sees 'cancelled' and refuses) or waits for this transaction.
+        # Before, a cancel committed between this read and the sample INSERT left a cancelled order with a sample and the state
+        # moved back to 'sample_awaited', and the worker's preflight then analysed it.
         order = self._query_one(
-            "SELECT order_id, state FROM orders WHERE order_id = %s AND org_id = %s",
+            "SELECT order_id, state FROM orders WHERE order_id = %s AND org_id = %s FOR UPDATE",
             (order_id, session.org_id),
         )
         if order is None:
@@ -3657,7 +7399,7 @@ class DataAccess:
         # Update order state to sample_awaited if it was in placed state
         if order_state == "placed":
             self._execute(
-                "UPDATE orders SET state = %s WHERE order_id = %s AND org_id = %s",
+                "UPDATE orders SET state = %s WHERE order_id = %s AND org_id = %s AND state = 'placed'",
                 ("sample_awaited", order_id, session.org_id),
             )
 
@@ -3753,15 +7495,19 @@ class DataAccess:
         self._require_role(session, "Orderer")
 
         consent = self._query_one(
-            "SELECT consent_id FROM consents WHERE consent_id = %s AND org_id = %s AND withdrawn_at IS NULL",
+            "SELECT consent_id FROM consents WHERE consent_id = %s AND org_id = %s AND withdrawn_at IS NULL FOR UPDATE",
             (consent_id, session.org_id),
         )
         if consent is None:
             raise NotFoundError(f"Active consent {consent_id} not found")
 
         now = self._clock.now()
+        # DATA-12: the SELECT above takes the row lock (FOR UPDATE re-checks `withdrawn_at IS NULL` after waiting), so two simultaneous
+        # withdrawals cannot both reach this UPDATE: the second finds the consent already withdrawn and is the same NotFound as
+        # before. The UPDATE repeats the predicate as a second guard. The FIRST withdrawal's time and actor are never overwritten.
         self._execute(
-            "UPDATE consents SET withdrawn_at = %s, withdrawn_by = %s WHERE consent_id = %s AND org_id = %s",
+            "UPDATE consents SET withdrawn_at = %s, withdrawn_by = %s "
+            "WHERE consent_id = %s AND org_id = %s AND withdrawn_at IS NULL",
             (now, session.user_id, consent_id, session.org_id),
         )
 
@@ -3947,7 +7693,10 @@ class DataAccess:
             "           count(DISTINCT rep.id) FILTER (WHERE rep.state = 'released' "
             "               AND EXISTS (SELECT 1 FROM release_events re "
             "                            WHERE re.org_id = rep.org_id AND re.report_id = rep.id "
-            "                             AND re.consumer = 'patient_portal')) AS reports_released "
+            "                             AND re.consumer = 'patient_portal') "
+            # DATA-16 / RPT-19: a WITHDRAWN report is not a released report to its patient, so the `report` stage must not
+            # read `completed` on its account (same text as the shared report statement's projection).
+            "               AND NOT " + _PORTAL_REPORT_WITHDRAWN_SQL + ") AS reports_released "
             "      FROM samples s2 "
             "      JOIN sequencing_runs r ON r.org_id = s2.org_id AND r.sample_id = s2.sample_id "
             "      JOIN vcfs v            ON v.org_id = r.org_id  AND v.sequencing_run_id = r.id "
@@ -4030,6 +7779,12 @@ class DataAccess:
     # itself; what cannot be demonstrated is a production path that reaches
     # them. Recorded here rather than implied.
     #
+    # SUPERSEDED BY THE FOUNDER (DATA-16 / RPT-19): the paragraphs below record the w148 rulings "a retracted report is shown and
+    # flagged, never filtered" as they stood BEFORE the founder decided. A withdrawn (retracted) report is now removed from patient
+    # access and replaced by a withdrawal notice: the list returns a bare notice item, the single read answers "withdrawn", the
+    # trend, the genome list and the order's report stage leave it out. Release is still the only predicate on the rows; the
+    # withdrawal is the `withdrawn_at` projection. The prose is kept for the history of the reasoning.
+    #
     # RETRACTION IS FLAGGED HERE AND NEVER FILTERED -- w148, human decision 1.
     # COUNTED, AND THE COUNT HAS MOVED since this note was first written:
     # `report_retractions` DOES now exist in schema.sql (migration 0003,
@@ -4109,15 +7864,33 @@ class DataAccess:
             which the human declined for this surface. What IS returned is one
             boolean, `is_retracted`.
 
-        WHAT IS NOW RETURNED, AND IT IS FOUR FIELDS RATHER THAN THREE:
-        `report_id`, `order_id`, `released_at`, `is_retracted`.
+        WHAT IS RETURNED FOR A REPORT THAT STANDS: `report_id`, `order_id`,
+        `released_at`, `is_retracted` (always False for a report that stands).
+
+        DATA-16 / RPT-19 (founder decisions): A WITHDRAWN REPORT IS RETURNED AS
+        A BARE NOTICE ITEM instead -- `status` ("withdrawn"), `report_id`, the
+        first `released_at` and `withdrawn_at`, and nothing else (no `order_id`,
+        no flag, nothing of the retraction). One audit row per withdrawn report
+        presented is written (`portal_withdrawn_report_read`, outcome `denied`,
+        details: the surface and the patient id only). The retraction itself, the
+        signed report and every hash are read, never written.
         """
         self._require_patient_session(patient_session)
         rows = self._query(
             self._MY_RELEASED_REPORTS_SQL + " ORDER BY rel.first_released_at, rep.id",
             (patient_session.patient_id, patient_session.org_id),
         )
-        return [{"report_id": r[0], "order_id": r[1], "released_at": r[2], "is_retracted": r[4]} for r in rows]
+        # DATA-16 / RPT-19: a WITHDRAWN report (r[8] is its withdrawal date) is replaced by a bare notice item. It carries the report
+        # id, the first release date and the withdrawal date and NOTHING else: not the order, not any other report field.
+        self._audit_portal_withdrawn_reads(patient_session, [r[0] for r in rows if r[8] is not None], "list")
+        return [
+            (
+                {"status": PORTAL_REPORT_WITHDRAWN, "report_id": r[0], "released_at": r[2], "withdrawn_at": r[8]}
+                if r[8] is not None
+                else {"report_id": r[0], "order_id": r[1], "released_at": r[2], "is_retracted": r[4]}
+            )
+            for r in rows
+        ]
 
     @auditable(
         action="portal_report_read",
@@ -4147,6 +7920,10 @@ class DataAccess:
         answer. Distinguishing any of them would tell a caller which report ids
         are real, and "my own unreleased report exists" is the one that leaks a
         clinical fact the release gate exists to withhold.
+
+        DATA-16 / RPT-19 (founder decisions): the caller's OWN report that has been WITHDRAWN is not a miss and not a report. It is
+        answered with the bare notice item (`status` "withdrawn", the id, the first release date, the withdrawal date) and the
+        read is audited; the HTTP layer turns it into 410 Gone. Every other id is still the one NotFoundError above.
         """
         self._require_patient_session(patient_session)
         row = self._query_one(
@@ -4155,7 +7932,30 @@ class DataAccess:
         )
         if row is None:
             raise NotFoundError(REPORT_NOT_FOUND)
+        if row[8] is not None:
+            # DATA-16 / RPT-19: withdrawn. The caller gets the same bare notice item the list carries (id and the two dates) and
+            # the access is audited as a read of a withdrawn report. No order id, no other field.
+            self._audit_portal_withdrawn_reads(patient_session, [row[0]], "detail")
+            return {"status": PORTAL_REPORT_WITHDRAWN, "report_id": row[0], "released_at": row[2], "withdrawn_at": row[8]}
         return {"report_id": row[0], "order_id": row[1], "released_at": row[2], "is_retracted": row[4]}
+
+    def _audit_portal_withdrawn_reads(self, patient_session: "PatientSession", report_ids: list[Any], surface: str) -> None:
+        """
+        DATA-16: a patient's request that reaches a WITHDRAWN report is recorded, one audit row per report, as
+        `portal_withdrawn_report_read` (outcome `denied`: the report was NOT served, the notice was). The row carries the report id as
+        its resource and, in `details`, only the surface that was asked and the patient id: no clinical content, no retraction
+        reason, no hash. Plain and undecorated, like the other helpers that write inside a caller's transaction.
+        """
+        for report_id in report_ids:
+            self._write_audit_entry(
+                "portal_withdrawn_report_read",
+                "report",
+                resource_id=str(report_id),
+                outcome="denied",
+                org_id=patient_session.org_id,
+                user_id=None,
+                details={"surface": surface, "patient_id": str(patient_session.patient_id)},
+            )
 
     # ── Genome Analysis, Phase 1: chromosome-level read of small variants ────
     #
@@ -4186,9 +7986,11 @@ class DataAccess:
         THE STATEMENT IS THE SHARED RELEASED-REPORTS ONE (patient and
         organisation bound at the `patients` anchor, state 'released' AND a
         patient_portal release_events row), so this and the report readers
-        cannot disagree about "released" and "mine". The document arrives in
-        the same row as the release facts; there is no second lookup keyed on
-        an interpretation id. The anchor patient is selected back and checked
+        cannot disagree about "released" and "mine". The shared statement no
+        longer carries the document (DATA-16 / RPT-19: the three report readers
+        discarded it); the documents are fetched afterwards, by the interpretation
+        ids that statement itself selected for THIS patient, through the same
+        patient chain bound again to the session's patient and organisation. The anchor patient is selected back and checked
         against the session, so a row that is not the caller's own raises
         instead of being returned.
 
@@ -4205,14 +8007,30 @@ class DataAccess:
             self._MY_RELEASED_REPORTS_SQL + " ORDER BY rel.first_released_at, rep.id",
             (patient_session.patient_id, patient_session.org_id),
         )
-        grouped: dict[Any, dict[str, Any]] = {}
         for r in rows:
             if r[7] != patient_session.patient_id:
                 raise AuthorizationError("Not permitted.")
-            if r[4]:  # is_retracted
-                continue
-            document = json.loads(r[6]) if isinstance(r[6], str) else r[6]
-            entry = grouped.setdefault(r[5], {"report_ids": [], "released_at": r[2], "run_document": document})
+        live = [r for r in rows if r[8] is None]  # r[8] is withdrawn_at: a withdrawn report contributes nothing (DATA-16)
+        # The shared statement no longer carries the document (DATA-16 / RPT-19). The interpretations are exactly those it
+        # already selected for THIS patient, so the ids are not caller input; the statement re-binds the session's patient and
+        # organisation through the same patient-to-interpretation chain anyway (every portal statement must).
+        documents: dict[Any, Any] = {}
+        interpretation_ids = sorted({r[5] for r in live}, key=str)
+        if interpretation_ids:
+            for interpretation_id, document, anchor_patient_id in self._query(
+                "SELECT i.id, i.run_document, p.patient_id AS anchor_patient_id "
+                + self._PATIENT_INTERPRETATION_CHAIN
+                + "WHERE p.patient_id = %s AND p.org_id = %s AND i.id = ANY(%s)",
+                (patient_session.patient_id, patient_session.org_id, interpretation_ids),
+            ):
+                if anchor_patient_id != patient_session.patient_id:
+                    raise AuthorizationError("Not permitted.")
+                documents[interpretation_id] = json.loads(document) if isinstance(document, str) else document
+        grouped: dict[Any, dict[str, Any]] = {}
+        for r in live:
+            entry = grouped.setdefault(
+                r[5], {"report_ids": [], "released_at": r[2], "run_document": documents.get(r[5])}
+            )
             entry["report_ids"].append(r[0])
         return list(grouped.values())
 
@@ -4229,6 +8047,11 @@ class DataAccess:
         IN THE CALLER'S ORGANISATION, whatever the state of its reports, each
         with the report states and whether it has been released (and not
         retracted) to the patient portal.
+
+        `report_states` (VF-22): the distinct states of the analysis's reports, in the vocabulary of `reports.state` PLUS `retracted`, which
+        replaces the stored state of any report that has a retraction on record (a retracted report's stored state stays 'released';
+        listing that alone read as "still released"). An analysis whose only report was retracted lists `["retracted"]`; one with a
+        replacement lists, for instance, `["released", "retracted"]`. A retracted analysis is still listed: audit needs the row.
 
         AUDITED (spec 17.1: every read of a patient record). The row records
         actor, organisation, action, the patient id and the outcome -- including
@@ -4257,7 +8080,13 @@ class DataAccess:
             raise NotFoundError(PATIENT_NOT_FOUND)
         rows = self._query(
             "SELECT i.id, i.run_document, i.created_at, "
-            "       COALESCE(array_agg(DISTINCT rep.state) FILTER (WHERE rep.id IS NOT NULL), '{}'), "
+            # VF-22: a RETRACTED report keeps its stored state ('released'), so listing that state alone read as "still released".
+            # The staff listing now reports the retracted state itself: 'retracted' stands for the stored state of every report that has a
+            # retraction on record. The row is never hidden (audit needs it); the portal reads another method and is unchanged.
+            "       COALESCE(array_agg(DISTINCT CASE WHEN EXISTS (SELECT 1 FROM report_retractions rr0 "
+            "                                                      WHERE rr0.org_id = rep.org_id AND rr0.report_id = rep.id) "
+            "                                        THEN 'retracted' ELSE rep.state END) "
+            "                FILTER (WHERE rep.id IS NOT NULL), '{}'), "
             "       COALESCE(bool_or(rep.state = 'released' "
             "                        AND EXISTS (SELECT 1 FROM release_events re "
             "                                     WHERE re.org_id = rep.org_id AND re.report_id = rep.id "
@@ -4367,6 +8196,13 @@ class DataAccess:
             try:
                 value = int(raw) if raw else default
             except ValueError:
+                # OPS-N11: not silent. (Raising here would turn a mistyped limit into a 500 on every call-set request, so this
+                # warns -- naming the variable, not echoing the value -- and uses the default.)
+                import logging
+
+                logging.getLogger("clinical.data_access").warning(
+                    "%s is set but is not a whole number; using the default %s.", name, default
+                )
                 value = default
             return max(1, value)
 
@@ -5317,7 +9153,7 @@ class DataAccess:
         STATUS of the call sets on a run of this organisation: metadata and derived state only (no bytes, no
         document, no coordinates). A Lab technician sees only the call sets THEY submitted.
         """
-        roles = {a.role for a in self.get_user_roles(session)}
+        roles = {a.role for a in self._user_roles_rows(session)}
         self._require_any_role(session, self.CALLSET_STATUS_ROLES)
         reviewer = bool(roles.intersection(self.CALLSET_DOCUMENT_ROLES))
         self._callset_chain_facts(session, sequencing_run_id)
@@ -5351,7 +9187,7 @@ class DataAccess:
         they submitted (anything else is the same NotFoundError as a missing id); Interpreters and Approvers see the
         organisation's, and ALSO the file's lineage (earlier attempts on this run and their decisions).
         """
-        roles = {a.role for a in self.get_user_roles(session)}
+        roles = {a.role for a in self._user_roles_rows(session)}
         self._require_any_role(session, self.CALLSET_STATUS_ROLES)
         reviewer = bool(roles.intersection(self.CALLSET_DOCUMENT_ROLES))
         row = self._query_one(
@@ -5780,6 +9616,13 @@ class DataAccess:
         "JOIN interpretations i ON i.org_id = v.org_id  AND i.vcf_id = v.id "
     )
 
+    # DATA-16 / RPT-19 (founder decisions, final) SUPERSEDE the "NOTHING IS FILTERED / shown and flagged" rulings recorded in the
+    # long note above (E3/E7 as applied to this surface, and w148 decisions 1 and 2): a WITHDRAWN report is not shown to its
+    # patient any more. The statement itself still decides nothing about WHICH ROWS come back -- release is the only row
+    # predicate, exactly as before -- and the withdrawal is a PROJECTION, `withdrawn_at` (NULL for a report that stands), derived
+    # from the signals listed above `_PORTAL_REPORT_WITHDRAWN_SQL`. The READERS apply it: the list turns a withdrawn row into a
+    # bare notice item, the single read answers "withdrawn" without the report's fields, the trend and the genome list leave
+    # it out. Keeping it a projection keeps one statement, one patient anchor and the same caller count.
     _MY_RELEASED_REPORTS_SQL = (
         "SELECT rep.id, o.order_id, rel.first_released_at, sup.amends_report_id, "
         "       EXISTS (SELECT 1 FROM report_retractions rr "
@@ -5788,8 +9631,15 @@ class DataAccess:
         # r[0]..r[4] is untouched. The report readers never copy these into what
         # they return; only the genome reader uses them. The anchor patient is
         # selected so that reader can assert each row is the session's own.
-        "       i.id AS interpretation_id, i.run_document AS run_document, "
-        "       p.patient_id AS anchor_patient_id "
+        # DATA-16 / RPT-19: `run_document` is NOT read here. It is a whole JSONB document (up to the column limit) that the
+        # three report readers never use; they would fetch it for every row only to discard it. The slot stays so every
+        # positional r[n] is unchanged, and the one reader that needs documents (`list_my_genome_analyses`) fetches them by
+        # interpretation id in a second, organisation-bound statement.
+        "       i.id AS interpretation_id, NULL::jsonb AS run_document, "
+        "       p.patient_id AS anchor_patient_id, "
+        # r[8]: the withdrawal date, or NULL for a report that stands (DATA-16 / RPT-19; see above).
+        + _PORTAL_REPORT_WITHDRAWN_AT_SQL
+        + " "
         + _PATIENT_INTERPRETATION_CHAIN
         + "JOIN reports rep       ON rep.org_id = i.org_id AND rep.interpretation_id = i.id "
         "JOIN LATERAL ("
@@ -5846,10 +9696,16 @@ class DataAccess:
         report the caller cannot see. A second query would not have that
         property for free.
 
-        NOTHING IS HIDDEN. There is no retraction predicate and no tombstone
-        predicate; the only thing that keeps a report out of this series is
-        that it was never released to anyone. See the long note above the SQL
-        for rulings E3/E7 and for why a classification series is refused.
+        DATA-16 / RPT-19 (founder decisions): A WITHDRAWN REPORT IS NOT A POINT.
+        The statement still chooses rows by release alone; the withdrawal is
+        the projected `withdrawn_at`, and a point whose report is withdrawn
+        (retracted, or tombstoned report/interpretation/VCF/portal release)
+        is left out here, before the edges are derived, so no edge names it
+        either way round. The notice is carried by the report list and the
+        single read, not by this derived series. What used to stand here --
+        "NOTHING IS HIDDEN", rulings E3/E7 -- is superseded; see the long note
+        above the SQL for the history and for why a classification series is
+        refused.
 
         `is_retracted` -- w148, human decision 2: "a trend point originating
         from a retracted report REMAINS in the patient's longitudinal data but
@@ -5887,7 +9743,11 @@ class DataAccess:
                 # guard in test_w136 now asserts structurally.
                 "is_retracted": r[4],
             }
+            # DATA-16 / RPT-19: a WITHDRAWN report (r[8]) is not a point of the series any more. It is left out here, before the
+            # edges below are derived, so no edge can name it either way round. Its notice is carried by the report list and the
+            # single read, not by this derived series.
             for r in rows
+            if r[8] is None
         ]
         # The inverse edge, over the answer itself. `amends_report_id` is
         # already restricted by the SQL to a report in this same list, so this
@@ -5897,6 +9757,10 @@ class DataAccess:
             earlier = by_id.get(point["amends_report_id"])
             if earlier is not None:
                 earlier["superseded_by_report_id"] = point["report_id"]
+            elif point["amends_report_id"] is not None:
+                # DATA-16 / RPT-19: the report this one corrected is WITHDRAWN and so no longer in the series. The edge to it is
+                # dropped rather than naming a report the patient can no longer see; the amendment itself stands.
+                point["amends_report_id"] = None
         return series
 
     # ── patient authentication and patient sessions (w130) ───────────────────
@@ -5939,6 +9803,8 @@ class DataAccess:
             "session_ref": session_audit_ref(result.session_id) if result else None,
             "patient_login_id": str(result.patient_login_id) if result else None,
         },
+        # DBP-01: NOT atomic, for the same reason as login().
+        atomic=False,
     )
     @transactional
     def patient_login(
@@ -6022,6 +9888,25 @@ class DataAccess:
             (now, patient_login_id, org_id),
         )
 
+        if self._tenant_mode != "legacy":
+            self._execute(
+                "UPDATE patient_logins SET auth_verified_at = now() WHERE patient_login_id = %s AND org_id = %s",
+                (patient_login_id, org_id),
+            )
+            _raw, token_text, minted = self._mint_token_session(
+                "SELECT public.mint_patient_session(%s, %s, %s, %s, %s, %s::inet, %s)",
+                (patient_login_id, org_id),
+                ip_address,
+                user_agent,
+            )
+            return PatientSession(
+                session_id=minted,
+                patient_login_id=patient_login_id,
+                patient_id=patient_id,
+                org_id=org_id,
+                token=token_text,
+            )
+
         session_id = uuid.uuid4()
         self._execute(
             "INSERT INTO patient_sessions (session_id, patient_login_id, patient_id, org_id, created_at, "
@@ -6056,14 +9941,19 @@ class DataAccess:
         now: _datetime.datetime,
     ) -> None:
         """The staff lockout policy, unchanged, applied to the patient row."""
-        attempts = current_attempts + 1
-        locked_until = (
-            now + _datetime.timedelta(minutes=LOCKOUT_MINUTES) if attempts >= MAX_FAILED_LOGIN_ATTEMPTS else None
-        )
+        # AUTH-03 (patient mirror): atomic increment, see `_register_failed_attempt`.
         self._execute(
-            "UPDATE patient_logins SET failed_login_attempts = %s, locked_until = %s, updated_at = %s "
+            "UPDATE patient_logins SET failed_login_attempts = failed_login_attempts + 1, "
+            "    locked_until = CASE WHEN failed_login_attempts + 1 >= %s THEN %s ELSE NULL END, "
+            "    updated_at = %s "
             "WHERE patient_login_id = %s AND org_id = %s",
-            (attempts, locked_until, now, patient_login_id, org_id),
+            (
+                MAX_FAILED_LOGIN_ATTEMPTS,
+                now + _datetime.timedelta(minutes=LOCKOUT_MINUTES),
+                now,
+                patient_login_id,
+                org_id,
+            ),
         )
 
     @auditable(
@@ -6075,7 +9965,7 @@ class DataAccess:
         "termination, not use -- the same decision session_valid already carries",
     )
     @transactional
-    def patient_session_valid(self, session_id: uuid.UUID) -> "PatientSession":
+    def patient_session_valid(self, session_id: Any) -> "PatientSession":
         """
         Validate a patient session id and refresh its idle window.
 
@@ -6086,6 +9976,8 @@ class DataAccess:
         structural, not checked -- which is why _get_session was not widened
         and must not be.
         """
+        if self._tenant_mode in _BOUND_TENANT_MODES:
+            return self._patient_session_valid_bound(session_id)
         now = self._clock.now()
         row = self._query_one(
             "SELECT patient_login_id, patient_id, org_id, expires_at, last_activity_at, "
@@ -6114,6 +10006,24 @@ class DataAccess:
             patient_login_id=patient_login_id,
             patient_id=patient_id,
             org_id=org_id,
+        )
+
+    def _patient_session_valid_bound(self, presented: Any) -> "PatientSession":
+        """
+        DATA-11 cutover: `patient_session_valid` for the request role. The token is validated and the tenant bound by the database
+        (`_validate_token_session`); the patient the session belongs to is read from the SESSION ROW by `session_patient`, a definer
+        function over `patient_sessions` alone -- so, as before the cutover, validation reads nothing about the principal's credential
+        row (the w133 ruling: no `patient_logins`, no `disabled`; revocation is done by terminating sessions).
+        """
+        org_id, login_id, bound_session_id, token_text = self._validate_token_session(presented, "patient")
+        from clinical.session_tokens import parse_token, token_hash
+
+        row = self._query_one("SELECT public.session_patient_by_hash(%s)", (token_hash(parse_token(token_text)),))
+        if row is None or row[0] is None:
+            self.__connection.rollback()
+            raise SessionExpired()
+        return PatientSession(
+            session_id=bound_session_id, patient_login_id=login_id, patient_id=row[0], org_id=org_id, token=token_text
         )
 
     @auditable(
@@ -6185,6 +10095,9 @@ class DataAccess:
         writer anywhere in this repository, and this method is not one.
         """
         self._require_patient_session(patient_session)
+        if self._tenant_mode in _BOUND_TENANT_MODES:
+            self._end_token_session(patient_session.token)
+            return patient_session.session_id
         now = self._clock.now()
         self._execute(
             "UPDATE patient_sessions SET terminated_at = %s, terminated_by = %s "
@@ -6209,8 +10122,9 @@ class DataAccess:
         resource_id_from_result=True,
         requires_session=True,
         details_builder=lambda params, result: {
+            # DATA-14: the patient's portal e-mail is a patient identifier and is not written to the append-only log; the
+            # patient is named by id (the resource id is the new login's id).
             "patient_id": str(params.get("patient_id")),
-            "email": params.get("email"),
         },
     )
     @transactional
@@ -6257,6 +10171,9 @@ class DataAccess:
         not a question this method answers.
         """
         self._require_role(session, "Administrator")
+        # AUTH-09 follow-up (after the role gate): bounded, NUL-free free text.
+        _bound_text(email, "email", 320)
+        _bound_text(password, "password", 1024)
 
         # The org predicate is bound from the session and never from an
         # argument. A real patient in another organisation reads exactly like
@@ -6281,6 +10198,15 @@ class DataAccess:
                 "patient is a proxy-access decision, not a re-enrolment."
             )
 
+        if self._query_one(
+            "SELECT 1 FROM patient_logins WHERE org_id = %s AND email = %s",
+            (session.org_id, email),
+        ):
+            # AUTH-10: checked here, inside the same transaction as the insert, so the common case is a clean refusal and the
+            # address never reaches an exception text. (A simultaneous enrolment of the same address by two administrators can
+            # still lose to the constraint; that rare race remains a database error.)
+            raise PatientLoginEmailInUseError("That e-mail address is already used by another patient's portal login.")
+
         patient_login_id = uuid.uuid4()
         now = self._clock.now()
         self._execute(
@@ -6294,7 +10220,7 @@ class DataAccess:
                 email,
                 # The same hasher that hashes staff passwords. Not a second
                 # credential format, and not a second cost parameter.
-                self._hasher.hash(password),
+                self._hash_new_password(password, org_id=session.org_id, email=email),  # AUTH-14
                 now,
                 session.user_id,
                 now,
@@ -6424,12 +10350,56 @@ class DataAccess:
             (disabled, now, target_patient_login_id, session.org_id),
         )
 
-        if disabled:
+        if disabled and self._tenant_mode in _BOUND_TENANT_MODES:
+            self._execute("SELECT public.tenant_patient_sessions_terminate_login(%s)", (target_patient_login_id,))
+        elif disabled:
             self._execute(
                 "UPDATE patient_sessions SET terminated_at = %s, terminated_by = %s "
                 "WHERE patient_login_id = %s AND org_id = %s AND terminated_at IS NULL",
                 (now, session.user_id, target_patient_login_id, session.org_id),
             )
+
+    @auditable(
+        action="organisation_disabled",
+        resource_type="organisation",
+        resource_id_from_result=True,
+        requires_session=True,
+        details_builder=lambda params, result: {"org_id": str(result) if result else None},
+    )
+    @transactional
+    def disable_organisation(self, session: Session) -> uuid.UUID:
+        """
+        FOUNDER DECISION (AUTH-08): disabling an organisation TERMINATES EVERY SESSION that belongs to it, staff and patient,
+        in the same transaction as the flag. Administrator of that organisation only, and only its OWN organisation: the
+        target is `session.org_id`, there is no argument that could name another.
+
+        Session VALIDATION is unchanged and still reads only the sessions tables (the w133 ruling, pinned by
+        test_w133_structural_guards.py): the revocation is done by the state-changing operation, exactly as
+        `set_user_disabled` and `set_patient_login_disabled` do it. `terminated_at IS NULL` keeps a repeated call from
+        rewriting the moment a session ended. There is no way back through this class: an organisation that is disabled
+        cannot be logged into, so re-enabling is an operator act on the database, deliberately.
+
+        Returns the organisation id (what the audit row names).
+        """
+        self._require_role(session, "Administrator")
+        now = self._clock.now()
+        self._execute(
+            "UPDATE organisations SET disabled = true WHERE org_id = %s",
+            (session.org_id,),
+        )
+        if self._tenant_mode in _BOUND_TENANT_MODES:
+            self._execute("SELECT public.tenant_sessions_terminate_all()")
+            return session.org_id
+        self._execute(
+            "UPDATE sessions SET terminated_at = %s, terminated_by = %s WHERE org_id = %s AND terminated_at IS NULL",
+            (now, session.user_id, session.org_id),
+        )
+        self._execute(
+            "UPDATE patient_sessions SET terminated_at = %s, terminated_by = %s "
+            "WHERE org_id = %s AND terminated_at IS NULL",
+            (now, session.user_id, session.org_id),
+        )
+        return session.org_id
 
     @auditable(
         action="order_read",
@@ -6561,8 +10531,9 @@ class DataAccess:
         off = whole(offset, 0)
         if lim is None or not 1 <= lim <= STAFF_LIST_MAX_LIMIT:
             raise ValueError(f"limit must be a whole number from 1 to {STAFF_LIST_MAX_LIMIT}.")
-        if off is None or off < 0:
-            raise ValueError("offset must be a whole number of 0 or more.")
+        if off is None or off < 0 or off > STAFF_LIST_MAX_OFFSET:
+            # AUTH-09: an offset beyond bigint used to reach the database and come back as a 500.
+            raise ValueError(f"offset must be a whole number from 0 to {STAFF_LIST_MAX_OFFSET}.")
         return lim, off
 
     @staticmethod
@@ -6583,7 +10554,12 @@ class DataAccess:
         """Equality filter on a free vocabulary the tree does not enumerate (state, priority, scope, ...)."""
         if value is None or value == "":
             return None
-        return str(value)
+        text = str(value)
+        if len(text) > STAFF_FILTER_MAX:
+            # AUTH-09 follow-up: every vocabulary this filters (state, priority, scope, status) is a short word; a 200-character
+            # ceiling cannot refuse a real value and stops a 2 MB string being sent to the database as a comparison operand.
+            raise ValueError(f"A filter value is at most {STAFF_FILTER_MAX} characters.")
+        return text
 
     @staticmethod
     def _staff_timestamp(value: Any, name: str, *, upper: bool) -> Optional[_datetime.datetime]:
@@ -6597,7 +10573,7 @@ class DataAccess:
                 start = _datetime.datetime(day.year, day.month, day.day, tzinfo=_datetime.timezone.utc)
                 return start + _datetime.timedelta(days=1) if upper else start
             parsed = _datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
-        except ValueError:
+        except (ValueError, OverflowError):  # AUTH-09: 9999-12-31 + 1 day overflowed and became a 500
             raise ValueError(f"{name} must be an ISO-8601 date or timestamp.") from None
         return parsed if parsed.tzinfo else parsed.replace(tzinfo=_datetime.timezone.utc)
 
@@ -6607,8 +10583,9 @@ class DataAccess:
         if value is None or value == "":
             return None
         text = str(value).strip()
-        if not STAFF_SEARCH_MIN <= len(text) <= STAFF_SEARCH_MAX:
-            raise ValueError(f"q must be {STAFF_SEARCH_MIN} to {STAFF_SEARCH_MAX} characters.")
+        if not STAFF_SEARCH_MIN <= len(text) <= STAFF_SEARCH_MAX or "\x00" in text:
+            # AUTH-09: a NUL byte cannot be stored or compared in PostgreSQL text and used to come back as a 500.
+            raise ValueError(f"q must be {STAFF_SEARCH_MIN} to {STAFF_SEARCH_MAX} characters, without NUL bytes.")
         return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
     def _staff_page_of(
@@ -6721,7 +10698,7 @@ class DataAccess:
         }
 
     def _staff_holds(self, session: Session, roles: Sequence[str]) -> bool:
-        return bool({a.role for a in self.get_user_roles(session)}.intersection(roles))
+        return bool({a.role for a in self._user_roles_rows(session)}.intersection(roles))
 
     @auditable(action="staff_order_read", resource_type="order", requires_session=True, resource_id_param="order_id")
     @transactional
@@ -7066,7 +11043,7 @@ class DataAccess:
             return None
         assignments = [
             {"role": a.role, "assigned_at": a.assigned_at, "assigned_by": a.assigned_by, "basis": a.basis}
-            for a in self.get_user_roles(session, user_id)
+            for a in self._user_roles_rows(session, user_id)
         ]
         return {
             "user_id": row[0],
@@ -7277,7 +11254,12 @@ class DataAccess:
         Validates that the VCF exists and that the platform_sample_id matches the derived sample_id.
         Raises ValueError if there is a sample_id mismatch.
         Raises database constraint error (duplicate submission_key) if the submission already exists.
+
+        FOUNDER DECISION (DATA-02): INTERPRETERS create interpretations; Approvers independently review and sign. The
+        Interpreter role gate is the first statement (nothing is read before it). The pipeline's own system principal does
+        not come through here: `record_pipeline_result` is its writer.
         """
+        self._require_role(session, "Interpreter")
         # Validate vcf exists and get its content_hash and its already-resolved
         # retention_days -- human ruling D2 (2026-09-09): INHERITED here, never
         # recomputed (see clinical/retention.py's module docstring).
@@ -7331,7 +11313,7 @@ class DataAccess:
                 session.org_id,
                 interpretation_id,
                 vcf_id,
-                json.dumps(run_document),
+                run_document_json(run_document),
                 submission_key,
                 now,
                 session.user_id,
@@ -7354,7 +11336,11 @@ class DataAccess:
         """
         Create a report linked to an interpretation.
         Validates that the interpretation exists in this organisation.
+
+        FOUNDER DECISION (DATA-02): the INTERPRETER prepares the report; an Approver independently reviews and signs it (and,
+        with the two-person rule, cannot sign what they created). The Interpreter role gate is the first statement.
         """
+        self._require_role(session, "Interpreter")
         # Validate interpretation exists in this org, and read its already-
         # resolved retention_days -- human ruling D2 (2026-09-09): INHERITED
         # here, never recomputed.
@@ -7402,9 +11388,9 @@ class DataAccess:
         of the interpretation differs.
 
         Human ruling 1 (who may trigger): same act as create_interpretation,
-        with a different trigger -- create_interpretation has no explicit
-        role gate today, so this does not add one either. Widening either
-        method's gating is a separate decision, not this commit's.
+        with a different trigger. It used to have no role gate, "so this does
+        not add one either"; FOUNDER DECISION (DATA-02) gates BOTH on the
+        Interpreter role, as the first statement.
 
         Human ruling 2 (predecessor state): not gated on the parent's report
         state. 15.3 re-interprets the VCF, not the report -- a draft or
@@ -7428,6 +11414,7 @@ class DataAccess:
         so it gets a key that is unconditionally unique per call instead of
         idempotent on content.
         """
+        self._require_role(session, "Interpreter")  # FOUNDER DECISION (DATA-02)
         # retention_days: INHERITED from the vcf, same as create_interpretation
         # -- human ruling D2 (2026-09-09), never recomputed for a re-analysis.
         vcf = self._query_one(
@@ -7462,7 +11449,7 @@ class DataAccess:
                 session.org_id,
                 interpretation_id,
                 vcf_id,
-                json.dumps(run_document),
+                run_document_json(run_document),
                 submission_key,
                 parent_interpretation_id,
                 now,
@@ -7575,6 +11562,10 @@ class DataAccess:
         every row back; the outer @auditable still records the attempt as an
         error.
         """
+        # DATA-02: only the pipeline worker's System principal records a pipeline result. It used to have no gate at all: a
+        # session with NO role recorded a result (arbitrary run-document JSON) for a sample whose QC was still pending.
+        self._require_role(session, "System")
+
         # ── Refusals, before any write ────────────────────────────────────
         chain = self._query_one(
             "SELECT s.sample_id FROM samples s "
@@ -7595,6 +11586,10 @@ class DataAccess:
                 f"VCF {vcf_path} hashes to {content_hash}, not the {expected_vcf_hash} "
                 "it had when the pipeline ran; refusing to record a run against bytes it did not analyse."
             )
+
+        # DBP-23: refuse an oversized document BEFORE the first write, with a classified error (RunDocumentTooLargeError),
+        # instead of letting the database refuse it late and opaquely. Serialised once; the INSERT below reuses the text.
+        run_document_text = run_document_json(run_document)
 
         submission_key = interpretation_submission_key(content_hash, sample_id)
         actor_role = self._get_actor_role(session)
@@ -7644,7 +11639,7 @@ class DataAccess:
                         session.org_id,
                         interpretation_id,
                         vcf_id,
-                        json.dumps(run_document),
+                        run_document_text,
                         submission_key,
                         now,
                         session.user_id,
@@ -7768,10 +11763,17 @@ class DataAccess:
                 f"Unknown retention artefact_class: {artefact_class!r}. "
                 f"Known classes: {', '.join(RETENTION_ARTEFACT_CLASSES)}"
             )
-        if retention_days <= 0:
-            raise ValueError(f"retention_days must be positive, got {retention_days}")
-        if retention_days_minor is not None and retention_days_minor <= 0:
-            raise ValueError(f"retention_days_minor must be positive, got {retention_days_minor}")
+        # DATA-10: a whole number of days inside the sanity range above. The value is never echoed for a non-number.
+        low, high = RETENTION_POLICY_MIN_DAYS, RETENTION_POLICY_MAX_DAYS
+        for label, value in (("retention_days", retention_days), ("retention_days_minor", retention_days_minor)):
+            if value is None and label == "retention_days_minor":
+                continue
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{label} must be a whole number of days.")
+            if value <= 0:
+                raise ValueError(f"{label} must be positive, got {value}")
+            if not (low <= value <= high):
+                raise ValueError(f"{label} must be between {low} and {high} days, got {value}")
 
         now = self._clock.now()
         self._execute(
@@ -8436,6 +12438,42 @@ class DataAccess:
     # NOTE: These methods return a reason string that maps to exception vocabulary
     # in models/exception.py.
 
+    @auditable(
+        action="order_consent_read",
+        resource_type="order",
+        requires_session=True,
+        auditable=False,
+    )
+    def get_order_consent_state(self, session: Session, order_id: uuid.UUID) -> Optional[str]:
+        """
+        FOUNDER DECISION (DATA-04): the consent state of an ORDER under POLICY C, the rule the call-set reads already use
+        (`_CALLSET_CONSENT_OK_SQL`): BOTH the consent the order was placed under (`orders.consent_id`) AND the patient's
+        LATEST consent for the order's scope must be present and not withdrawn. A newer consent therefore cannot revive an
+        order whose own consent was withdrawn, and withdrawing the latest consent stops everything whatever the order says.
+
+        Returns `consent_ok`, `consent_withdrawn` (a consent exists and one of the two is withdrawn) or `consent_missing`
+        (the order names no consent that is this patient's and scope's, or the patient has none for that scope); `None`
+        when the order is not in this organisation. Read-only and NOT audited (the submission worker re-reads it during a
+        run); never raises on a missing row. Fails closed: anything inconsistent is not `consent_ok`.
+        """
+        row = self._query_one(
+            "SELECT " + self._CALLSET_ORDER_CONSENT_OK_SQL + ", " + self._CALLSET_LATEST_CONSENT_OK_SQL + ", "
+            "EXISTS (SELECT 1 FROM consents oc WHERE oc.org_id = o.org_id AND oc.consent_id = o.consent_id "
+            "        AND oc.patient_id = o.patient_id AND oc.scope = o.required_scope), "
+            "EXISTS (SELECT 1 FROM consents k WHERE k.org_id = o.org_id AND k.patient_id = o.patient_id "
+            "        AND k.scope = o.required_scope) "
+            "FROM orders o WHERE o.org_id = %s AND o.order_id = %s",
+            (session.org_id, order_id),
+        )
+        if row is None:
+            return None
+        order_ok, latest_ok, order_has_consent, patient_has_consent = row
+        if order_ok and latest_ok:
+            return "consent_ok"
+        if not order_has_consent or not patient_has_consent:
+            return "consent_missing"
+        return "consent_withdrawn"
+
     @auditable(action="check_consent", resource_type="consent")
     def check_consent(self, session: Session, patient_id: uuid.UUID, scope: str) -> str:
         """
@@ -8610,10 +12648,35 @@ class DataAccess:
             if not (is_bgzip or is_vcf_text):
                 return "vcf_format_invalid"
 
+            if is_bgzip and not self._gzip_stream_is_complete(path):
+                # JOB-04: a truncated or corrupt compressed VCF has a valid name, a plausible size and a readable HEADER, and
+                # used to pass every later validator (each reads only the first lines). Reading to the end of the stream is
+                # what tells the difference -- the same check the FASTQ scanner already makes. It is a TRANSPORT fault
+                # ("the copy is incomplete"), so it is reported as unreadable, never as a content verdict about the patient.
+                return "vcf_unreadable"
+
             return "vcf_file_ok"
 
         except (PermissionError, OSError):
             return "vcf_unreadable"
+
+    @staticmethod
+    def _gzip_stream_is_complete(path: Path) -> bool:
+        """Decompress `path` to the end of its gzip stream in chunks (constant memory). False for a truncated or corrupt stream."""
+        import gzip
+        import zlib
+
+        try:
+            with gzip.open(path, "rb") as handle:
+                while handle.read(1024 * 1024):
+                    pass
+        except (
+            EOFError,
+            OSError,
+            zlib.error,
+        ):  # BadGzipFile is an OSError; a cut stream is EOFError; bad deflate is zlib.error
+            return False
+        return True
 
     @auditable(
         auditable=False,
@@ -8723,13 +12786,21 @@ class DataAccess:
         requires_session=False,
         reason="reads VCF files, not clinical data",
     )
-    def validate_vcf_sample_column(self, vcf_path: str) -> str:
+    def validate_vcf_sample_column(self, vcf_path: str, platform_sample_id: Optional[uuid.UUID] = None) -> str:
         """
-        Validate VCF has at least one sample column.
+        Validate the VCF's sample column(s).
+
+        Without `platform_sample_id` (the original contract): at least one sample column.
+
+        With it (D-02, founder decision: the VCF sample column MUST EQUAL the platform-controlled sample UUID, and multi-sample
+        VCFs are rejected): exactly ONE sample column, and its name is that UUID (compared as UUIDs, so case and surrounding
+        whitespace in the header are not a difference; anything that is not a UUID is a mismatch).
 
         Returns a reason string (enum):
-          - "sample_column_ok": At least one sample column
-          - "vcf_sample_column_missing": No sample columns
+          - "sample_column_ok"
+          - "vcf_sample_column_missing": no sample column
+          - "vcf_multi_sample": more than one sample column (only when a platform sample is given)
+          - "vcf_sample_mismatch": one column, but not the platform sample's UUID (only when a platform sample is given)
         """
         import gzip
 
@@ -8744,11 +12815,19 @@ class DataAccess:
             with opener(path, "rt" if not vcf_path.endswith(".gz") else "rt") as f:
                 for line in f:
                     if line.startswith("#CHROM"):
-                        fields = line.rstrip("\n").split("\t")
-                        if len(fields) > 9:
-                            return "sample_column_ok"
-                        else:
+                        fields = line.rstrip("\r\n").split("\t")
+                        samples = fields[9:]
+                        if not samples:
                             return "vcf_sample_column_missing"
+                        if platform_sample_id is None:
+                            return "sample_column_ok"
+                        if len(samples) > 1:
+                            return "vcf_multi_sample"
+                        try:
+                            named = uuid.UUID(samples[0].strip())
+                        except (ValueError, AttributeError):
+                            return "vcf_sample_mismatch"
+                        return "sample_column_ok" if named == uuid.UUID(str(platform_sample_id)) else "vcf_sample_mismatch"
 
             return "vcf_sample_column_missing"
 
@@ -8841,8 +12920,12 @@ class DataAccess:
             REASON_CODE_TO_OWNER,
         )
 
-        # 1. Check consent
-        consent_result = self.check_consent(session, patient_id, consent_scope)
+        # 1. Check consent -- FOUNDER DECISION (DATA-04): Policy C, for THIS order (its own consent AND the patient's latest
+        # for the scope), not the order-independent per-patient read `check_consent` alone. A missing order is not found.
+        consent_result = self.get_order_consent_state(session, order_id) or "consent_missing"
+        if consent_result == "consent_ok":
+            # ...AND the scope the caller names must also be consented for this patient (never weaker than before).
+            consent_result = self.check_consent(session, patient_id, consent_scope)
         if consent_result != "consent_ok":
             reason_code = consent_result
             exc_id = self.create_or_reopen_exception(
@@ -8851,6 +12934,25 @@ class DataAccess:
                 REASON_CODE_TO_CATEGORY[reason_code].value,
                 reason_code,
                 f"Consent check failed: {reason_code}",
+                REASON_CODE_TO_OWNER[reason_code],
+                actor,
+            )
+            return False, exc_id
+
+        # 1b. FOUNDER DECISION (DATA-01): a patient born on 29 February goes to MANUAL REVIEW until an approved age-calculation
+        # policy exists. Decided here, before the engine runs (a run can take half an hour), with a precondition exception that
+        # the retry scheduler does not retry (it retries only the transient category).
+        dob_row = self._query_one(
+            "SELECT dob FROM patients WHERE org_id = %s AND patient_id = %s", (session.org_id, patient_id)
+        )
+        if dob_row is not None and dob_row[0] is not None and dob_row[0].month == 2 and dob_row[0].day == 29:
+            reason_code = "manual_review_required"
+            exc_id = self.create_or_reopen_exception(
+                session,
+                order_id,
+                REASON_CODE_TO_CATEGORY[reason_code].value,
+                reason_code,
+                "Manual review required: the patient's birth date is 29 February and no age-calculation policy is approved.",
                 REASON_CODE_TO_OWNER[reason_code],
                 actor,
             )
@@ -8947,7 +13049,7 @@ class DataAccess:
             return False, exc_id
 
         # 8. Validate VCF sample column
-        sample_col_result = self.validate_vcf_sample_column(vcf_path)
+        sample_col_result = self.validate_vcf_sample_column(vcf_path, sample_id)  # D-02
         if sample_col_result != "sample_column_ok":
             reason_code = sample_col_result
             exc_id = self.create_or_reopen_exception(
@@ -9008,7 +13110,7 @@ class DataAccess:
     # 6. On timeout or error: create_or_reopen_exception called
     # 7. On success: run_document stored, interpretation created
 
-    def _create_system_session(self, org_id: uuid.UUID) -> Session:
+    def _create_system_session(self, org_id: uuid.UUID, job_key: Optional[str] = None) -> Session:
         """
         Create or retrieve a session for the system principal of this organisation.
 
@@ -9044,6 +13146,10 @@ class DataAccess:
         """
         now = self._clock.now()
         system_email = f"system+{org_id}@platform"
+        if self._tenant_mode == "worker":
+            # DATA-11 cutover: the database binds this transaction to the organisation, for the worker role only.
+            job_key = job_key or f"org:{org_id}:{self._clock.now().date().isoformat()}"
+            self._execute("SELECT public.worker_job_bind(%s, %s)", (job_key, org_id))
 
         # Fetch or create the system principal for this org. Two workers making their first request for an organisation at the
         # same moment both see no row; a plain SELECT-then-INSERT lets the loser hit users_org_email_unique and fail its job.
@@ -9077,6 +13183,15 @@ class DataAccess:
                 "VALUES (%s, %s, 'System', %s, %s)",
                 (user_id, org_id, user_id, now),
             )
+
+        if self._tenant_mode == "worker":
+            # No `sessions` row, hence no bearer credential: the system principal is a marker the worker's own transactions
+            # present to `bind_system_tenant`, which only `clinical_worker` may call. Nothing a client can send reaches it.
+            # The principal's rows are COMMITTED here: they are an idempotent provisioning step, and leaving them (and the organisation binding
+            # that wrote them) in an open transaction would make the worker's NEXT organisation fail with "already bound to another
+            # organisation" whenever the pass for this one ends without a committing call.
+            self.__connection.commit()
+            return Session(session_id=uuid.uuid4(), user_id=user_id, org_id=org_id, system=True, job=job_key)
 
         # Mint a session for the system principal
         session_id = uuid.uuid4()
@@ -9177,6 +13292,7 @@ class DataAccess:
     )
     def get_exceptions_for_order(self, session: Session, order_id: uuid.UUID) -> list[ExceptionDTO]:
         """Get all exceptions (open + resolved) for one order with event history."""
+        self._require_any_role(session, EXCEPTION_READ_ROLES)
         from clinical.models.exception import (
             ExceptionDTO,
             ExceptionEventDTO,
@@ -9248,6 +13364,9 @@ class DataAccess:
     )
     def get_open_exceptions_by_owner(self, session: Session, owner: str) -> list[ExceptionDTO]:
         """Get open work items by owner (org-scoped)."""
+        self._require_any_role(session, EXCEPTION_READ_ROLES)
+        if not isinstance(owner, str) or len(owner) > STAFF_FILTER_MAX:
+            raise ValueError(f"owner is a name of at most {STAFF_FILTER_MAX} characters.")  # AUTH-09 follow-up
         from clinical.models.exception import (
             ExceptionDTO,
             ExceptionEventDTO,
@@ -9311,7 +13430,6 @@ class DataAccess:
 
         return result
 
-    @transactional
     @auditable(
         action="resolve_exception",
         resource_type="exception",
@@ -9320,6 +13438,7 @@ class DataAccess:
         auditable=True,
         reason="resolve work item; updates order state",
     )
+    @transactional
     def resolve_exception(
         self,
         session: Session,
@@ -9359,14 +13478,31 @@ class DataAccess:
         transactional work out of decorated methods destroys atomicity silently
         (the w128 lesson).
         """
+        self._require_any_role(session, EXCEPTION_RESOLVE_ROLES)
+        # AUTH-09 follow-up (after the role gate): bounded, NUL-free free text.
+        _bound_text(resolution_note, "resolution_note", FREE_TEXT_MAX)
+        from clinical.models.exception import ResolutionAction
+
+        if resolution_action not in {a.value for a in ResolutionAction}:
+            raise ValueError(f"resolution_action must be one of {sorted(a.value for a in ResolutionAction)}")
         now = self._clock.now()
 
         # Org-scoped existence check. NOT get_exception_by_id -- see the
         # docstring's note on composition.
         target = self._query_one(
-            "SELECT id FROM exceptions WHERE id = %s AND org_id = %s",
+            "SELECT id, status FROM exceptions WHERE id = %s AND org_id = %s FOR UPDATE",
             (exception_id, session.org_id),
         )
+        if target is not None and target[1] == "resolved":
+            # AUTH-01. A second resolve ("an impatient second click", test_exception_recovery) is tolerated -- it must not
+            # raise -- but it must not OVERWRITE the first decision either (who resolved it, with which action and note), nor
+            # append a second event. The row lock above serialises the two clicks, so exactly one of them acts.
+            return
+        if target is not None and target[1] not in EXCEPTION_RESOLVABLE_STATUSES:
+            # DATA-13. The transition table: a work item is resolved FROM `open` or FROM `escalated` (retries exhausted, "an
+            # operator must act": the operator's resolution is what ends the escalation), and from nothing else. Anything
+            # else is refused instead of being overwritten or ignored.
+            raise ValueError(f"An exception in status {target[1]!r} cannot be resolved.")
         if target is None:
             # Identical for an id belonging to another organisation and an id
             # that exists nowhere. Telling them apart is a cross-tenant
@@ -9378,8 +13514,16 @@ class DataAccess:
             "UPDATE exceptions "
             "SET status = 'resolved', last_resolved_by = %s, last_resolved_at = %s, "
             "    resolution_action = %s, resolution_note = %s "
-            "WHERE id = %s AND org_id = %s",
-            (actor, now, resolution_action, resolution_note, exception_id, session.org_id),
+            "WHERE id = %s AND org_id = %s AND status = ANY(%s)",
+            (
+                actor,
+                now,
+                resolution_action,
+                resolution_note,
+                exception_id,
+                session.org_id,
+                list(EXCEPTION_RESOLVABLE_STATUSES),
+            ),
         )
 
         # Record the resolution event (transactional with status update)
@@ -9397,7 +13541,6 @@ class DataAccess:
             ),
         )
 
-    @transactional
     @auditable(
         action="create_or_reopen_exception",
         resource_type="exception",
@@ -9406,6 +13549,7 @@ class DataAccess:
         auditable=True,
         reason="create/reopen exception on order failure; may retry same failure",
     )
+    @transactional
     def create_or_reopen_exception(
         self,
         session: Session,
@@ -9435,6 +13579,32 @@ class DataAccess:
             "LIMIT 1",
             (session.org_id, order_id, reason_code),
         )
+
+        if existing is None and category == _TRANSIENT_CATEGORY:
+            # JOB-02: an ESCALATED exception for this order and reason means automatic retries are exhausted and the case
+            # is waiting for a person. A new failure of the same kind must attach to it, not open a fresh exception at
+            # attempt 0 (which the scheduler would then retry six more times, indefinitely). The status stays 'escalated'.
+            escalated = self._query_one(
+                "SELECT id FROM exceptions "
+                "WHERE org_id = %s AND order_id = %s AND reason_code = %s AND status = 'escalated' "
+                "ORDER BY created_at DESC LIMIT 1",
+                (session.org_id, order_id, reason_code),
+            )
+            if escalated:
+                self._execute(
+                    "INSERT INTO exception_events (id, org_id, exception_id, actor, timestamp, action, action_note) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                    (
+                        uuid.uuid4(),
+                        session.org_id,
+                        escalated[0],
+                        actor,
+                        now,
+                        ExceptionEventAction.REOPEN.value,
+                        f"Failed again while escalated (awaiting an operator; not scheduled for retry): {error_message}",
+                    ),
+                )
+                return escalated[0]
 
         if existing:
             exc_id = existing[0]
@@ -9503,7 +13673,6 @@ class DataAccess:
 
         return exc_id
 
-    @transactional
     @auditable(
         action="retry_scheduler",
         resource_type="exception",
@@ -9511,6 +13680,7 @@ class DataAccess:
         auditable=True,
         reason="scan and retry transient submission failures with exponential backoff",
     )
+    @transactional
     def retry_scheduler(self, session: Session, submission_store=None) -> None:
         """
         Scan open TRANSIENT_SUBMISSION_FAILURE exceptions and retry/escalate them.
@@ -9543,7 +13713,20 @@ class DataAccess:
         )
 
         for exc_id, attempt_count, order_id, reason_code in exceptions_to_retry:
-            if attempt_count >= _MAX_RETRY_ATTEMPTS:
+            if (
+                attempt_count >= _MAX_RETRY_ATTEMPTS
+                and submission_store is not None
+                and self._retry_already_in_flight(submission_store, session.org_id, order_id)
+            ):
+                # JOB-02: the LAST permitted retry is still queued or running (a 30-minute engine run outlasts the 15-minute
+                # backoff). Escalating now declares the retries exhausted while one is in progress, and the failure that
+                # run ends with would then open a fresh exception at attempt 0 -- an endless loop that never reaches a
+                # person. Look again after the backoff; the verdict belongs to the run's outcome.
+                self._execute(
+                    "UPDATE exceptions SET next_retry_at = %s WHERE id = %s AND org_id = %s AND status = 'open'",
+                    (now + _datetime.timedelta(seconds=backoff_seconds(attempt_count)), exc_id, session.org_id),
+                )
+            elif attempt_count >= _MAX_RETRY_ATTEMPTS:
                 # Escalation and its audit record are ONE statement: the row that changes state is the row that is recorded,
                 # so a crash cannot escalate silently and a second pass (the exception is no longer 'open') records nothing
                 # more. Only identifiers and codes go in the record, never the error text, which can carry a path.
@@ -9573,6 +13756,15 @@ class DataAccess:
                         reason_code,
                         attempt_count,
                     )
+            elif submission_store is not None and self._retry_already_in_flight(
+                submission_store, session.org_id, order_id
+            ):
+                # WRK-08: the submission an earlier pass re-queued is still queued or running, so this pass would burn an
+                # attempt without any run happening. Look again after the same backoff; do not count it.
+                self._execute(
+                    "UPDATE exceptions SET next_retry_at = %s WHERE id = %s AND org_id = %s AND status = 'open'",
+                    (now + _datetime.timedelta(seconds=backoff_seconds(attempt_count)), exc_id, session.org_id),
+                )
             else:
                 new_attempt_count = attempt_count + 1
                 next_retry_seconds = backoff_seconds(new_attempt_count)
@@ -9588,6 +13780,21 @@ class DataAccess:
                 # Re-queue the associated submission if submission_store is provided
                 if submission_store:
                     self._requeue_failed_submission_for_order(submission_store, session.org_id, order_id, reason_code)
+
+    @staticmethod
+    def _retry_already_in_flight(submission_store, org_id: uuid.UUID, order_id: uuid.UUID) -> bool:
+        """
+        WRK-08: whether this order already has a queued or running submission. A store without the method (an older store
+        or a test double) answers False, which keeps the earlier behaviour: every due pass counts as an attempt. A store
+        that errors also answers False, for the same reason: never let this check stall escalation.
+        """
+        check = getattr(submission_store, "has_in_flight_submission", None)
+        if check is None:
+            return False
+        try:
+            return bool(check(str(org_id), str(order_id)))
+        except Exception:  # noqa: BLE001
+            return False
 
     def _requeue_failed_submission_for_order(
         self, submission_store, org_id: uuid.UUID, order_id: uuid.UUID, reason_code: Optional[str] = None
@@ -9624,7 +13831,6 @@ class DataAccess:
             # Log error but don't fail the scheduler
             logger.warning(f"Failed to re-queue submission for order {order_id}: {e}")
 
-    @transactional
     @auditable(
         action="requeue_resolved_exceptions",
         resource_type="exception",
@@ -9632,6 +13838,7 @@ class DataAccess:
         auditable=True,
         reason="re-queue failed submissions whose exception an operator resolved with retry_check",
     )
+    @transactional
     def requeue_resolved_exceptions(self, session: Session, submission_store=None) -> int:
         """
         Act on the operator's `retry_check` resolutions: put the FAILED submissions each one speaks for back in the queue.
@@ -9740,10 +13947,14 @@ class DataAccess:
         (no session: it names no organisation's data, only which organisations exist). Ordered, so a pass is repeatable.
         """
         return [
-            row[0] for row in self._query("SELECT org_id FROM organisations WHERE disabled = false ORDER BY org_id")
+            row[0]
+            for row in self._query(
+                "SELECT org_id FROM public.worker_active_organisations()"
+                if self._tenant_mode == "worker"
+                else "SELECT org_id FROM organisations WHERE disabled = false ORDER BY org_id"
+            )
         ]
 
-    @transactional
     @auditable(
         action="record_unlinked_submission_failure",
         resource_type="submission",
@@ -9751,6 +13962,7 @@ class DataAccess:
         auditable=False,
         reason="this method IS the audit record (submission_failed_unlinked), written once per submission and reason",
     )
+    @transactional
     def record_unlinked_submission_failure(
         self, session: Session, submission_id: str, reason_code: str, order_id: Optional[str] = None
     ) -> bool:
@@ -9838,6 +14050,7 @@ class DataAccess:
     )
     def get_exception_by_id(self, session: Session, exception_id: uuid.UUID) -> Optional[ExceptionDTO]:
         """Get a single exception by ID with full event history (org-scoped)."""
+        self._require_any_role(session, EXCEPTION_READ_ROLES)
         from clinical.models.exception import (
             ExceptionDTO,
             ExceptionEventDTO,
@@ -10236,7 +14449,14 @@ class DataAccess:
             "twice in the audit log is a worse record than one counted once."
         ),
     )
-    def approve_report(self, session: Session, report_id: uuid.UUID) -> None:
+    def approve_report(
+        self,
+        session: Session,
+        report_id: uuid.UUID,
+        document_sha256: Optional[str] = None,
+        *,
+        require_document_sha256: bool = False,
+    ) -> None:
         """
         PUBLIC wrapper over _approve_report, recording the SESSION'S OWN USER
         as the approver.
@@ -10258,7 +14478,13 @@ class DataAccess:
         record_disagreement_claim: _approve_report already writes the
         'report_approved' entry.
         """
-        return self._approve_report(session, report_id, actor_id=session.user_id)
+        return self._approve_report(
+            session,
+            report_id,
+            actor_id=session.user_id,
+            expected_document_sha256=document_sha256,
+            require_document_sha256=require_document_sha256,
+        )
 
     @auditable(
         action="report_released",
@@ -10633,10 +14859,25 @@ class DataAccess:
             raise NotFoundError(f"Report {report_id} not found")
         state = report[0]
 
-        if state != "draft":
+        if state not in ("draft", "returned"):
             raise ValueError(
-                f"Report is in '{state}' state, cannot submit for review -- spec 13.1: only a draft may be submitted."
+                f"Report is in '{state}' state, cannot submit for review -- spec 13.1: only a draft (or a report "
+                "returned to the Interpreter, RPT-21) may be submitted."
             )
+        if state == "returned":
+            # FOUNDER DECISION (RPT-21): a returned report is REVISED and then reviewed again. "Revised" is checked, not
+            # assumed: at least one reviewer claim must have been recorded after the latest return.
+            revised = self._query_one(
+                'SELECT 1 FROM reviewer_claims c WHERE c.org_id = %s AND c.report_id = %s AND c."timestamp" > '
+                "(SELECT max(rr.returned_at) FROM report_returns rr WHERE rr.org_id = c.org_id AND rr.report_id = c.report_id "
+                " AND rr.tombstoned_at IS NULL) LIMIT 1",
+                (session.org_id, report_id),
+            )
+            if revised is None:
+                raise ValueError(
+                    "A returned report must be revised before it is resubmitted: record at least one reviewer claim "
+                    "after the return that addresses the required corrections."
+                )
 
         claim = self._query_one(
             "SELECT 1 FROM reviewer_claims WHERE org_id = %s AND report_id = %s LIMIT 1",
@@ -10894,7 +15135,14 @@ class DataAccess:
         reason="approval is the one event that makes a report releasable (spec 13.3)",
     )
     @transactional
-    def _approve_report(self, session: Session, report_id: uuid.UUID, actor_id: uuid.UUID) -> None:
+    def _approve_report(
+        self,
+        session: Session,
+        report_id: uuid.UUID,
+        actor_id: uuid.UUID,
+        expected_document_sha256: Optional[str] = None,
+        require_document_sha256: bool = False,
+    ) -> None:
         """
         Approve a report: draft -> under_review -> approved is the one path a
         report may enter 'approved' by. Only an Approver may act, per spec
@@ -10929,7 +15177,7 @@ class DataAccess:
         if actor is None:
             raise NotFoundError(f"No such user in this organisation: {actor_id}")
 
-        actor_roles = {a.role for a in self.get_user_roles(session, target_user_id=actor_id)}
+        actor_roles = {a.role for a in self._user_roles_rows(session, target_user_id=actor_id)}
         if "Approver" not in actor_roles:
             raise AuthorizationError(
                 f"User {actor_id} does not hold the Approver role and cannot be recorded as the approver."
@@ -10954,6 +15202,25 @@ class DataAccess:
                 f"Report is in '{state}' state, cannot approve -- spec 13.1: only a report "
                 "under_review may be approved."
             )
+
+        # FOUNDER DECISION (mandatory two-person approval): the preparer cannot also be the approver. Before the consent
+        # check and before any write, so a refused approval changes nothing.
+        self._require_approver_is_not_the_preparer(session, report_id, actor_id)
+
+        # FOUNDER DECISION (RPT-06): an open clinical disagreement blocks approval until acknowledged and resolved.
+        self._require_no_open_disagreements(session, report_id)
+
+        # FOUNDER DECISION (RPT-01): when the caller presents the hash of the document it rendered, the server verifies it
+        # against its own stored document BEFORE accepting the sign-off. The HTTP route always supplies it.
+        if expected_document_sha256 is not None:
+            self._require_document_binding(session, report_id, expected_document_sha256)
+        elif require_document_sha256:
+            raise ReportBindingMismatchError(
+                "A sign-off must present the SHA-256 of the document it was prepared from (document_sha256); none was "
+                "supplied, so the server cannot confirm that the document the signer saw is the document it stores."
+            )
+
+        self._require_report_consent_and_order_active(session, report_id)  # RPT-03
 
         content_hash = self._compute_report_content_hash(session, report_id)
 
@@ -11070,7 +15337,7 @@ class DataAccess:
         if actor is None:
             raise NotFoundError(f"No such user in this organisation: {actor_id}")
 
-        actor_roles = {a.role for a in self.get_user_roles(session, target_user_id=actor_id)}
+        actor_roles = {a.role for a in self._user_roles_rows(session, target_user_id=actor_id)}
         if "Approver" not in actor_roles:
             raise AuthorizationError(
                 f"User {actor_id} does not hold the Approver role and cannot be recorded as releasing this report."
@@ -11079,8 +15346,15 @@ class DataAccess:
         if consumer is None or not str(consumer).strip():
             raise ValueError("A release must name its consumer (spec 13.4).")
 
+        # DATA-06: FOR NO KEY UPDATE on the report row -- the SAME mode `retract_report` takes -- so a release and a retraction
+        # serialise: either this release commits first (and the retraction's consumer list then includes it) or it waits, then
+        # sees the retraction below and records its own notification debt. Before, release and retraction ran past each other
+        # and a consumer released to just after the retraction was owed a notification that was never recorded (the release
+        # INSERT only took FOR KEY SHARE, which does not conflict). It is NOT FOR SHARE: two simultaneous releases both held
+        # SHARE, then each needed to upgrade/wait on the other (a measured deadlock in test_w168 on the portal_once index);
+        # FOR NO KEY UPDATE makes simultaneous releases queue instead, and still lets the FK checks (KEY SHARE) through.
         report = self._query_one(
-            "SELECT state, content_hash FROM reports WHERE id = %s AND org_id = %s",
+            "SELECT state, content_hash FROM reports WHERE id = %s AND org_id = %s FOR NO KEY UPDATE",
             (report_id, session.org_id),
         )
         if report is None:
@@ -11093,15 +15367,45 @@ class DataAccess:
                 "the platform without approval."
             )
 
+        self._require_report_consent_and_order_active(session, report_id)  # RPT-03
+
+        if consumer == PORTAL_RELEASE_CONSUMER and self._read_superseded_by(session, report_id) is not None:
+            # FOUNDER DECISION (RPT-16): only the CURRENT valid report goes to the patient portal. A report that an approved
+            # amendment has superseded is not released there.
+            raise ValueError(
+                "This report has been superseded by an approved amendment; it cannot be released to the portal."
+            )
+
+        if content_hash is not None:
+            # RPT-07: the hash written at approval was re-verified nowhere on the delivery path, so a report whose run document
+            # or claims changed after sign-off would be released as the approved one. Recomputed under the row lock taken above.
+            integrity, _zone = self._classify_report_integrity(session, report_id)
+            if integrity == "no_match":
+                raise ReportIntegrityError(
+                    f"Report {report_id} does not verify against the content hash sealed at approval, so it is not released. "
+                    "An Administrator must investigate before it can be delivered."
+                )
+
         # Preserve a readable retraction warning before recording a delivery.
         retraction = self._read_retraction_row(session, report_id)
         if retraction is not None and not (retraction[3] or "").strip():
             raise BrokenRevisionRecordError(
                 f"Report {report_id} has a retraction with no usable reason; delivery is refused."
             )
+        if retraction is not None:
+            # RPT-13 (b) (founder decision, Option A: "block future exports"): a retracted report is NOT delivered to any consumer
+            # any more. This REPLACES ruling E3 ("the gate permits delivery and says the report is retracted"), which predates
+            # the propagation decision; the tests that pinned E3 were re-authored with a comment saying so. Refused under the
+            # row lock taken above, so a release and a retraction racing each other cannot both succeed.
+            raise ReportRetractedError(RETRACTED_REPORT_REFUSAL)
 
         release_id = uuid.uuid4()
         now = self._clock.now()
+        # D-07 FAIL CLOSED, before anything is recorded: the final signed artefact must exist and verify against the immutable
+        # store, and its retention is extended at the first release. A refusal here raises with nothing written, so a report is never
+        # committed as released without a stored, verified final artefact. Applies to EVERY consumer (portal, LIMS, external).
+        self._require_final_artifact_verified(session, report_id, content_hash)
+        self._extend_final_artifact_retention(session, report_id, now)
         self._execute(
             "INSERT INTO release_events (org_id, id, report_id, consumer, released_at, released_by, content_hash) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s)",
@@ -11182,14 +15486,16 @@ class DataAccess:
                 f"Report is in '{state}' state -- spec 13.4: no report leaves the platform without approval."
             )
 
-        # A retracted report remains deliverable, but its warning must travel
-        # with it. An unreadable reason means the document cannot be released.
+        # RPT-13 (b): a retracted report is no longer deliverable (this replaces the earlier E3 ruling that let it travel with a
+        # warning). An unreadable retraction record is still the louder error.
         retraction = self._read_retraction_row(session, report_id)
         if retraction is not None and not (retraction[3] or "").strip():
             raise BrokenRevisionRecordError(
                 f"Report {report_id} has a retraction with no usable reason; delivery is refused."
             )
-        return retraction is not None
+        if retraction is not None:
+            raise ReportRetractedError(RETRACTED_REPORT_REFUSAL)
+        return False
 
     # ─── w156 (WAVE 6): report retraction ───────────────────────────────────
     #
@@ -11249,6 +15555,13 @@ class DataAccess:
     # CORROBORATION that the human already ruled it, not the authority for it.
     # If the human wants a different gate, this is the one line to change.
 
+    @staticmethod
+    def _is_unique_violation_of(exc: BaseException, constraints: "frozenset[str]") -> bool:
+        """True only for SQLSTATE 23505 on one of the NAMED constraints. Any other error, and any other unique
+        violation, is not this method's to translate and propagates unchanged."""
+        diag = getattr(exc, "diag", None)
+        return getattr(exc, "sqlstate", None) == "23505" and getattr(diag, "constraint_name", None) in constraints
+
     def _read_retraction_row(self, session: Session, report_id: uuid.UUID) -> Optional[tuple]:
         """
         The live retraction of one report in this organisation, or None.
@@ -11260,8 +15573,13 @@ class DataAccess:
 
           - THIS HELPER. Called by get_report (the `is_retracted` flag),
             _release_report (the debt owed to a consumer receiving an
-            already-retracted report), require_release (the delivery gate) and
-            retract_report (the refusal of a second retraction).
+            already-retracted report), require_release (the delivery gate),
+            retract_report (the refusal of a second retraction),
+            finalise_report (RPT-01: no final signed report is generated for
+            a report retracted in the meantime), get_final_report_artifact
+            (RPT-13: a retracted report's artefact is never served again) and
+            get_retracted_final_report_for_audit (RPT-13: the audit-only
+            reader serves ONLY a retracted report's original bytes).
           - `_read_retracted`, which runs its own SELECT on purpose: it must see
             MORE THAN ONE row in order to refuse a report carrying two
             retractions, and `_query_one` here would hide the second.
@@ -11425,9 +15743,20 @@ class DataAccess:
         Returns the retraction id.
         """
         self._require_role(session, "Approver")
+        # AUTH-09 follow-up (after the role gate): bounded, NUL-free free text.
+        _bound_text(reason, "reason", FREE_TEXT_MAX)
 
+        # DBP-11, THE READ-THEN-INSERT RACE. "Is this report already retracted?" was answered by a read, and the INSERT
+        # below followed it: eight simultaneous callers all read "no" and all inserted (measured on PostgreSQL 16: 8
+        # retractions of one report). Taking the report row's lock FIRST makes the callers take turns: the second
+        # waits here until the first commits, and its `_read_retraction_row` below then sees the committed row and
+        # refuses through the existing E5 branch. FOR NO KEY UPDATE, not FOR UPDATE: it conflicts with itself (the
+        # point) but not with the FOR KEY SHARE that other tables' foreign keys to `reports` take, so a concurrent
+        # release_events insert is not stalled. Measured to be allowed for clinical_app on its existing column grant.
+        # A uniqueness constraint is the backstop for any path that forgets this lock; it needs a migration and is held
+        # for approval (see MIGRATION_REVIEW_PACKAGE.md), which is why the INSERT below also maps its violation.
         report = self._query_one(
-            "SELECT state FROM reports WHERE id = %s AND org_id = %s",
+            "SELECT state FROM reports WHERE id = %s AND org_id = %s FOR NO KEY UPDATE",
             (report_id, session.org_id),
         )
         if report is None:
@@ -11458,23 +15787,38 @@ class DataAccess:
             )
             if replacement is None:
                 raise NotFoundError(f"Replacement report {replacement_report_id} not found")
+            # FOUNDER DECISION (RPT-05): the replacement is the SAME PATIENT's report in the SAME organisation (the organisation is
+            # enforced by every query above; the patient is compared here, through each report's order). A report whose patient
+            # cannot be resolved is refused rather than assumed to match.
+            original_patient = self._report_patient_id(session, report_id)
+            replacement_patient = self._report_patient_id(session, replacement_report_id)
+            if original_patient is None or replacement_patient is None or original_patient != replacement_patient:
+                raise ValueError("The replacement report must belong to the same patient.")
 
         now = self._clock.now()
         retraction_id = uuid.uuid4()
-        self._execute(
-            "INSERT INTO report_retractions (org_id, id, report_id, retracted_at, retracted_by, reason, "
-            "retracted_from_state, replacement_report_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-            (
-                session.org_id,
-                retraction_id,
-                report_id,
-                now,
-                session.user_id,
-                reason,
-                state,
-                replacement_report_id,
-            ),
-        )
+        try:
+            self._execute(
+                "INSERT INTO report_retractions (org_id, id, report_id, retracted_at, retracted_by, reason, "
+                "retracted_from_state, replacement_report_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    session.org_id,
+                    retraction_id,
+                    report_id,
+                    now,
+                    session.user_id,
+                    reason,
+                    state,
+                    replacement_report_id,
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001 -- narrowed immediately below
+            if self._is_unique_violation_of(exc, REPORT_CHAIN_UNIQUE_CONSTRAINTS):
+                raise ValueError(
+                    f"Report {report_id} is already retracted; a retraction is append-only and is not "
+                    "reversible (human ruling E5)."
+                ) from exc
+            raise
 
         # E6. Every party `release_events` records as having received this
         # report is owed a notification, in the SAME transaction, and the
@@ -11489,6 +15833,14 @@ class DataAccess:
             )
         ]
         self._record_retraction_notification_debts(session, retraction_id, consumers, reason, now)
+
+        # RPT-04 (founder decision): the retraction is immediate and is NOT delayed by what follows; a formal clinical review is
+        # now OWED, and is opened here, in the same transaction, as a separate stage with its own tracked life.
+        self._execute(
+            "INSERT INTO retraction_review_events (org_id, id, retraction_id, event, actor_id, recorded_at) "
+            "VALUES (%s, %s, %s, 'opened', %s, %s)",
+            (session.org_id, uuid.uuid4(), retraction_id, session.user_id, now),
+        )
 
         return retraction_id
 
@@ -11569,14 +15921,19 @@ class DataAccess:
         Returns: tuple of (amendment_report_id, notification_id)
         """
         self._require_role(session, "Approver")
+        # AUTH-09 follow-up (after the role gate): bounded, NUL-free free text.
+        _bound_text(reason, "reason", FREE_TEXT_MAX)
 
         # retention_days: INHERITED from the original report (which itself
         # inherited it from its interpretation, which inherited it from its
         # vcf) -- human ruling D2 (2026-09-09). An amendment IS a new report
         # row for the same lineage, so it carries the same already-resolved
         # value, never recomputed.
+        # DBP-11: the same row lock as retract_report, so two simultaneous amendments of one original take turns and the
+        # second finds the first as the current amendment and chains OFF it, instead of both chaining off the same
+        # predecessor (a fork). See retract_report for why NO KEY UPDATE.
         original = self._query_one(
-            "SELECT state, interpretation_id, retention_days FROM reports WHERE id = %s AND org_id = %s",
+            "SELECT state, interpretation_id, retention_days FROM reports WHERE id = %s AND org_id = %s FOR NO KEY UPDATE",
             (original_report_id, session.org_id),
         )
         if original is None:
@@ -11617,20 +15974,28 @@ class DataAccess:
         )
 
         amendment_id = uuid.uuid4()
-        self._execute(
-            "INSERT INTO amendments (org_id, id, original_report_id, amendment_report_id, reason, "
-            "supersedes_amendment_id, created_at, created_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-            (
-                session.org_id,
-                amendment_id,
-                original_report_id,
-                amendment_report_id,
-                reason,
-                supersedes_amendment_id,
-                now,
-                session.user_id,
-            ),
-        )
+        try:
+            self._execute(
+                "INSERT INTO amendments (org_id, id, original_report_id, amendment_report_id, reason, "
+                "supersedes_amendment_id, created_at, created_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    session.org_id,
+                    amendment_id,
+                    original_report_id,
+                    amendment_report_id,
+                    reason,
+                    supersedes_amendment_id,
+                    now,
+                    session.user_id,
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001 -- narrowed immediately below
+            if self._is_unique_violation_of(exc, REPORT_CHAIN_UNIQUE_CONSTRAINTS):
+                raise ValueError(
+                    f"Report {original_report_id} was amended by another request at the same moment; "
+                    "read its current amendment and try again."
+                ) from exc
+            raise
 
         notification_id = uuid.uuid4()
         self._execute(
@@ -11689,6 +16054,1578 @@ class DataAccess:
             return approved_at, "approved"
         return None, None
 
+    _REPORT_CHAIN_SQL = (
+        "FROM reports r "
+        "JOIN interpretations i ON i.org_id = r.org_id AND i.id = r.interpretation_id "
+        "JOIN vcfs v ON v.org_id = i.org_id AND v.id = i.vcf_id "
+        "JOIN sequencing_runs sr ON sr.org_id = v.org_id AND sr.id = v.sequencing_run_id "
+        "JOIN samples s ON s.org_id = sr.org_id AND s.sample_id = sr.sample_id "
+        "JOIN orders o ON o.org_id = s.org_id AND o.order_id = s.order_id "
+    )
+
+    # ── RPT-06 / RPT-21 / RPT-11 / RPT-01 (founder decisions): the review workflow ─────────────────────────────────────
+    #
+    # All of this is backed by migrations 0014-0016 (claim_resolutions, report_returns, retraction_notification_events,
+    # report_presented_artifacts), which a hospital DBA applies after hospital approval. Every table is append-only for
+    # `clinical_app`; no existing row, report or claim is ever rewritten.
+
+    _OPEN_DISAGREEMENTS_SQL = (
+        'SELECT c.id, c.variant_key, c.classification, c.actor_id, c."timestamp", '
+        "EXISTS (SELECT 1 FROM claim_resolutions a WHERE a.org_id = c.org_id AND a.claim_id = c.id "
+        "        AND a.action = 'acknowledged' AND a.tombstoned_at IS NULL) "
+        "FROM reviewer_claims c WHERE c.org_id = %s AND c.report_id = %s AND c.claim_type = 'disagree' "
+        "AND c.tombstoned_at IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM reviewer_claims s WHERE s.org_id = c.org_id AND s.supersedes = c.id) "
+        "AND NOT EXISTS (SELECT 1 FROM claim_resolutions r WHERE r.org_id = c.org_id AND r.claim_id = c.id "
+        "                AND r.action = 'resolved' AND r.tombstoned_at IS NULL) "
+        'ORDER BY c."timestamp", c.id'
+    )
+
+    def _require_no_open_disagreements(self, session: Session, report_id: uuid.UUID) -> None:
+        """RPT-06. Read-only; raises `OpenDisagreementError` (a count, nothing else). A disagreement is OPEN until it has a
+        `resolved` row; one superseded by a later claim of its author is no longer the claim in force and does not block."""
+        rows = self._query(self._OPEN_DISAGREEMENTS_SQL, (session.org_id, report_id))
+        if rows:
+            raise OpenDisagreementError(
+                f"{len(rows)} open clinical disagreement(s) on this report must be acknowledged and resolved before it "
+                "can be approved."
+            )
+
+    @auditable(
+        action="disagreements_listed",
+        resource_type="report",
+        requires_session=True,
+        auditable=False,
+        reason="read is not a resource action: reading the open disagreements of a report writes nothing",
+    )
+    def list_open_disagreements(self, session: Session, report_id: uuid.UUID) -> list[dict[str, Any]]:
+        """RPT-06: the disagreements still blocking approval of one report (no reason text), oldest first."""
+        self._require_any_role(session, ("Interpreter", "Approver", "Auditor", "Administrator"))
+        rows = self._query(self._OPEN_DISAGREEMENTS_SQL, (session.org_id, report_id))
+        return [
+            {
+                "claim_id": r[0],
+                "variant_key": r[1],
+                "classification": r[2],
+                "raised_by": r[3],
+                "raised_at": r[4],
+                "acknowledged": bool(r[5]),
+            }
+            for r in rows
+        ]
+
+    _DISAGREEMENT_OUTCOMES = ("claim_upheld", "claim_rejected", "claim_withdrawn")
+
+    def _disagreement_for_resolution(self, session: Session, claim_id: uuid.UUID) -> tuple:
+        """(report_id, claim author, report state) of an OPEN disagreement, with every refusal in one place."""
+        claim = self._query_one(
+            "SELECT c.report_id, c.actor_id, r.state FROM reviewer_claims c "
+            "JOIN reports r ON r.org_id = c.org_id AND r.id = c.report_id "
+            "WHERE c.org_id = %s AND c.id = %s AND c.claim_type = 'disagree' AND c.tombstoned_at IS NULL",
+            (session.org_id, claim_id),
+        )
+        if claim is None:
+            raise NotFoundError(f"Disagreement {claim_id} not found")
+        report_id, author, state = claim
+        if author == session.user_id:
+            raise TwoPersonApprovalError(
+                "A disagreement cannot be acknowledged or resolved by the person who raised it; a separate Approver "
+                "must review it."
+            )
+        if state != "under_review":
+            raise ValueError(
+                f"The report is '{state}': a disagreement is acknowledged and resolved while it is under review."
+            )
+        if self._query_one(
+            "SELECT 1 FROM claim_resolutions WHERE org_id = %s AND claim_id = %s AND action = 'resolved' "
+            "AND tombstoned_at IS NULL",
+            (session.org_id, claim_id),
+        ):
+            raise ValueError("This disagreement is already resolved.")
+        return report_id, author, state
+
+    @auditable(
+        action="disagreement_acknowledged",
+        resource_type="reviewer_claim",
+        requires_session=True,
+        auditable=True,
+        resource_id_param="claim_id",
+        reason="RPT-06: the reviewer records that they have read a clinical disagreement",
+        details_builder=lambda params, result: {"claim_id": str(params.get("claim_id"))},
+    )
+    @transactional
+    def acknowledge_disagreement(self, session: Session, claim_id: uuid.UUID, note: str) -> uuid.UUID:
+        """RPT-06 (founder decision), step 1: an Approver ACKNOWLEDGES an open disagreement (never their own). The claim is
+        not touched; a `claim_resolutions` row is appended. One acknowledgement per claim."""
+        self._require_role(session, "Approver")
+        _bound_text(note, "note", FREE_TEXT_MAX)
+        if not note or not note.strip():
+            raise ValueError("A note is required.")
+        self._disagreement_for_resolution(session, claim_id)
+        return self._insert_claim_resolution(session, claim_id, "acknowledged", None, note)
+
+    @auditable(
+        action="disagreement_resolved",
+        resource_type="reviewer_claim",
+        requires_session=True,
+        auditable=True,
+        resource_id_param="claim_id",
+        reason="RPT-06: the reviewer records how a clinical disagreement was resolved",
+        details_builder=lambda params, result: {
+            "claim_id": str(params.get("claim_id")),
+            "outcome": params.get("outcome"),
+        },
+    )
+    @transactional
+    def resolve_disagreement(self, session: Session, claim_id: uuid.UUID, outcome: str, note: str) -> uuid.UUID:
+        """RPT-06 (founder decision), step 2: an Approver RESOLVES an acknowledged disagreement with an outcome
+        (claim_upheld / claim_rejected / claim_withdrawn) and a note. Needs the prior acknowledgement."""
+        self._require_role(session, "Approver")
+        _bound_text(note, "note", FREE_TEXT_MAX)
+        if not note or not note.strip():
+            raise ValueError("A note is required.")
+        if outcome not in self._DISAGREEMENT_OUTCOMES:
+            raise ValueError(f"outcome must be one of: {', '.join(self._DISAGREEMENT_OUTCOMES)}.")
+        self._disagreement_for_resolution(session, claim_id)
+        if not self._query_one(
+            "SELECT 1 FROM claim_resolutions WHERE org_id = %s AND claim_id = %s AND action = 'acknowledged' "
+            "AND tombstoned_at IS NULL",
+            (session.org_id, claim_id),
+        ):
+            raise ValueError("A disagreement must be acknowledged before it can be resolved.")
+        return self._insert_claim_resolution(session, claim_id, "resolved", outcome, note)
+
+    def _insert_claim_resolution(
+        self, session: Session, claim_id: uuid.UUID, action: str, outcome: Optional[str], note: str
+    ) -> uuid.UUID:
+        resolution_id = uuid.uuid4()
+        try:
+            self._execute(
+                "INSERT INTO claim_resolutions (org_id, id, claim_id, action, outcome, note, actor_id, recorded_at) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                (session.org_id, resolution_id, claim_id, action, outcome, note, session.user_id, self._clock.now()),
+            )
+        except Exception as exc:  # noqa: BLE001 -- narrowed immediately below
+            if self._is_unique_violation_of(exc, frozenset({"uk_claim_resolution_once"})):
+                raise ValueError(f"This disagreement is already {action}.") from exc
+            raise
+        return resolution_id
+
+    @auditable(
+        action="report_returned",
+        resource_type="report",
+        requires_session=True,
+        auditable=True,
+        resource_id_param="report_id",
+        reason="RPT-21: an Approver returns a report under review to the Interpreter with reasons and required corrections",
+        details_builder=lambda params, result: {
+            "report_id": str(params.get("report_id")),
+            "return_id": str(result) if result else None,
+        },
+    )
+    @transactional
+    def return_report(
+        self, session: Session, report_id: uuid.UUID, reason: str, required_corrections: str
+    ) -> uuid.UUID:
+        """
+        RPT-21 (founder decision): an Approver REJECTS / RETURNS a report that is under review to the Interpreter, with the
+        reason and the corrections required. The report goes `under_review -> returned`; the Interpreter revises it (new
+        reviewer claims) and resubmits it (`submit_for_review`), and it is reviewed again. Each return is a permanent
+        `report_returns` row, so the complete history is kept; the report's content and earlier claims are never touched.
+        """
+        self._require_role(session, "Approver")
+        _bound_text(reason, "reason", FREE_TEXT_MAX)
+        _bound_text(required_corrections, "required_corrections", FREE_TEXT_MAX)
+        if not reason or not reason.strip():
+            raise ValueError("A reason for returning the report is required.")
+        if not required_corrections or not required_corrections.strip():
+            raise ValueError("The corrections required are needed: say what must change.")
+        report = self._query_one(
+            "SELECT state FROM reports WHERE id = %s AND org_id = %s FOR UPDATE", (report_id, session.org_id)
+        )
+        if report is None:
+            raise NotFoundError(f"Report {report_id} not found")
+        if report[0] != "under_review":
+            raise ValueError(f"Report is in '{report[0]}' state: only a report under review can be returned.")
+        return_id = uuid.uuid4()
+        self._execute(
+            "INSERT INTO report_returns (org_id, id, report_id, returned_at, returned_by, reason, required_corrections) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (session.org_id, return_id, report_id, self._clock.now(), session.user_id, reason, required_corrections),
+        )
+        self._execute(
+            "UPDATE reports SET state = 'returned' WHERE id = %s AND org_id = %s AND state = 'under_review'",
+            (report_id, session.org_id),
+        )
+        return return_id
+
+    @auditable(
+        action="review_history_read",
+        resource_type="report",
+        requires_session=True,
+        auditable=False,
+        reason="read is not a resource action: reading the returns and resolutions of a report writes nothing",
+    )
+    def get_report_review_history(self, session: Session, report_id: uuid.UUID) -> dict[str, list[dict[str, Any]]]:
+        """RPT-21 / RPT-06: the whole review history of one report, oldest first: every return (who, when, why, what to
+        correct) and every acknowledgement and resolution of a disagreement. Nothing is ever removed from it."""
+        self._require_any_role(session, ("Interpreter", "Approver", "Auditor", "Administrator"))
+        returns = self._query(
+            "SELECT id, returned_at, returned_by, reason, required_corrections FROM report_returns "
+            "WHERE org_id = %s AND report_id = %s AND tombstoned_at IS NULL ORDER BY returned_at, id",
+            (session.org_id, report_id),
+        )
+        resolutions = self._query(
+            "SELECT r.id, r.claim_id, r.action, r.outcome, r.actor_id, r.recorded_at, r.note "
+            "FROM claim_resolutions r JOIN reviewer_claims c ON c.org_id = r.org_id AND c.id = r.claim_id "
+            "WHERE r.org_id = %s AND c.report_id = %s AND r.tombstoned_at IS NULL ORDER BY r.recorded_at, r.id",
+            (session.org_id, report_id),
+        )
+        return {
+            "returns": [
+                {"id": r[0], "returned_at": r[1], "returned_by": r[2], "reason": r[3], "required_corrections": r[4]}
+                for r in returns
+            ],
+            "resolutions": [
+                {
+                    "id": r[0],
+                    "claim_id": r[1],
+                    "action": r[2],
+                    "outcome": r[3],
+                    "actor_id": r[4],
+                    "recorded_at": r[5],
+                    "note": r[6],
+                }
+                for r in resolutions
+            ],
+        }
+
+    # ── RPT-11: the retraction notification worklist ──
+
+    _NOTIFICATION_EVENTS = ("delivered", "acknowledged", "completed")
+
+    @auditable(
+        action="retraction_notifications_listed",
+        resource_type="retraction_notification",
+        requires_session=True,
+        auditable=False,
+        reason="read is not a resource action: listing the notification worklist writes nothing",
+    )
+    def list_retraction_notifications(
+        self, session: Session, *, state: str = "open", limit: Any = None, offset: Any = None
+    ) -> list[dict[str, Any]]:
+        """
+        RPT-11 (founder decision): the TRACKED WORKLIST of retraction notifications owed to the consumers that received a
+        retracted report. `state` is `open` (not yet completed; the default), `all`, or one of owed / delivered /
+        acknowledged / completed. Each row carries the three event timestamps, so delivery, acknowledgement and completion
+        are all visible. Paged and bounded like every staff list.
+        """
+        self._require_any_role(session, ("Approver", "Administrator", "Auditor"))
+        states = ("open", "all", "owed", "delivered", "acknowledged", "completed")
+        if state not in states:
+            raise ValueError(f"state must be one of: {', '.join(states)}.")
+        lim, off = self._staff_page(limit, offset)
+        rows = self._query(
+            "SELECT n.id, rt.id, rt.report_id, n.consumer, n.reason_for_retraction, n.created_at, "
+            "  max(e.recorded_at) FILTER (WHERE e.event = 'delivered'), "
+            "  max(e.recorded_at) FILTER (WHERE e.event = 'acknowledged'), "
+            "  max(e.recorded_at) FILTER (WHERE e.event = 'completed') "
+            "FROM retraction_notifications n "
+            "JOIN report_retractions rt ON rt.org_id = n.org_id AND rt.id = n.retraction_id "
+            "LEFT JOIN retraction_notification_events e "
+            "  ON e.org_id = n.org_id AND e.notification_id = n.id AND e.tombstoned_at IS NULL "
+            "WHERE n.org_id = %s AND n.tombstoned_at IS NULL "
+            "GROUP BY n.id, rt.id, rt.report_id, n.consumer, n.reason_for_retraction, n.created_at "
+            "ORDER BY n.created_at, n.id",
+            (session.org_id,),
+        )
+        out: list[dict[str, Any]] = []
+        now = self._clock.now()
+        overdue_after = _datetime.timedelta(hours=RETRACTION_NOTIFICATION_OVERDUE_AFTER_HOURS)
+        for r in rows:
+            current = "completed" if r[8] else "acknowledged" if r[7] else "delivered" if r[6] else "owed"
+            if state == "open" and current == "completed":
+                continue
+            if state in ("owed", "delivered", "acknowledged", "completed") and current != state:
+                continue
+            out.append(
+                {
+                    "notification_id": r[0],
+                    "retraction_id": r[1],
+                    "report_id": r[2],
+                    "consumer": r[3],
+                    "reason": r[4],
+                    "owed_since": r[5],
+                    "delivered_at": r[6],
+                    "acknowledged_at": r[7],
+                    "completed_at": r[8],
+                    "state": current,
+                    # RPT-13 (c): how long the obligation has been open and whether it is past the operating default. A completed
+                    # notification is never overdue; an open one is overdue however far along it is (delivered but not acknowledged
+                    # is still open).
+                    "age_seconds": int((now - r[5]).total_seconds()) if r[5] is not None else None,
+                    "overdue": bool(current != "completed" and r[5] is not None and (now - r[5]) > overdue_after),
+                }
+            )
+        return out[off : off + lim]
+
+    @auditable(
+        action="retraction_notification_event",
+        resource_type="retraction_notification",
+        requires_session=True,
+        auditable=True,
+        resource_id_param="notification_id",
+        reason="RPT-11: delivery, acknowledgement or completion of a retraction notification is recorded",
+        details_builder=lambda params, result: {
+            "notification_id": str(params.get("notification_id")),
+            "event": params.get("event"),
+        },
+    )
+    @transactional
+    def record_retraction_notification_event(
+        self, session: Session, notification_id: uuid.UUID, event: str, note: Optional[str] = None
+    ) -> uuid.UUID:
+        """RPT-11: record `delivered`, then `acknowledged`, then `completed` for one owed retraction notification, in that
+        order, once each. Append-only: an event is never edited or removed."""
+        self._require_any_role(session, ("Approver", "Administrator"))
+        _bound_text(note, "note", FREE_TEXT_MAX)
+        if event not in self._NOTIFICATION_EVENTS:
+            raise ValueError(f"event must be one of: {', '.join(self._NOTIFICATION_EVENTS)}.")
+        # VERIFICATION FINDING (V1, DATA-11 cutover): `SELECT ... FOR UPDATE` needs UPDATE privilege, which the request role does not hold on this
+        # append-only table, so under the bound roles this route answered 500 (permission denied). The serialisation is taken as a transaction
+        # advisory lock keyed on the notification instead (no table privilege), then the row is read.
+        self._query_one("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"retraction-notification:{notification_id}",))
+        if not self._query_one(
+            "SELECT 1 FROM retraction_notifications WHERE org_id = %s AND id = %s AND tombstoned_at IS NULL",
+            (session.org_id, notification_id),
+        ):
+            raise NotFoundError(f"Notification {notification_id} not found")
+        done = {
+            r[0]
+            for r in self._query(
+                "SELECT event FROM retraction_notification_events WHERE org_id = %s AND notification_id = %s "
+                "AND tombstoned_at IS NULL",
+                (session.org_id, notification_id),
+            )
+        }
+        if event in done:
+            raise ValueError(f"This notification is already recorded as {event}.")
+        previous = {"acknowledged": "delivered", "completed": "acknowledged"}.get(event)
+        if previous and previous not in done:
+            raise ValueError(f"A notification must be {previous} before it can be {event}.")
+        if event in ("delivered", "acknowledged") and not (note and note.strip()):
+            # RPT-13 (c): a notification cannot be closed on a bare click. 'delivered' says HOW and TO WHOM the retraction was told
+            # (the platform has no outbound channel: a person did it); 'acknowledged' says who confirmed receipt. Both need words.
+            # (After the ordering checks, so an out-of-order attempt still gets the ordering message.)
+            raise ValueError(f"A '{event}' record must say how and to whom the retraction was communicated (a note is required).")
+        event_id = uuid.uuid4()
+        self._execute(
+            "INSERT INTO retraction_notification_events (org_id, id, notification_id, event, note, actor_id, recorded_at) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (session.org_id, event_id, notification_id, event, note, session.user_id, self._clock.now()),
+        )
+        return event_id
+
+    # ── RPT-04: the formal, tracked clinical review AFTER a retraction (a stage of its own) ──
+
+    _REVIEW_OUTCOMES = ("confirmed", "confirmed_with_follow_up", "not_confirmed")
+    _REVIEW_STATES = ("open", "all", "pending_assignment", "assigned", "completed")
+
+    def _lock_retraction_for_review(self, session: Session, retraction_id: uuid.UUID) -> uuid.UUID:
+        """Lock the retraction row (serialising concurrent review acts) and return the user who retracted. A retraction in
+        another organisation, or none, is the same NotFoundError."""
+        # VERIFICATION FINDING (V1, DATA-11 cutover): `FOR UPDATE` needs UPDATE privilege, which the request role does not hold on the
+        # append-only `report_retractions`: under the bound roles both review routes answered 500. The same serialisation is taken as a
+        # transaction advisory lock keyed on the retraction (no table privilege), then the row is read.
+        self._query_one("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"retraction-review:{retraction_id}",))
+        row = self._query_one(
+            "SELECT retracted_by FROM report_retractions WHERE org_id = %s AND id = %s AND tombstoned_at IS NULL",
+            (session.org_id, retraction_id),
+        )
+        if row is None:
+            raise NotFoundError(f"Retraction {retraction_id} not found")
+        return row[0]
+
+    def _review_events(self, session: Session, retraction_id: uuid.UUID) -> list[tuple]:
+        return self._query(
+            "SELECT event, assignee_id, outcome, note, actor_id, recorded_at FROM retraction_review_events "
+            "WHERE org_id = %s AND retraction_id = %s AND tombstoned_at IS NULL "
+            "ORDER BY recorded_at, CASE event WHEN 'opened' THEN 0 WHEN 'assigned' THEN 1 ELSE 2 END, id",
+            (session.org_id, retraction_id),
+        )
+
+    @staticmethod
+    def _review_state(events: list[tuple]) -> str:
+        if any(e[0] == "completed" for e in events):
+            return "completed"
+        if any(e[0] == "assigned" for e in events):
+            return "assigned"
+        return "pending_assignment"
+
+    @auditable(
+        action="retraction_review_assigned",
+        resource_type="retraction",
+        resource_id_param="retraction_id",
+        requires_session=True,
+        auditable=True,
+        reason="RPT-04: a clinical reviewer is assigned to review a retraction",
+        details_builder=lambda params, result: {
+            "retraction_id": str(params.get("retraction_id")),
+            "assignee_id": str(params.get("assignee_id")),
+        },
+    )
+    @transactional
+    def assign_retraction_review(
+        self, session: Session, retraction_id: uuid.UUID, assignee_id: uuid.UUID, note: Optional[str] = None
+    ) -> uuid.UUID:
+        """
+        FOUNDER DECISION (RPT-04): name the clinical reviewer of a retraction. Approver or Administrator may assign; the
+        ASSIGNEE must be an enabled user of this organisation who holds the Approver role and is NOT the person who made the
+        retraction (a review by the retractor would review nothing). May be repeated (re-assignment) until the review is
+        completed; every assignment is kept. A retraction that predates the review stage gets its `opened` event here.
+        """
+        self._require_any_role(session, ("Approver", "Administrator"))
+        _bound_text(note, "note", FREE_TEXT_MAX)
+        retracted_by = self._lock_retraction_for_review(session, retraction_id)
+        events = self._review_events(session, retraction_id)
+        if self._review_state(events) == "completed":
+            raise ValueError("This retraction's clinical review is already completed.")
+        user = self._query_one(
+            "SELECT disabled FROM users WHERE org_id = %s AND user_id = %s", (session.org_id, assignee_id)
+        )
+        if user is None:
+            raise NotFoundError(f"No such user in this organisation: {assignee_id}")
+        if user[0]:
+            raise ValueError("A disabled user cannot be assigned as the reviewer.")
+        if "Approver" not in {a.role for a in self._user_roles_rows(session, target_user_id=assignee_id)}:
+            raise ValueError("The assigned reviewer must hold the Approver role.")
+        if assignee_id == retracted_by:
+            raise TwoPersonApprovalError(
+                "The clinical review of a retraction cannot be assigned to the person who made the retraction."
+            )
+        now = self._clock.now()
+        if not any(e[0] == "opened" for e in events):
+            self._execute(
+                "INSERT INTO retraction_review_events (org_id, id, retraction_id, event, actor_id, recorded_at) "
+                "VALUES (%s, %s, %s, 'opened', %s, %s)",
+                (session.org_id, uuid.uuid4(), retraction_id, session.user_id, now),
+            )
+        event_id = uuid.uuid4()
+        self._execute(
+            "INSERT INTO retraction_review_events (org_id, id, retraction_id, event, assignee_id, note, actor_id, recorded_at) "
+            "VALUES (%s, %s, %s, 'assigned', %s, %s, %s, %s)",
+            (session.org_id, event_id, retraction_id, assignee_id, note, session.user_id, now),
+        )
+        return event_id
+
+    @auditable(
+        action="retraction_review_completed",
+        resource_type="retraction",
+        resource_id_param="retraction_id",
+        requires_session=True,
+        auditable=True,
+        reason="RPT-04: the assigned reviewer records the outcome of the clinical review of a retraction",
+        details_builder=lambda params, result: {
+            "retraction_id": str(params.get("retraction_id")),
+            "outcome": params.get("outcome"),
+        },
+    )
+    @transactional
+    def complete_retraction_review(
+        self, session: Session, retraction_id: uuid.UUID, outcome: str, note: str
+    ) -> uuid.UUID:
+        """
+        FOUNDER DECISION (RPT-04): the ASSIGNED reviewer (and nobody else) records the outcome (`confirmed`,
+        `confirmed_with_follow_up`, `not_confirmed`) and notes. The reviewer's identity and the time are the event's actor and
+        timestamp; once recorded it is final and the history is kept. Never by the person who made the retraction.
+        """
+        self._require_role(session, "Approver")
+        _bound_text(note, "note", FREE_TEXT_MAX)
+        if outcome not in self._REVIEW_OUTCOMES:
+            raise ValueError(f"outcome must be one of: {', '.join(self._REVIEW_OUTCOMES)}.")
+        if not note or not note.strip():
+            raise ValueError("Review notes are required.")
+        retracted_by = self._lock_retraction_for_review(session, retraction_id)
+        events = self._review_events(session, retraction_id)
+        if self._review_state(events) == "completed":
+            raise ValueError("This retraction's clinical review is already completed.")
+        assigned = [e for e in events if e[0] == "assigned"]
+        if not assigned:
+            raise ValueError("A reviewer must be assigned before the review can be completed.")
+        if assigned[-1][1] != session.user_id:
+            raise NotAssignedReviewerError("Only the reviewer assigned to this retraction may complete its review.")
+        if session.user_id == retracted_by:
+            raise TwoPersonApprovalError("The person who made a retraction cannot complete its clinical review.")
+        event_id = uuid.uuid4()
+        self._execute(
+            "INSERT INTO retraction_review_events (org_id, id, retraction_id, event, outcome, note, actor_id, recorded_at) "
+            "VALUES (%s, %s, %s, 'completed', %s, %s, %s, %s)",
+            (session.org_id, event_id, retraction_id, outcome, note, session.user_id, self._clock.now()),
+        )
+        return event_id
+
+    @auditable(
+        action="retraction_reviews_listed",
+        resource_type="retraction",
+        requires_session=True,
+        auditable=False,
+        reason="read is not a resource action: listing the post-retraction review worklist writes nothing",
+    )
+    @transactional
+    def list_retraction_reviews(
+        self, session: Session, *, state: str = "open", limit: Any = None, offset: Any = None
+    ) -> list[dict[str, Any]]:
+        """RPT-04: the worklist of post-retraction clinical reviews (state: open = not completed, all, pending_assignment,
+        assigned, completed). Every retraction is listed, including ones made before the review stage existed."""
+        self._require_any_role(session, ("Approver", "Administrator", "Auditor"))
+        if state not in self._REVIEW_STATES:
+            raise ValueError(f"state must be one of: {', '.join(self._REVIEW_STATES)}.")
+        lim, off = self._staff_page(limit, offset)
+        rows = self._query(
+            "SELECT rt.id, rt.report_id, rt.retracted_at, rt.retracted_by, "
+            "  (SELECT e.assignee_id FROM retraction_review_events e WHERE e.org_id = rt.org_id AND e.retraction_id = rt.id "
+            "     AND e.event = 'assigned' AND e.tombstoned_at IS NULL ORDER BY e.recorded_at DESC, e.id DESC LIMIT 1), "
+            "  EXISTS (SELECT 1 FROM retraction_review_events e WHERE e.org_id = rt.org_id AND e.retraction_id = rt.id "
+            "     AND e.event = 'assigned' AND e.tombstoned_at IS NULL), "
+            "  c.actor_id, c.recorded_at, c.outcome "
+            "FROM report_retractions rt "
+            "LEFT JOIN retraction_review_events c ON c.org_id = rt.org_id AND c.retraction_id = rt.id "
+            "  AND c.event = 'completed' AND c.tombstoned_at IS NULL "
+            "WHERE rt.org_id = %s AND rt.tombstoned_at IS NULL ORDER BY rt.retracted_at, rt.id",
+            (session.org_id,),
+        )
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            current = "completed" if r[7] else "assigned" if r[5] else "pending_assignment"
+            if state == "open" and current == "completed":
+                continue
+            if state in ("pending_assignment", "assigned", "completed") and current != state:
+                continue
+            out.append(
+                {
+                    "retraction_id": r[0],
+                    "report_id": r[1],
+                    "retracted_at": r[2],
+                    "retracted_by": r[3],
+                    "status": current,
+                    "assigned_reviewer_id": r[4],
+                    "reviewed_by": r[6],
+                    "reviewed_at": r[7],
+                    "outcome": r[8],
+                }
+            )
+        return out[off : off + lim]
+
+    @auditable(
+        action="retraction_review_history_read",
+        resource_type="retraction",
+        resource_id_param="retraction_id",
+        requires_session=True,
+        auditable=False,
+        reason="read is not a resource action: reading the review history of a retraction writes nothing",
+    )
+    @transactional
+    def get_retraction_review_history(self, session: Session, retraction_id: uuid.UUID) -> dict[str, Any]:
+        """RPT-04: the whole life of one retraction's clinical review, oldest first: opened, every assignment, the completion
+        (reviewer, time, outcome, notes). Nothing is ever removed from it."""
+        self._require_any_role(session, ("Approver", "Administrator", "Auditor"))
+        found = self._query_one(
+            "SELECT 1 FROM report_retractions WHERE org_id = %s AND id = %s AND tombstoned_at IS NULL",
+            (session.org_id, retraction_id),
+        )
+        if found is None:
+            raise NotFoundError(f"Retraction {retraction_id} not found")
+        events = self._review_events(session, retraction_id)
+        return {
+            "retraction_id": retraction_id,
+            "status": self._review_state(events),
+            "events": [
+                {
+                    "event": e[0],
+                    "assignee_id": e[1],
+                    "outcome": e[2],
+                    "note": e[3],
+                    "actor_id": e[4],
+                    "recorded_at": e[5],
+                }
+                for e in events
+            ],
+        }
+
+    # ── RPT-01: the FINAL signed report is generated server-side, after sign-off, and stored byte for byte ──
+
+    # kind (as served and as named in routes) -> the column prefix in report_final_artifacts. D-07: the bytes are in the object store;
+    # the row holds, per kind, `<prefix>_key`, `<prefix>_version_id`, `<prefix>_size` and `<prefix>_sha256`.
+    _FINAL_KINDS = {
+        "results-json": "results_json",
+        "full-pdf": "full_pdf",
+        "short-pdf": "short_pdf",
+    }
+
+    # D-07 (founder decision, fail closed): a report may not be delivered to any consumer unless its final signed artefact exists,
+    # is stored, and verifies. This switch is the ONE place that rule can be turned off, and it exists for exactly one purpose: the
+    # many older tests that exercise OTHER properties of release (consent, retraction, supersession, who may release) without ever
+    # producing a final artefact. `clinical/tests/conftest.py` turns it off for them and ONLY for them; any test marked
+    # `final_artifact_gate` runs with it on, and `test_stab_d07_final_artifact_gate.py` proves production leaves it on.
+    _ENFORCE_FINAL_ARTIFACT_GATE = True
+
+    def _artifact_settings(self) -> tuple[Any, int]:
+        """The configured immutable store and the staging retention period, or ArtifactStoreNotConfigured. Nothing is defaulted."""
+        from clinical import artifact_store as astore
+
+        store, days = self._artifact_store_injected, self._artifact_staging_days_injected
+        if store is None:
+            settings = astore.cached_settings_from_environment()
+            if settings is None:
+                raise astore.ArtifactStoreNotConfigured(
+                    "no final-artefact object store is configured (set CLINICAL_ARTIFACT_STORE and its required settings)"
+                )
+            store = settings.store
+            days = days if days is not None else settings.staging_retention_days
+        if days is None or days <= 0:
+            raise astore.ArtifactStoreNotConfigured("the staging retention period for final artefacts is not configured")
+        return store, days
+
+    @auditable(
+        action="final_report_renderer_checked",
+        resource_type="report",
+        requires_session=True,
+        auditable=False,
+        reason="read is not a resource action: asking whether the server can generate the final report writes nothing",
+    )
+    def final_report_renderer_available(self, session: Session) -> bool:
+        """RPT-01 / D-07: can this service generate AND STORE the final signed report? True only when the renderer can run AND the
+        immutable object store is fully configured. A sign-off tool asks BEFORE it approves anything, so a report is never approved
+        into a state it cannot be finalised from (the RPT-08 lesson)."""
+        self._require_role(session, "Approver")
+        from clinical import artifact_store as astore
+        from clinical import final_report
+
+        try:
+            self._artifact_settings()
+        except astore.ArtifactStoreNotConfigured:
+            return False
+        return final_report.renderer_available()
+
+    _FINAL_COLUMNS = (
+        "id, document_sha256, content_hash, store_id, lock_mode, retain_until_initial, "
+        "results_json_sha256, results_json_size, full_pdf_sha256, full_pdf_size, short_pdf_sha256, short_pdf_size, "
+        "renderer_version, rendered_by, rendered_at, verified_at"
+    )
+
+    def _final_record(self, session: Session, report_id: uuid.UUID) -> Optional[dict[str, Any]]:
+        row = self._query_one(
+            f"SELECT {self._FINAL_COLUMNS} "  # noqa: S608 -- a constant column list
+            "FROM report_final_artifacts WHERE org_id = %s AND report_id = %s AND tombstoned_at IS NULL",
+            (session.org_id, report_id),
+        )
+        if row is None:
+            return None
+        return {
+            "id": row[0],
+            "report_id": report_id,
+            "document_sha256": row[1],
+            "content_hash": row[2],
+            "store_id": row[3],
+            "lock_mode": row[4],
+            "retain_until_initial": row[5],
+            "results_json_sha256": row[6],
+            "results_json_size": row[7],
+            "full_pdf_sha256": row[8],
+            "full_pdf_size": row[9],
+            "short_pdf_sha256": row[10],
+            "short_pdf_size": row[11],
+            "renderer_version": row[12],
+            "rendered_by": row[13],
+            "rendered_at": row[14],
+            "verified_at": row[15],
+        }
+
+    def _final_refs(self, session: Session, report_id: uuid.UUID) -> Optional[dict[str, dict[str, Any]]]:
+        """kind -> {key, version_id, size, sha256} for the report's stored final artefacts, or None when there is no row."""
+        columns = ", ".join(
+            f"{p}_key, {p}_version_id, {p}_size, {p}_sha256" for p in self._FINAL_KINDS.values()
+        )
+        row = self._query_one(
+            f"SELECT {columns}, store_id, content_hash "  # noqa: S608 -- names from a constant mapping
+            "FROM report_final_artifacts WHERE org_id = %s AND report_id = %s AND tombstoned_at IS NULL",
+            (session.org_id, report_id),
+        )
+        if row is None:
+            return None
+        refs: dict[str, dict[str, Any]] = {}
+        for index, kind in enumerate(self._FINAL_KINDS):
+            base = index * 4
+            refs[kind] = {
+                "key": row[base],
+                "version_id": row[base + 1],
+                "size": int(row[base + 2]),
+                "sha256": row[base + 3],
+            }
+        refs["_meta"] = {"store_id": row[12], "content_hash": row[13]}
+        return refs
+
+    def _final_artifact_object_prefix(self, org_id: uuid.UUID) -> str:
+        return f"final/{org_id}/"
+
+    # RPT-02 (founder decision: the signed report carries the PLATFORM SAMPLE ID and an approved privacy-preserving patient
+    # identifier, never the full name). OFF unless this environment variable is truthy: printing a new identifier on a signed
+    # clinical document changes what a clinician reads, so it is enabled only after Clinical review (as for PIPE-08). Only the
+    # platform sample id is implemented here. The PATIENT identifier is NOT: its format is the external approval (Clinical and
+    # Legal/Privacy) that has not been given, so nothing is derived, guessed or printed for it.
+    PLATFORM_SAMPLE_ID_ENV = "CLINICAL_REPORT_PLATFORM_SAMPLE_ID"
+
+    @classmethod
+    def _platform_sample_id_enabled(cls) -> bool:
+        return os.environ.get(cls.PLATFORM_SAMPLE_ID_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+    def _final_report_identity(self, session: Session, interpretation_id: uuid.UUID) -> Dict[str, str]:
+        """The identity block of the final report's input: `{}` while the switch is off (the report is then exactly what it was
+        before RPT-02); with it on, the platform sample id the interpretation's own VCF was sequenced from. If the switch is on
+        and that sample cannot be resolved, the act REFUSES rather than finalise a report that silently lacks the identifier the
+        deployment asked for."""
+        if not self._platform_sample_id_enabled():
+            return {}
+        row = self._query_one(
+            "SELECT sr.sample_id FROM interpretations i "
+            "JOIN vcfs v ON v.org_id = i.org_id AND v.id = i.vcf_id "
+            "JOIN sequencing_runs sr ON sr.org_id = v.org_id AND sr.id = v.sequencing_run_id "
+            "WHERE i.org_id = %s AND i.id = %s",
+            (session.org_id, interpretation_id),
+        )
+        if row is None or row[0] is None:
+            raise ValueError(
+                f"{self.PLATFORM_SAMPLE_ID_ENV} is on but the platform sample of this interpretation cannot be resolved; "
+                "the final report is not generated."
+            )
+        return {"platform_sample_id": str(row[0])}
+
+    @auditable(
+        action="final_report_generated",
+        resource_type="report",
+        resource_id_param="report_id",
+        requires_session=True,
+        auditable=True,
+        reason="RPT-01: the final signed report (results JSON and both PDFs) is generated server-side after sign-off and stored",
+        details_builder=lambda params, result: {
+            "report_id": str(params.get("report_id")),
+            "created": bool(result.get("created")) if isinstance(result, dict) else None,
+        },
+    )
+    @transactional
+    def finalise_report(self, session: Session, report_id: uuid.UUID) -> dict[str, Any]:
+        """
+        FOUNDER DECISION (RPT-01): AFTER sign-off, the server generates the final signed report with the approval stamp (the
+        results JSON and the full and short PDFs), stores the EXACT bytes and their SHA-256, and from then on every presented
+        or downloaded copy is those bytes. Only the Approver who signed may trigger it; the report must be approved or released,
+        not retracted, and its seal must still verify. IDEMPOTENT: a second call returns the stored record and never renders
+        again, so the stored bytes can never be replaced.
+
+        Inputs are only what the server holds: the stored run document, the UPHELD disagreements (RPT-06) layered as overrides,
+        the signer's own identity record and the server's approval time. The canonical pre-sign-off hash (`document_sha256`) is
+        recomputed from the stored document here and kept beside the final-file hashes: two distinct integrity records.
+        Raises FinalReportRendererUnavailable / FinalReportRenderFailed (nothing stored) when the renderer cannot run.
+        """
+        from clinical import final_report
+        from clinical.report_binding import document_binding_sha256
+
+        self._require_role(session, "Approver")
+        report = self._query_one(
+            "SELECT interpretation_id, state, approver_id, approved_at, content_hash FROM reports "
+            "WHERE id = %s AND org_id = %s FOR UPDATE",
+            (report_id, session.org_id),
+        )
+        if report is None:
+            raise NotFoundError(f"Report {report_id} not found")
+        interpretation_id, state, approver_id, approved_at, sealed_hash = report
+        if state not in ("approved", "released"):
+            raise ValueError(f"Report is in '{state}' state: the final report is generated after approval.")
+        if approver_id != session.user_id:
+            raise AuthorizationError("Only the Approver who signed the report can generate its final report.")
+        existing = self._final_record(session, report_id)
+        if existing is not None:
+            return {**existing, "created": False}
+        if self._read_retraction_row(session, report_id) is not None:
+            raise ValueError("A retracted report's final report cannot be generated after the retraction.")
+        if not self.verify_report_integrity(session, report_id):
+            raise ValueError("The report's seal no longer verifies; its final report is not generated.")
+
+        doc_row = self._query_one(
+            "SELECT run_document FROM interpretations WHERE org_id = %s AND id = %s",
+            (session.org_id, interpretation_id),
+        )
+        document = doc_row[0]
+        if isinstance(document, (str, bytes)):
+            document = json.loads(document)
+        document_sha256 = document_binding_sha256(document)
+
+        upheld = self._query(
+            'SELECT c.variant_key, c.classification, c.reason, u.email, c."timestamp" '
+            "FROM reviewer_claims c "
+            "JOIN claim_resolutions r ON r.org_id = c.org_id AND r.claim_id = c.id AND r.action = 'resolved' "
+            "  AND r.outcome = 'claim_upheld' AND r.tombstoned_at IS NULL "
+            "LEFT JOIN users u ON u.org_id = c.org_id AND u.user_id = c.actor_id "
+            "WHERE c.org_id = %s AND c.report_id = %s AND c.claim_type = 'disagree' AND c.tombstoned_at IS NULL "
+            'ORDER BY c."timestamp", c.id',
+            (session.org_id, report_id),
+        )
+        signer = self.get_signing_identity(session, approver_id)
+        identity = self._final_report_identity(session, interpretation_id)
+        payload = {
+            "document": document,
+            "overrides": [
+                {
+                    "variant_key": u[0],
+                    "new_classification": u[1],
+                    "reason": u[2],
+                    "clinician": u[3] or "",
+                    "timestamp": u[4].isoformat() if hasattr(u[4], "isoformat") else str(u[4]),
+                }
+                for u in upheld
+            ],
+            "signer": {
+                "full_name": signer["full_name"],
+                "registration_number": signer["registration_number"],
+                "hospital": signer["hospital"],
+                "user_id": str(approver_id),
+            },
+            "reviewed_at": approved_at.isoformat(),
+            # the status NOW (a re-analysis or amendment that exists already); an unreadable record refuses the whole act
+            "revision": self.get_report_revision(session, report_id, as_at_signoff=True),
+        }
+        if identity:
+            payload["identity"] = identity
+        rendered = final_report.render_final_report(payload)
+
+        # D-07: OBJECT FIRST, ROW SECOND. Each file is written to the immutable store with a lock and then READ BACK BY VERSION ID
+        # and re-hashed here (`verified_put`); only when all three verify is the single row inserted. A crash or a store fault
+        # before the insert leaves unreferenced, content-addressed objects (harmless; the reconciler reports them) and NO row, so
+        # a committed row can never point at missing or wrong bytes. The store cannot be asked to delete or overwrite anything.
+        from datetime import timedelta
+
+        from clinical import artifact_store as astore
+
+        store, staging_days = self._artifact_settings()
+        written_at = self._clock.now()
+        retain_until = written_at + timedelta(days=staging_days)
+        files = {
+            "results-json": rendered.results_json,
+            "full-pdf": rendered.full_pdf,
+            "short-pdf": rendered.short_pdf,
+        }
+        stored: dict[str, Any] = {}
+        for kind, data in files.items():
+            digest = hashlib.sha256(data).hexdigest()
+            key = f"{self._final_artifact_object_prefix(session.org_id)}{report_id}/{kind}/{digest}"
+            stored[kind] = astore.verified_put(store, key, data, retain_until)
+        # a hold placed on this report before its artefacts existed must cover them from the moment they exist
+        if self._report_has_active_legal_hold(session, report_id):
+            for ref in stored.values():
+                store.set_legal_hold(ref.key, ref.version_id, True)
+
+        record_id = uuid.uuid4()
+        self._execute(
+            "INSERT INTO report_final_artifacts (org_id, id, report_id, document_sha256, content_hash, store_id, lock_mode, "
+            "retain_until_initial, "
+            "results_json_key, results_json_version_id, results_json_size, results_json_sha256, "
+            "full_pdf_key, full_pdf_version_id, full_pdf_size, full_pdf_sha256, "
+            "short_pdf_key, short_pdf_version_id, short_pdf_size, short_pdf_sha256, "
+            "renderer_version, rendered_by, rendered_at, verified_at) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                session.org_id,
+                record_id,
+                report_id,
+                document_sha256,
+                sealed_hash,
+                stored["full-pdf"].store_id,
+                stored["full-pdf"].lock_mode,
+                retain_until,
+                stored["results-json"].key,
+                stored["results-json"].version_id,
+                stored["results-json"].size,
+                stored["results-json"].sha256,
+                stored["full-pdf"].key,
+                stored["full-pdf"].version_id,
+                stored["full-pdf"].size,
+                stored["full-pdf"].sha256,
+                stored["short-pdf"].key,
+                stored["short-pdf"].version_id,
+                stored["short-pdf"].size,
+                stored["short-pdf"].sha256,
+                rendered.renderer_version,
+                session.user_id,
+                written_at,
+                self._clock.now(),
+            ),
+        )
+        return {**(self._final_record(session, report_id) or {}), "created": True}
+
+    @auditable(
+        action="final_report_read",
+        resource_type="report",
+        resource_id_param="report_id",
+        requires_session=True,
+        auditable=False,
+        reason="read is not a resource action: reading the integrity record of a final report writes nothing",
+    )
+    def get_final_report_record(self, session: Session, report_id: uuid.UUID) -> Optional[dict[str, Any]]:
+        """RPT-01: the hashes of the stored final artefacts and the canonical pre-sign-off document hash (no bytes), or None."""
+        self._require_any_role(session, ("Interpreter", "Approver", "Auditor", "Administrator"))
+        return self._final_record(session, report_id)
+
+    @auditable(
+        action="final_report_downloaded",
+        resource_type="report",
+        resource_id_param="report_id",
+        requires_session=True,
+        auditable=True,
+        reason="RPT-01: a final signed artefact was served; what is served is exactly the stored bytes",
+        details_builder=lambda params, result: {"report_id": str(params.get("report_id")), "kind": params.get("kind")},
+    )
+    def get_final_report_artifact(self, session: Session, report_id: uuid.UUID, kind: str) -> tuple[bytes, str]:
+        """RPT-01: the exact stored bytes of one final artefact (`results-json`, `full-pdf`, `short-pdf`) and their SHA-256,
+        re-verified on every read. Raises NotFoundError when none is stored and FinalReportIntegrityError (nothing served) when
+        the stored bytes no longer hash to the stored hash."""
+        self._require_any_role(session, ("Interpreter", "Approver", "Auditor", "Administrator"))
+        if kind not in self._FINAL_KINDS:
+            raise ValueError(f"kind must be one of: {', '.join(self._FINAL_KINDS)}.")
+        from clinical import artifact_store as astore
+
+        refs = self._final_refs(session, report_id)
+        if refs is None:
+            raise NotFoundError(f"No final report is stored for report {report_id}")
+        # RPT-13 (a)/(b): a retracted report's artefact is never served again, on the very next request, whoever asks. The original
+        # bytes stay in the immutable store untouched; the audit-only reader (`get_retracted_final_report_for_audit`) is the one
+        # path that can still read them.
+        if self._read_retraction_row(session, report_id) is not None:
+            raise ReportRetractedError(RETRACTED_REPORT_REFUSAL)
+        ref = refs[kind]
+        store, _days = self._artifact_settings()
+        try:
+            # D-07: read exactly the recorded VERSION and prove it is the recorded bytes before one byte leaves this method
+            data = astore.verified_read(store, ref["key"], ref["version_id"], ref["sha256"], ref["size"])
+        except (astore.ArtifactObjectCorrupt, astore.ArtifactObjectMissing) as exc:
+            raise FinalReportIntegrityError(
+                f"the stored {kind} of report {report_id} is missing or does not match its recorded hash"
+            ) from exc
+        return data, ref["sha256"]
+
+    @auditable(
+        action="retracted_final_report_audit_read",
+        resource_type="report",
+        resource_id_param="report_id",
+        requires_session=True,
+        auditable=True,
+        reason="RPT-13: the original signed bytes of a RETRACTED report were read for internal audit (never an export)",
+        details_builder=lambda params, result: {"report_id": str(params.get("report_id")), "kind": params.get("kind")},
+    )
+    def get_retracted_final_report_for_audit(self, session: Session, report_id: uuid.UUID, kind: str) -> dict[str, Any]:
+        """
+        RPT-13 (d): the AUDIT-ONLY read path. A retracted report's artefacts are refused everywhere else (`get_final_report_artifact`
+        answers `ReportRetractedError`); nothing is deleted or altered, so internal audit can still read the ORIGINAL signed bytes and
+        check their hash. Auditor or Administrator only; every read is audited; the answer is marked RETRACTED / WITHDRAWN and is
+        an envelope (`status`, `audit_only`, `notice`, the hash and the bytes), not a document a consumer could import. It serves
+        ONLY a report that IS retracted (a live report is read through the normal route, which is the one that delivers it). The bytes
+        are read at the recorded store version and re-hashed here, exactly as the normal path does: a mismatch is
+        `FinalReportIntegrityError` and nothing is served.
+        """
+        self._require_any_role(session, ("Auditor", "Administrator"))
+        if kind not in self._FINAL_KINDS:
+            raise ValueError(f"kind must be one of: {', '.join(self._FINAL_KINDS)}.")
+        from clinical import artifact_store as astore
+
+        retraction = self._read_retraction_row(session, report_id)
+        if retraction is None:
+            if self._query_one("SELECT 1 FROM reports WHERE id = %s AND org_id = %s", (report_id, session.org_id)) is None:
+                raise NotFoundError(f"Report {report_id} not found")
+            raise ValueError("This report is not retracted: the audit-only path serves retracted reports only.")
+        refs = self._final_refs(session, report_id)
+        if refs is None:
+            raise NotFoundError(f"No final report is stored for report {report_id}")
+        ref = refs[kind]
+        store, _days = self._artifact_settings()
+        try:
+            data = astore.verified_read(store, ref["key"], ref["version_id"], ref["sha256"], ref["size"])
+        except (astore.ArtifactObjectCorrupt, astore.ArtifactObjectMissing) as exc:
+            raise FinalReportIntegrityError(
+                f"the stored {kind} of report {report_id} is missing or does not match its recorded hash"
+            ) from exc
+        return {
+            "status": "RETRACTED",
+            "audit_only": True,
+            "notice": RETRACTED_AUDIT_COPY_NOTICE,
+            "report_id": report_id,
+            "kind": kind,
+            "retracted_at": retraction[1],
+            "sha256": ref["sha256"],
+            "size": len(data),
+            "data": data,
+        }
+
+    # ── D-07: FAIL CLOSED. No delivery of a report without a verified final signed artefact ──
+
+    def _require_final_artifact_verified(self, session: Session, report_id: uuid.UUID, content_hash: Optional[str]) -> None:
+        """A report may not be delivered to a patient, the portal, a LIMS or any external recipient unless (1) a final signed artefact
+        row exists, (2) it belongs to the content that was approved (the same seal), (3) all three stored objects are READ BACK from
+        the immutable store at their recorded version and match their recorded SHA-256 and size. Any failure, including a store that
+        cannot be reached, REFUSES the release: an artefact that cannot be proved is not released. Raises FinalArtifactNotReadyError.
+        A draft or incomplete artefact never counts: the row is only ever inserted after all three objects verified."""
+        if not self._ENFORCE_FINAL_ARTIFACT_GATE:
+            return
+        from clinical import artifact_store as astore
+
+        refs = self._final_refs(session, report_id)
+        if refs is None:
+            raise FinalArtifactNotReadyError(
+                f"Report {report_id} has no stored final signed artefact; it is not released. Generate it first "
+                "(the Approver who signed it can do so)."
+            )
+        if content_hash is not None and refs["_meta"]["content_hash"] != content_hash:
+            raise FinalArtifactNotReadyError(
+                f"The final artefact stored for report {report_id} was rendered from different content than the approved report; "
+                "it is not released."
+            )
+        try:
+            store, _days = self._artifact_settings()
+        except astore.ArtifactStoreNotConfigured as exc:
+            raise FinalArtifactNotReadyError(f"The artefact store is not configured, so the report cannot be verified: {exc}") from exc
+        for kind in self._FINAL_KINDS:
+            ref = refs[kind]
+            try:
+                astore.verified_read(store, ref["key"], ref["version_id"], ref["sha256"], ref["size"])
+            except astore.ArtifactObjectMissing as exc:
+                raise FinalArtifactNotReadyError(f"The stored {kind} of report {report_id} is missing; it is not released.") from exc
+            except astore.ArtifactObjectCorrupt as exc:
+                raise FinalArtifactNotReadyError(
+                    f"The stored {kind} of report {report_id} does not match its recorded hash; it is not released."
+                ) from exc
+            except astore.ArtifactStoreError as exc:
+                raise FinalArtifactNotReadyError(
+                    f"The stored {kind} of report {report_id} could not be verified ({type(exc).__name__}); it is not released."
+                ) from exc
+
+    def _extend_final_artifact_retention(self, session: Session, report_id: uuid.UUID, released_at: Any) -> None:
+        """D-07 + ruling D3 (the retention clock starts at release): at the FIRST release the objects' retain-until date is EXTENDED to
+        `first release + the report's own retention_days`. Extension only, never shortening (the store refuses a shorter date). A report
+        with no recorded retention_days (a row written outside this class) cannot be given a retention date and is not released."""
+        if not self._ENFORCE_FINAL_ARTIFACT_GATE:
+            return
+        from datetime import timedelta
+
+        from clinical import artifact_store as astore
+
+        already = self._query_one(
+            "SELECT 1 FROM release_events WHERE org_id = %s AND report_id = %s LIMIT 1", (session.org_id, report_id)
+        )
+        if already is not None:
+            return
+        row = self._query_one(
+            "SELECT retention_days FROM reports WHERE org_id = %s AND id = %s", (session.org_id, report_id)
+        )
+        if row is None or row[0] is None:
+            raise FinalArtifactNotReadyError(
+                f"Report {report_id} has no recorded retention period, so its final artefact cannot be given a retention date; "
+                "it is not released."
+            )
+        target = released_at + timedelta(days=int(row[0]))
+        refs = self._final_refs(session, report_id) or {}
+        store, _days = self._artifact_settings()
+        try:
+            for kind in self._FINAL_KINDS:
+                ref = refs[kind]
+                head = store.head(ref["key"], ref["version_id"])
+                if head.retain_until is None or head.retain_until < target:
+                    store.extend_retention(ref["key"], ref["version_id"], target)
+        except astore.ArtifactStoreError as exc:
+            raise FinalArtifactNotReadyError(
+                f"The retention of report {report_id}'s final artefact could not be extended ({type(exc).__name__}); it is not released."
+            ) from exc
+
+    # ── D-07: legal holds on final signed artefacts (migration 0020) ──
+
+    LEGAL_HOLD_ROLE = "Legal and Privacy"
+
+    def _report_has_active_legal_hold(self, session: Session, report_id: uuid.UUID) -> bool:
+        row = self._query_one(
+            "SELECT 1 FROM report_legal_hold_events p WHERE p.org_id = %s AND p.report_id = %s AND p.event = 'placed' "
+            "AND NOT EXISTS (SELECT 1 FROM report_legal_hold_events r WHERE r.org_id = p.org_id AND r.hold_id = p.hold_id "
+            "                AND r.event = 'released') LIMIT 1",
+            (session.org_id, report_id),
+        )
+        return row is not None
+
+    def _hold_events(self, session: Session, hold_id: uuid.UUID) -> list[tuple[Any, ...]]:
+        return self._query(
+            "SELECT event, actor_id, recorded_at, reason, scope, reference, report_id FROM report_legal_hold_events "
+            "WHERE org_id = %s AND hold_id = %s "
+            "ORDER BY recorded_at, CASE event WHEN 'placed' THEN 1 WHEN 'release_requested' THEN 2 "
+            "WHEN 'release_declined' THEN 3 ELSE 4 END, id",
+            (session.org_id, hold_id),
+        )
+
+    @staticmethod
+    def _hold_status(events: list[tuple[Any, ...]]) -> str:
+        """in_force | release_requested | lifted: derived from the last event, never stored. ('lifted', not 'released': a hold's end
+        must not share a word with a REPORT's delivery state, which the retraction-composition scan reads as a delivery gate.)"""
+        if not events:
+            return "unknown"
+        last = events[-1][0]
+        return {"placed": "in_force", "release_declined": "in_force", "release_requested": "release_requested", "released": "lifted"}[
+            last
+        ]
+
+    def _mirror_legal_hold_to_store(self, session: Session, report_id: uuid.UUID, on: bool) -> None:
+        """Set or clear the store's legal hold on the report's final artefact versions (when it has any). A store failure raises, and the
+        enclosing transaction rolls the database event back, so the record and the store cannot disagree in the UNSAFE direction."""
+        refs = self._final_refs(session, report_id)
+        if refs is None:
+            return
+        store, _days = self._artifact_settings()
+        for kind in self._FINAL_KINDS:
+            store.set_legal_hold(refs[kind]["key"], refs[kind]["version_id"], on)
+
+    @auditable(
+        action="legal_hold_placed",
+        resource_type="report",
+        resource_id_param="report_id",
+        requires_session=True,
+        auditable=True,
+        reason="D-07: a legal hold suspends deletion of a report's final signed artefacts; who placed it, why and on what scope is the record",
+        details_builder=lambda params, result: {"report_id": str(params.get("report_id")), "hold_id": str(result) if result else None},
+    )
+    @transactional
+    def place_legal_hold(
+        self, session: Session, report_id: uuid.UUID, reason: str, scope: str, reference: Optional[str] = None
+    ) -> uuid.UUID:
+        """Place a legal hold on ONE report and so on its final signed artefacts. Only a person holding the Legal and Privacy role. The reason
+        and the scope are mandatory and recorded with the actor and the time. Returns the hold id."""
+        self._require_role(session, self.LEGAL_HOLD_ROLE)
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("A legal hold needs a reason.")
+        if not isinstance(scope, str) or not scope.strip():
+            raise ValueError("A legal hold needs a stated scope.")
+        found = self._query_one(
+            "SELECT 1 FROM reports WHERE org_id = %s AND id = %s FOR NO KEY UPDATE", (session.org_id, report_id)
+        )
+        if found is None:
+            raise NotFoundError(f"Report {report_id} not found")
+        hold_id = uuid.uuid4()
+        self._insert_hold_event(session, hold_id, report_id, "placed", reason, scope=scope, reference=reference)
+        self._mirror_legal_hold_to_store(session, report_id, True)
+        return hold_id
+
+    @auditable(
+        action="legal_hold_release_requested",
+        resource_type="legal_hold",
+        resource_id_param="hold_id",
+        requires_session=True,
+        auditable=True,
+        reason="D-07: releasing a hold needs a recorded request and, separately, an authorised review",
+        details_builder=lambda params, result: {"hold_id": str(params.get("hold_id"))},
+    )
+    @transactional
+    def request_legal_hold_release(self, session: Session, hold_id: uuid.UUID, reason: str) -> None:
+        self._require_role(session, self.LEGAL_HOLD_ROLE)
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("A release request needs a reason.")
+        events = self._hold_events(session, hold_id)
+        if not events:
+            raise NotFoundError(f"Legal hold {hold_id} not found")
+        if self._hold_status(events) != "in_force":
+            raise LegalHoldError(f"A release can only be requested for a hold that is in force with no request pending ({self._hold_status(events)}).")
+        self._insert_hold_event(session, hold_id, events[0][6], "release_requested", reason)
+
+    @auditable(
+        action="legal_hold_release_reviewed",
+        resource_type="legal_hold",
+        resource_id_param="hold_id",
+        requires_session=True,
+        auditable=True,
+        reason="D-07: the authorised review of a hold-release request; who authorised or declined it, and why, is the record",
+        details_builder=lambda params, result: {"hold_id": str(params.get("hold_id")), "authorised": bool(params.get("authorise"))},
+    )
+    @transactional
+    def review_legal_hold_release(self, session: Session, hold_id: uuid.UUID, authorise: bool, reason: str) -> None:
+        """The authorised review of a pending release request, by a DIFFERENT Legal and Privacy person than the requester (the database
+        refuses the same person). Authorising releases the hold and, when no other hold on the report is in force, clears the store's
+        legal hold; declining leaves the hold in force."""
+        self._require_role(session, self.LEGAL_HOLD_ROLE)
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("A review needs a reason.")
+        events = self._hold_events(session, hold_id)
+        if not events:
+            raise NotFoundError(f"Legal hold {hold_id} not found")
+        report_id = events[0][6]
+        self._query_one("SELECT 1 FROM reports WHERE org_id = %s AND id = %s FOR NO KEY UPDATE", (session.org_id, report_id))
+        events = self._hold_events(session, hold_id)
+        if self._hold_status(events) != "release_requested":
+            raise LegalHoldError(f"There is no pending release request to review ({self._hold_status(events)}).")
+        requester = [e for e in events if e[0] == "release_requested"][-1][1]
+        if requester == session.user_id:
+            raise LegalHoldError("A release must be reviewed by a different authorised person than the one who requested it.")
+        self._insert_hold_event(session, hold_id, report_id, "released" if authorise else "release_declined", reason)
+        if authorise and not self._report_has_active_legal_hold(session, report_id):
+            self._mirror_legal_hold_to_store(session, report_id, False)
+
+    def _insert_hold_event(
+        self,
+        session: Session,
+        hold_id: uuid.UUID,
+        report_id: uuid.UUID,
+        event: str,
+        reason: str,
+        scope: Optional[str] = None,
+        reference: Optional[str] = None,
+    ) -> None:
+        """One append-only event. The database's own guard trigger (migration 0020) re-checks the role, the order of events and that a
+        review is by a different person than the requester; a refusal from it becomes LegalHoldError."""
+        self._set_actor_context(session.user_id)  # the guard compares it with the actor recorded (defence in depth, not a boundary)
+        try:
+            self._execute(
+                "INSERT INTO report_legal_hold_events (org_id, id, hold_id, report_id, event, actor_id, recorded_at, reason, scope, "
+                "reference) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    session.org_id,
+                    uuid.uuid4(),
+                    hold_id,
+                    report_id,
+                    event,
+                    session.user_id,
+                    self._clock.now(),
+                    reason.strip(),
+                    scope.strip() if scope else None,
+                    (reference or "").strip() or None,
+                ),
+            )
+        except ImmutabilityViolationError as exc:
+            raise LegalHoldError(str(exc).splitlines()[0]) from exc
+
+    @auditable(
+        action="legal_hold_read",
+        resource_type="legal_hold",
+        requires_session=True,
+        auditable=False,
+        reason="read is not a resource action: listing legal holds writes nothing",
+    )
+    def list_legal_holds(self, session: Session, report_id: Optional[uuid.UUID] = None, in_force_only: bool = False) -> list[dict[str, Any]]:
+        """Every hold (optionally one report's, optionally only those still in force) with its derived status and full event history."""
+        self._require_any_role(session, (self.LEGAL_HOLD_ROLE, "Administrator", "Auditor"))
+        holds = self._query(
+            "SELECT DISTINCT hold_id FROM report_legal_hold_events WHERE org_id = %s AND (%s::uuid IS NULL OR report_id = %s)",
+            (session.org_id, report_id, report_id),
+        )
+        out = []
+        for (hold_id,) in holds:
+            events = self._hold_events(session, hold_id)
+            status = self._hold_status(events)
+            if in_force_only and status == "lifted":
+                continue
+            out.append(
+                {
+                    "hold_id": hold_id,
+                    "report_id": events[0][6],
+                    "status": status,
+                    "events": [
+                        {"event": e[0], "actor_id": e[1], "recorded_at": e[2], "reason": e[3], "scope": e[4], "reference": e[5]}
+                        for e in events
+                    ],
+                }
+            )
+        out.sort(key=lambda h: h["events"][0]["recorded_at"])
+        return out
+
+    # ── D-07: reconciliation: detect missing or corrupted objects, orphans, and a store that disagrees with the record ──
+
+    @auditable(
+        action="final_artifacts_reconciled",
+        resource_type="report",
+        requires_session=True,
+        auditable=True,
+        reason="D-07: a full read-back of the organisation's final artefacts is an integrity examination and is on the record",
+        details_builder=lambda params, result: {k: (len(v) if isinstance(v, list) else v) for k, v in (result or {}).items()}
+        if isinstance(result, dict)
+        else {},
+    )
+    def reconcile_final_artifacts(self, session: Session) -> dict[str, Any]:
+        """Compare what PostgreSQL records with what the store holds, for this organisation: every recorded object is read back and
+        re-hashed (`corrupt`, `missing`, `unavailable`); every object under the organisation's prefix that no row references is an
+        `orphan` (harmless, but reported); the store's legal-hold flag is compared with the hold state in the database
+        (`hold_mismatch`); and a released report's lock date is compared with its first release plus its retention
+        (`retention_short`). A clean organisation returns empty lists."""
+        self._require_any_role(session, ("Administrator", "Auditor"))
+        from datetime import timedelta
+
+        from clinical import artifact_store as astore
+
+        store, _days = self._artifact_settings()
+        rows = self._query(
+            "SELECT report_id FROM report_final_artifacts WHERE org_id = %s AND tombstoned_at IS NULL ORDER BY rendered_at, id",
+            (session.org_id,),
+        )
+        findings: dict[str, Any] = {"checked": 0, "missing": [], "corrupt": [], "unavailable": [], "orphans": [], "hold_mismatch": [], "retention_short": []}
+        referenced: set[tuple[str, str]] = set()
+        for (report_id,) in rows:
+            refs = self._final_refs(session, report_id)
+            if refs is None:
+                continue
+            findings["checked"] += 1
+            held = self._report_has_active_legal_hold(session, report_id)
+            first_release = self._query_one(
+                "SELECT MIN(r.released_at), MIN(rep.retention_days) FROM release_events r JOIN reports rep "
+                "ON rep.org_id = r.org_id AND rep.id = r.report_id WHERE r.org_id = %s AND r.report_id = %s",
+                (session.org_id, report_id),
+            )
+            for kind in self._FINAL_KINDS:
+                ref = refs[kind]
+                referenced.add((ref["key"], ref["version_id"]))
+                label = {"report_id": str(report_id), "kind": kind}
+                try:
+                    astore.verified_read(store, ref["key"], ref["version_id"], ref["sha256"], ref["size"])
+                except astore.ArtifactObjectMissing:
+                    findings["missing"].append(label)
+                    continue
+                except astore.ArtifactObjectCorrupt:
+                    findings["corrupt"].append(label)
+                    continue
+                except astore.ArtifactStoreError:
+                    findings["unavailable"].append(label)
+                    continue
+                try:
+                    head = store.head(ref["key"], ref["version_id"])
+                except astore.ArtifactStoreError:
+                    findings["unavailable"].append(label)
+                    continue
+                if head.legal_hold != held:
+                    findings["hold_mismatch"].append({**label, "database_hold": held, "store_hold": head.legal_hold})
+                if first_release and first_release[0] is not None and first_release[1] is not None and head.retain_until is not None:
+                    # whole seconds: S3 keeps a retain-until date to the second (W6/B7), so a sub-second difference is not a shortfall
+                    needed = (first_release[0] + timedelta(days=int(first_release[1]))).replace(microsecond=0)
+                    if head.retain_until < needed:
+                        findings["retention_short"].append({**label, "retain_until": head.retain_until.isoformat(), "needed": needed.isoformat()})
+        for key, version_id, _size in store.list_versions(self._final_artifact_object_prefix(session.org_id)):
+            if (key, version_id) not in referenced:
+                findings["orphans"].append({"key": key, "version_id": version_id})
+        return findings
+
+    # ── RPT-01: the document the server stores is the document the PDF was rendered from ──
+
+    def _stored_document_sha256(self, session: Session, report_id: uuid.UUID) -> str:
+        from clinical.report_binding import document_binding_sha256
+
+        row = self._query_one(
+            "SELECT i.run_document FROM reports r JOIN interpretations i ON i.org_id = r.org_id AND i.id = r.interpretation_id "
+            "WHERE r.org_id = %s AND r.id = %s",
+            (session.org_id, report_id),
+        )
+        if row is None:
+            raise NotFoundError(f"Report {report_id} not found")
+        document = row[0]
+        if isinstance(document, (str, bytes)):
+            document = json.loads(document)
+        return document_binding_sha256(document)
+
+    @auditable(
+        action="report_document_hash_read",
+        resource_type="report",
+        requires_session=True,
+        auditable=False,
+        reason="read is not a resource action: reading the canonical hash of the stored document writes nothing",
+    )
+    def get_report_document_sha256(self, session: Session, report_id: uuid.UUID) -> str:
+        """RPT-01: the canonical hash of the document the server stores for this report (what a sign-off must present)."""
+        self._require_any_role(session, ("Interpreter", "Approver", "Auditor", "Administrator"))
+        return self._stored_document_sha256(session, report_id)
+
+    def _require_document_binding(self, session: Session, report_id: uuid.UUID, presented: str) -> None:
+        import hmac
+
+        if not isinstance(presented, str) or not hmac.compare_digest(
+            presented.lower(), self._stored_document_sha256(session, report_id)
+        ):
+            raise ReportBindingMismatchError(
+                "The document this sign-off was prepared from is not the document the server stores for the report. "
+                "Nothing was approved; render the report again from the server's current document."
+            )
+
+    @auditable(
+        action="report_artifacts_recorded",
+        resource_type="report",
+        requires_session=True,
+        auditable=True,
+        resource_id_param="report_id",
+        reason="RPT-01: the hashes of the files presented at sign-off are recorded with the report",
+        details_builder=lambda params, result: {"report_id": str(params.get("report_id"))},
+    )
+    @transactional
+    def record_presented_artifacts(
+        self,
+        session: Session,
+        report_id: uuid.UUID,
+        *,
+        document_sha256: str,
+        results_json_sha256: str,
+        full_pdf_sha256: str,
+        short_pdf_sha256: str,
+    ) -> uuid.UUID:
+        """
+        RPT-01: record, once, the SHA-256 of the signed results JSON and of the full and short PDFs that were PRESENTED, next
+        to the document hash the server verifies again here. Only the Approver who signed the report may record them, and
+        only for an approved or released report. A second recording is refused (append-only).
+        """
+        self._require_role(session, "Approver")
+        report = self._query_one(
+            "SELECT state, approver_id FROM reports WHERE id = %s AND org_id = %s FOR UPDATE",
+            (report_id, session.org_id),
+        )
+        if report is None:
+            raise NotFoundError(f"Report {report_id} not found")
+        if report[0] not in ("approved", "released"):
+            raise ValueError(f"Report is in '{report[0]}' state: presented artifacts are recorded after approval.")
+        if report[1] != session.user_id:
+            raise AuthorizationError("Only the Approver who signed the report can record what was presented.")
+        self._require_document_binding(session, report_id, document_sha256)
+        hashes = {
+            "results_json_sha256": results_json_sha256,
+            "full_pdf_sha256": full_pdf_sha256,
+            "short_pdf_sha256": short_pdf_sha256,
+        }
+        for label, value in hashes.items():
+            if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value.lower()):
+                raise ValueError(f"{label} must be a SHA-256 in hexadecimal.")
+        final = self._query_one(
+            "SELECT results_json_sha256, full_pdf_sha256, short_pdf_sha256 FROM report_final_artifacts "
+            "WHERE org_id = %s AND report_id = %s AND tombstoned_at IS NULL",
+            (session.org_id, report_id),
+        )
+        if final is not None and (
+            results_json_sha256.lower(),
+            full_pdf_sha256.lower(),
+            short_pdf_sha256.lower(),
+        ) != tuple(final):
+            raise ValueError(
+                "The artefact hashes presented do not match the final artefacts the server generated and stored for "
+                "this report; what is presented must be those bytes."
+            )
+        artifact_id = uuid.uuid4()
+        try:
+            self._execute(
+                "INSERT INTO report_presented_artifacts (org_id, id, report_id, document_sha256, results_json_sha256, "
+                "full_pdf_sha256, short_pdf_sha256, recorded_at, recorded_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    session.org_id,
+                    artifact_id,
+                    report_id,
+                    document_sha256.lower(),
+                    results_json_sha256.lower(),
+                    full_pdf_sha256.lower(),
+                    short_pdf_sha256.lower(),
+                    self._clock.now(),
+                    session.user_id,
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001 -- narrowed immediately below
+            if self._is_unique_violation_of(exc, frozenset({"uk_report_presented_once"})):
+                raise ValueError("The presented artifacts of this report are already recorded.") from exc
+            raise
+        return artifact_id
+
+    @auditable(
+        action="presented_artifacts_verified",
+        resource_type="report",
+        requires_session=True,
+        auditable=False,
+        reason="read is not a resource action: comparing hashes against the recorded ones writes nothing",
+    )
+    def verify_presented_artifacts(
+        self,
+        session: Session,
+        report_id: uuid.UUID,
+        *,
+        results_json_sha256: Optional[str] = None,
+        full_pdf_sha256: Optional[str] = None,
+        short_pdf_sha256: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """RPT-01: compare file hashes a caller holds with the ones recorded at sign-off. `recorded` is False when nothing was
+        recorded (no claim of a match is made); otherwise `matches` says, per supplied file, whether it is exactly what was
+        presented, and `all_match` is True only when every supplied hash matches."""
+        self._require_any_role(session, ("Interpreter", "Approver", "Auditor", "Administrator"))
+        row = self._query_one(
+            "SELECT results_json_sha256, full_pdf_sha256, short_pdf_sha256 FROM report_presented_artifacts "
+            "WHERE org_id = %s AND report_id = %s AND tombstoned_at IS NULL",
+            (session.org_id, report_id),
+        )
+        if row is None:
+            return {"recorded": False, "matches": {}, "all_match": False}
+        stored = {"results_json_sha256": row[0], "full_pdf_sha256": row[1], "short_pdf_sha256": row[2]}
+        supplied = {
+            "results_json_sha256": results_json_sha256,
+            "full_pdf_sha256": full_pdf_sha256,
+            "short_pdf_sha256": short_pdf_sha256,
+        }
+        matches = {k: (v.lower() == stored[k]) for k, v in supplied.items() if isinstance(v, str)}
+        return {"recorded": True, "matches": matches, "all_match": bool(matches) and all(matches.values())}
+
+    def _require_approver_is_not_the_preparer(
+        self, session: Session, report_id: uuid.UUID, actor_id: uuid.UUID
+    ) -> None:
+        """
+        Mandatory two-person approval (founder decision, aligned with D-05): an Interpreter prepares, a SEPARATE Approver
+        reviews and signs.
+
+        The PREPARER of a report is whoever created it (`reports.created_by`) or recorded any reviewer claim on it
+        (`reviewer_claims.actor_id`, every claim kind -- the sole-signatory claim included). Both the identity recorded as
+        approver and the user acting in the session are checked, so a session cannot be used to record a colleague as
+        the approver of its own work either. Read-only; raises `TwoPersonApprovalError`, with the message and nothing
+        else (no identifier). Retraction is deliberately outside this rule (founder decision: immediate controlled safety
+        retraction is not delayed by the ordinary approval workflow).
+        """
+        row = self._query_one(
+            "SELECT 1 FROM reports r WHERE r.org_id = %s AND r.id = %s "
+            "AND (r.created_by = ANY(%s) "
+            "     OR EXISTS (SELECT 1 FROM reviewer_claims rc "
+            "                WHERE rc.org_id = r.org_id AND rc.report_id = r.id AND rc.actor_id = ANY(%s)))",
+            (session.org_id, report_id, [actor_id, session.user_id], [actor_id, session.user_id]),
+        )
+        if row is not None:
+            raise TwoPersonApprovalError(
+                "A report cannot be approved by the person who prepared it (created it or recorded a review claim on it). "
+                "A separate Approver must review and sign."
+            )
+
+    def _require_report_consent_and_order_active(self, session: Session, report_id: uuid.UUID) -> None:
+        """
+        FOUNDER DECISION (RPT-03). A report is not APPROVED or RELEASED after the consent that covered its order was withdrawn or
+        the order was cancelled. The engine result may still be recorded as a draft (that is the founder's wording); what is
+        stopped is a signed or patient-facing output. Reports already released keep their record (nothing here touches them), and a
+        report whose chain cannot be resolved is not blocked by this check. The message states the cause, never the identity.
+        """
+        row = self._query_one(
+            "SELECT o.state, c.withdrawn_at "
+            + self._REPORT_CHAIN_SQL
+            + "JOIN consents c ON c.org_id = o.org_id AND c.consent_id = o.consent_id "
+            "WHERE r.org_id = %s AND r.id = %s",
+            (session.org_id, report_id),
+        )
+        if row is None:
+            return
+        order_state, withdrawn_at = row
+        if order_state == "cancelled":
+            raise ConsentOrOrderBlocksReportError(
+                "The order for this report was cancelled; it cannot be approved or released."
+            )
+        if withdrawn_at is not None:
+            raise ConsentOrOrderBlocksReportError(
+                "Consent for this report was withdrawn; it cannot be approved or released."
+            )
+
+    def _report_patient_id(self, session: Session, report_id: uuid.UUID) -> Optional[uuid.UUID]:
+        row = self._query_one(
+            "SELECT o.patient_id " + self._REPORT_CHAIN_SQL + "WHERE r.org_id = %s AND r.id = %s",
+            (session.org_id, report_id),
+        )
+        return row[0] if row else None
+
     def _signing_identity_text(self, session: Session, user_id: uuid.UUID) -> str:
         """R1/R10's three fields, as the one string a banner prints for a person."""
         identity = self.get_signing_identity(session, user_id)
@@ -11702,8 +17639,15 @@ class DataAccess:
         reason="read is not a resource action; the amendment and re-analysis it reads are already audited",
     )
     @transactional
-    def get_report_revision(self, session: Session, report_id: uuid.UUID) -> dict[str, Any]:
+    def get_report_revision(
+        self, session: Session, report_id: uuid.UUID, *, as_at_signoff: bool = False
+    ) -> dict[str, Any]:
         """
+        `as_at_signoff` (RPT-01): the status the SIGNED document must state, which is read with the unissued basis (a re-analysis
+        made any time after the report was created counts), exactly as the sign-off tool read it BEFORE approving. Without it,
+        once the report is approved the basis becomes its issue moment and a re-analysis that existed at sign-off would no longer
+        be reported as "since".
+
         Every revision fact this report's document must state, read from the
         clinical database: does it amend something, has it been superseded,
         is it a re-analysis, has it been re-analysed since.
@@ -11743,7 +17687,7 @@ class DataAccess:
         if reanalysis_of:
             revision["reanalysis_of"] = reanalysis_of
         reanalysed_since = self._read_reanalysed_since(
-            session, report_id, interpretation_id, report_created_at, report_approved_at
+            session, report_id, interpretation_id, report_created_at, report_approved_at, as_at_signoff
         )
         if reanalysed_since:
             revision["reanalysed_since"] = reanalysed_since
@@ -12008,6 +17952,7 @@ class DataAccess:
         interpretation_id: uuid.UUID,
         report_created_at: Any,
         report_approved_at: Any,
+        as_at_signoff: bool = False,
     ) -> List[dict[str, Any]]:
         """
         Banner 4. Re-analyses that exist SINCE this report was issued.
@@ -12028,7 +17973,8 @@ class DataAccess:
         earliest moment anything could be said to come after it.
         """
         cutoff, _basis = self._issued_moment(session.org_id, report_id, report_approved_at)
-        if cutoff is None:
+        if cutoff is None or as_at_signoff:
+            # (RPT-01) `as_at_signoff`: the status the SIGNED document states uses the unissued basis whatever happened since
             cutoff = report_created_at
         rows = self._query(
             "SELECT id, created_at FROM interpretations "
@@ -12067,6 +18013,11 @@ class DataAccess:
 
         Returns: receipt_id (UUID of the read_receipts row)
         """
+        # DATA-02 (part): only an account that holds a staff role may record a receipt; it used to accept any session, including
+        # one with NO role. NOT changed here: whether a receipt may name a DIFFERENT user than the caller. The existing tests
+        # (test_multiple_clinicians_can_read_same_notification, test_rejects_unknown_reader) pin that behaviour and the module
+        # docstring defers "who may open notifications" to a later phase, so tightening it is a decision, not a bug fix.
+        self._require_any_role(session, ("Administrator", "Orderer", "Lab technician", "Interpreter", "Approver"))
         notification = self._query_one(
             "SELECT amendment_report_id FROM amendment_notifications WHERE id = %s AND org_id = %s",
             (notification_id, session.org_id),
@@ -12142,6 +18093,99 @@ class DataAccess:
         return None if row is None else row[0]
 
     @auditable(
+        auditable=False,
+        action="list_fastq_sets_by_checksums",
+        resource_type="fastq_set",
+        requires_session=True,
+        reason="DATA-15: second half of the idempotency probe, read only when the first probe found a row",
+    )
+    def list_fastq_sets_by_checksums(
+        self, session: Session, r1_checksum: str, r2_checksum: str
+    ) -> list[tuple[uuid.UUID, uuid.UUID]]:
+        """
+        DATA-15. EVERY (fastq_set_id, sample_id) of this organisation that holds exactly this pair of file contents. The probe above
+        returns one arbitrary row and says nothing about WHOSE it is, so a byte-identical pair offered under a different sample id
+        looked like "already recorded". The scanner compares the sample ids here.
+        """
+        rows = self._query(
+            "SELECT fastq_set_id, sample_id FROM fastq_sets "
+            "WHERE org_id = %s AND r1_checksum = %s AND r2_checksum = %s ORDER BY detected_at, fastq_set_id",
+            (session.org_id, r1_checksum, r2_checksum),
+        )
+        return [(row[0], row[1]) for row in rows]
+
+    @auditable(
+        action="fastq_duplicate_content_flagged",
+        resource_type="exception",
+        resource_id_from_result=True,
+        requires_session=True,
+    )
+    @transactional
+    def flag_fastq_duplicate_content(
+        self, session: Session, sample_id: uuid.UUID, other_sample_ids: list[uuid.UUID], fastq_set_ids: list[uuid.UUID]
+    ) -> uuid.UUID:
+        """
+        DATA-15. Put a work item on the ORDER of `sample_id` saying that its FASTQ pair is byte-identical to a pair already recorded
+        for `other_sample_ids`. Raises NotFoundError when the sample is not in this organisation (nothing is written), so another
+        organisation's sample and an invented one are the same refusal. System role only (the scanner's principal).
+
+        IDEMPOTENT PER ORDER AND REASON: a scanner rescans the same incoming file every cycle, so an exception that is already open
+        or escalated is returned as it is, with no second event; a new one is written only after the previous was resolved. The
+        message carries identifiers only, never a file name or a person's data.
+        """
+        self._require_role(session, "System")
+        from clinical.models.exception import (
+            REASON_CODE_TO_CATEGORY,
+            REASON_CODE_TO_OWNER,
+            ExceptionEventAction,
+            ExceptionReasonCode,
+            ExceptionStatus,
+        )
+
+        order = self._query_one(
+            "SELECT order_id FROM samples WHERE sample_id = %s AND org_id = %s", (sample_id, session.org_id)
+        )
+        if order is None:
+            raise NotFoundError(f"Sample {sample_id} not found")
+        reason = ExceptionReasonCode.FASTQ_DUPLICATE_CONTENT_OTHER_SAMPLE
+        existing = self._query_one(
+            "SELECT id FROM exceptions WHERE org_id = %s AND order_id = %s AND reason_code = %s "
+            "AND status IN ('open', 'escalated') ORDER BY created_at DESC LIMIT 1",
+            (session.org_id, order[0], reason.value),
+        )
+        if existing is not None:
+            return existing[0]
+        message = (
+            f"The FASTQ files offered for sample {sample_id} are byte-identical to files already recorded for sample(s) "
+            f"{', '.join(sorted({str(s) for s in other_sample_ids}))} (FASTQ set(s) "
+            f"{', '.join(sorted({str(s) for s in fastq_set_ids}))}). Possible sample mix-up or duplicate submission; "
+            "no FASTQ set was recorded for this sample."
+        )
+        now = self._clock.now()
+        exc_id = uuid.uuid4()
+        self._execute(
+            "INSERT INTO exceptions (id, org_id, order_id, category, reason_code, error_message, status, owner, created_at) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                exc_id,
+                session.org_id,
+                order[0],
+                REASON_CODE_TO_CATEGORY[reason].value,
+                reason.value,
+                message,
+                ExceptionStatus.OPEN.value,
+                REASON_CODE_TO_OWNER[reason],
+                now,
+            ),
+        )
+        self._execute(
+            "INSERT INTO exception_events (id, org_id, exception_id, actor, timestamp, action, action_note) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (uuid.uuid4(), session.org_id, exc_id, "fastq_scanner", now, ExceptionEventAction.OPEN.value, message),
+        )
+        return exc_id
+
+    @auditable(
         action="fastq_set_detected",
         resource_type="fastq_set",
         resource_id_from_result=True,
@@ -12211,6 +18255,22 @@ class DataAccess:
         )
         if sample is None:
             raise NotFoundError(f"Sample {sample_id} not found")
+
+        # DATA-15: two scanners that both passed the probe must not both insert the same observation. A transaction-scoped
+        # advisory lock on (organisation, checksum pair) serialises them, and the second one finds the first one's row for THIS
+        # sample and returns it instead of appending a duplicate. A row for a DIFFERENT sample is not touched here: the scanner
+        # refuses that case before it gets this far.
+        self._query(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 4))",
+            (f"{session.org_id}:{r1_checksum}:{r2_checksum}",),
+        )
+        same_observation = self._query_one(
+            "SELECT fastq_set_id FROM fastq_sets "
+            "WHERE org_id = %s AND sample_id = %s AND r1_checksum = %s AND r2_checksum = %s ORDER BY detected_at LIMIT 1",
+            (session.org_id, sample_id, r1_checksum, r2_checksum),
+        )
+        if same_observation is not None:
+            return same_observation[0]
 
         fastq_set_id = uuid.uuid4()
         self._execute(

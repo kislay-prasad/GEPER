@@ -74,7 +74,8 @@ def _audit(conn):
     with conn.cursor() as cur:
         cur.execute(
             "SELECT action, outcome, resource_type, resource_id, details::text, org_id, user_id "
-            "FROM audit_log WHERE action IN ('staff_directory_list', 'staff_user_read', 'staff_organisation_read') "
+            "FROM audit_log WHERE action IN ('staff_directory_list', 'staff_user_read', 'staff_organisation_read', "
+            "'staff_organisation_profile_read') "
             "ORDER BY log_id"
         )
         rows = cur.fetchall()
@@ -144,6 +145,14 @@ class TestOnlyTheAdministratorMayRead:
 
     def test_a_disabled_administrator_cannot_read(self, client, dao, conn, world):
         cookie = _cookie(client, world, "admin")
+        # RE-AUTHORED for migration 0024 / hospital onboarding, decision D6 (docs/review/ONBOARDING_DESIGN.md 2d): the LAST active Administrator of an
+        # organisation can no longer be deactivated (`LastAdministratorError`; the refusal itself is pinned in test_onb_dao_roles.py). The point of THIS row is
+        # unchanged -- a disabled Administrator reads nothing -- so organisation A first gets a SECOND active Administrator (a setup row, written by the owner).
+        conn.execute(
+            "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) VALUES (%s, %s, 'Administrator', %s, now())",
+            (world["a"]["orderer_id"], world["a"]["org_id"], world["a"]["admin_id"]),
+        )
+        conn.commit()
         dao.set_user_disabled(world["a"]["admin"], world["a"]["admin_id"], True)
         conn.commit()
         assert client.get("/admin/users", cookies=cookie).status_code == 401
@@ -186,7 +195,11 @@ class TestOrganisationIsolation:
         b = _get(client, world, "admin", "/admin/organisation", tag="b").json()
         assert (a["org_id"], a["name"]) == (str(world["a"]["org_id"]), "Org A")
         assert (b["org_id"], b["name"]) == (str(world["b"]["org_id"]), "Org B")
-        assert set(a) == {"org_id", "name", "created_at", "disabled"} and a["disabled"] is False
+        # HOSPITAL ONBOARDING (migration 0024, WP4): the four original fields are unchanged and the profile fields are ADDED (extended, never
+        # loosened): the operator-only columns (deployment, status reason, creating operator) are still absent.
+        assert {"org_id", "name", "created_at", "disabled"} <= set(a) and a["disabled"] is False
+        assert not {"deployment_label", "deployment_notes", "status_reason", "created_by_operator"} & set(a)
+        assert a["editable"]["name"] is False and a["status"] == "active"
 
     def test_a_search_never_reaches_the_other_organisation(self, client, world):
         for term in ("@b.example", "b.example", "orderer@b"):
@@ -391,7 +404,9 @@ class TestEveryReadIsAuditedWithNoPayload:
         reads = [
             ("/admin/users", "staff_directory_list", "user", "<none>"),
             (f"/admin/users/{a['approver_id']}", "staff_user_read", "user", str(a["approver_id"])),
-            ("/admin/organisation", "staff_organisation_read", "organisation", "<none>"),
+            # HOSPITAL ONBOARDING (migration 0024, WP4): `GET /admin/organisation` is now the PROFILE read (`read_organisation_profile`), whose audit
+            # action is `staff_organisation_profile_read`; the row is otherwise unchanged (one success row, no payload).
+            ("/admin/organisation", "staff_organisation_profile_read", "organisation", "<none>"),
         ]
         for path, *_ in reads:
             assert _get(client, world, "admin", path).status_code == 200, path
@@ -408,7 +423,7 @@ class TestEveryReadIsAuditedWithNoPayload:
                 assert _get(client, world, principal, path).status_code == 403
         rows = _audit(conn)
         assert len(rows) == 9 and {r[1] for r in rows} == {"denied"}
-        assert {r[0] for r in rows} == {"staff_directory_list", "staff_user_read", "staff_organisation_read"}
+        assert {r[0] for r in rows} == {"staff_directory_list", "staff_user_read", "staff_organisation_profile_read"}  # WP4 / 0024
         assert all(r[4] == "{}" for r in rows)
 
     def test_nothing_identifying_reaches_the_audit_log(self, client, conn, world):

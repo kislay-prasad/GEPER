@@ -29,7 +29,30 @@ extend-exclude = [
 # names, etc.) on an existing, un-linted codebase without also forcing
 # an unrelated style migration. Revisit/expand once the codebase has
 # had a chance to clear a first, narrow pass.
-select = ["E4", "E7", "E9", "F"]
+select = [
+    "E4", "E7", "E9", "F",
+    # TST-N11: a second tier that is about CORRECTNESS and SECURITY, not style. Every rule below reported ZERO findings over
+    # clinical/, geper/, kim_pipeline/, shared/ and bridge/ on 2026-11-28 (ruff 0.16.9 and the CI-pinned 0.16.1), so adopting
+    # them cost no code change and no existing line is grandfathered; they exist so the first regression is caught.
+    # Not adopted (measured, would need a style migration or touch test assertions): B904 (189), B008 (177), B017 (18, blind
+    # `assertRaises(Exception)` in tests), B023 (42), S608 (106), C4 (220).
+    "B006",  # mutable default argument
+    "B010", "B012", "B014", "B015", "B019", "B020", "B024", "B025", "B026", "B027", "B028",  # bugbear: real-bug patterns
+    "B029", "B030", "B031", "B032", "B033", "B034", "B035",
+    "PLE",  # pylint: definite errors (e.g. a return in __init__, a bad format string, a misused await)
+    "PLW0602",  # `global` for a name never assigned
+    "PLR1704",  # a loop / except variable redefines an argument
+    "S301", "S302", "S307",  # pickle / marshal / eval on untrusted data
+    "S501", "S506",  # TLS verification switched off; yaml.load without a safe loader
+    "S602", "S604", "S605",  # shell=True and shell command strings
+    "S701",  # jinja2 autoescape off
+    "RUF006",  # a dangling asyncio task whose failure would be lost
+    "SIM101",  # duplicate isinstance calls
+    "T10",  # a leftover debugger breakpoint
+    "W605",  # invalid escape sequence in a string
+    "A001",  # a variable shadows a builtin
+    "PGH004",  # blanket `noqa`
+]
 
 [lint.per-file-ignores]
 # These are PRE-EXISTING patterns, present at HEAD before the commit that
@@ -80,3 +103,7 @@ select = ["E4", "E7", "E9", "F"]
 # and pre-commit rejected the commit). Two lines, :162 and :541 at the
 # 2026-09-10 audit.
 "geper/kaggle_bp7_verification/bp7_kaggle_verification.py" = ["E402"]
+# S602 (subprocess with shell=True): the rehearsal tool runs an OPERATOR-SUPPLIED restart command (`--restart-cmd`, for example
+# `systemctl restart postgresql && sync && echo 3 > /proc/sys/vm/drop_caches`) that is a shell line by nature; it is never built from
+# data. Listed per file so a shell=True anywhere else is still reported.
+"scripts/migration_rehearsal/rehearsal.py" = ["S602"]

@@ -146,6 +146,11 @@ RETRACTION_COMPOSITION_EXEMPT = {
     # CALLER VERSION is approved for this record class -- not against a report's
     # state. No report is read or delivered here.
     "validate_call_set",
+    # RPT-01 (overnight sprint, migration 0016). Records, once, the hashes of the artefacts that were PRESENTED at sign-off,
+    # and requires the report to be approved or released so that something was signed. It hands nothing to a consumer: it is
+    # an append-only record of a past event, and a retraction since then does not change what was presented. Refusing it for
+    # a retracted report would only leave the sign-off's own evidence incomplete.
+    "record_presented_artifacts",
 }
 
 
@@ -369,6 +374,11 @@ EXPECTED_RETRACTION_TABLE_READERS = {
     # Added after w124; each composes retraction inline in its own SQL:
     "data_access.py::read_signoff_state",
     "data_access.py::list_patient_genome_analyses",
+    # Overnight sprint, RPT-04: the post-retraction clinical review stage reads the retraction it reviews. These are readers of
+    # the retraction record for a REVIEW worklist, not delivery gates: nothing here hands content to a consumer.
+    "data_access.py::_lock_retraction_for_review",
+    "data_access.py::list_retraction_reviews",
+    "data_access.py::get_retraction_review_history",
 }
 
 # The four DataAccess methods that ask the retraction question through the
@@ -381,6 +391,12 @@ EXPECTED_HELPER_CALLERS = {
     "_release_report",
     "require_release",
     "retract_report",
+    # RPT-01 (overnight sprint): the final signed report is never generated after a retraction.
+    "finalise_report",
+    # RPT-13 (founder decision, Option A): a retracted report's artefact is never served again, and the audit-only reader serves
+    # ONLY a retracted report's original bytes.
+    "get_final_report_artifact",
+    "get_retracted_final_report_for_audit",
 }
 
 

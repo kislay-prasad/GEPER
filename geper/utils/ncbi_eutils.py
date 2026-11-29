@@ -197,7 +197,7 @@ ESEARCH_MAX_RECORDS = 500
 ESUMMARY_BATCH_SIZE = 200
 
 
-def complete_esearch_idlist(payload: Dict[str, Any], *, source: str) -> List[str]:
+def complete_esearch_idlist(payload: Dict[str, Any], *, source: str, database: str = "ClinVar") -> List[str]:
     """
     The esearch `idlist`, but only if it is the COMPLETE result set.
 
@@ -225,14 +225,14 @@ def complete_esearch_idlist(payload: Dict[str, Any], *, source: str) -> List[str
     # Messages carry no query text or URL (see `ClinVarClient._request_json`'s
     # sanitization note).
     if not isinstance(payload, dict):
-        raise ExternalAPIError(f"{source}: ClinVar search returned an unreadable response.")
+        raise ExternalAPIError(f"{source}: {database} search returned an unreadable response.")
     if payload.get("error") or payload.get("ERROR"):
-        raise ExternalAPIError(f"{source}: ClinVar search returned an error response (no result set).")
+        raise ExternalAPIError(f"{source}: {database} search returned an error response (no result set).")
     result = payload.get("esearchresult")
     if not isinstance(result, dict):
-        raise ExternalAPIError(f"{source}: ClinVar search response had no result set.")
+        raise ExternalAPIError(f"{source}: {database} search response had no result set.")
     if result.get("ERROR"):
-        raise ExternalAPIError(f"{source}: ClinVar rejected the search (error response, no result set).")
+        raise ExternalAPIError(f"{source}: {database} rejected the search (error response, no result set).")
     idlist = list(result.get("idlist", []) or [])
     try:
         count = int(result.get("count", len(idlist)))
@@ -240,8 +240,46 @@ def complete_esearch_idlist(payload: Dict[str, Any], *, source: str) -> List[str
         count = len(idlist)
     if count > len(idlist):
         raise ExternalAPIError(
-            f"{source}: ClinVar search matched {count} records but only {len(idlist)} could be retrieved "
+            f"{source}: {database} search matched {count} records but only {len(idlist)} could be retrieved "
             f"(limit {ESEARCH_MAX_RECORDS}); the search is incomplete, so it is reported as a failed lookup "
             "rather than as a complete result."
         )
     return idlist
+
+
+def validated_esummary_result(
+    payload: Dict[str, Any], requested_uids: List[str], *, source: str, database: str = "ClinVar"
+) -> Dict[str, Any]:
+    """
+    The esummary `result` object, but only if it is a COMPLETE, error-free answer for `requested_uids`.
+
+    Raises `ExternalAPIError` -- so callers fail through their existing "lookup failed" path instead of
+    presenting a failed request as "no records" -- when NCBI sent an error body (top-level `error`/`ERROR`),
+    no `result` set, a per-record error entry (`{"uid": ..., "error": ...}`), or fewer records than were
+    requested. The counterpart of `complete_esearch_idlist`, which hardened esearch only (EVD-04/EVD-17).
+    Messages carry no URL, query text or record identifiers.
+    """
+    if not isinstance(payload, dict):
+        raise ExternalAPIError(f"{source}: {database} summary returned an unreadable response.")
+    if payload.get("error") or payload.get("ERROR"):
+        raise ExternalAPIError(f"{source}: {database} summary returned an error response (no result set).")
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        raise ExternalAPIError(f"{source}: {database} summary response had no result set.")
+    uids = result.get("uids")
+    if not isinstance(uids, list):
+        raise ExternalAPIError(f"{source}: {database} summary response listed no records.")
+    returned = {str(u) for u in uids}
+    missing = [u for u in requested_uids if str(u) not in returned]
+    if missing:
+        raise ExternalAPIError(
+            f"{source}: {database} summary returned {len(returned)} of {len(set(map(str, requested_uids)))} "
+            "requested records; the lookup is incomplete, so it is reported as failed rather than as empty."
+        )
+    broken = [u for u in uids if not isinstance(result.get(u), dict) or result[u].get("error")]
+    if broken:
+        raise ExternalAPIError(
+            f"{source}: {database} summary was unavailable for {len(broken)} record(s); "
+            "the lookup is incomplete, so it is reported as failed rather than as empty."
+        )
+    return result

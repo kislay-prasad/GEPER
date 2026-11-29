@@ -54,6 +54,7 @@ from pipeline.provenance import capture_hf_cache_artifact
 
 from config import CONFIG
 from pipeline.models.base import ModelMetadata, PluginModel
+from pipeline.models import checkpoint_integrity as integrity
 from pipeline.models.cache import WeightCache
 from utils.auto_install import PackageCheckStatus, check_pip_package_availability, ensure_pip_package_available
 
@@ -107,6 +108,9 @@ _BASE_TO_INDEX = {"A": 0, "C": 1, "G": 2, "T": 3}
 # message is more informative than the old generic label ever was, not
 # less honest.
 _NETWORK_ERROR_TYPES = (ConnectionError, TimeoutError, HfHubHTTPError, EntryNotFoundError)
+
+# PIPE-12: the repository files `from_pretrained` reads for this model (pipeline/models/checkpoint_manifest.json).
+_BORZOI_PINNED_FILES = ("config.json", "model.safetensors")
 
 
 class BorzoiLicenseGuardError(RuntimeError):
@@ -282,6 +286,11 @@ class BorzoiPlugin(PluginModel):
         cache_dir = self._weight_cache.ensure_dir("borzoi")
 
         try:
+            # PIPE-12: every file `from_pretrained` reads is verified against its pinned SHA-256 first (downloaded at the pinned
+            # revision if absent), on every load -- a cached weight file altered since its download is refused, not loaded.
+            # `model.safetensors` is the weight file transformers prefers when both formats exist; `pytorch_model.bin` is not
+            # fetched or pinned (see docs/MODEL_CHECKPOINT_INTEGRITY.md).
+            integrity.verify_hf_files(repo_id, _BORZOI_REVISION, cache_dir, _BORZOI_PINNED_FILES)
             model = borzoi_pytorch.Borzoi.from_pretrained(repo_id, cache_dir=str(cache_dir), revision=_BORZOI_REVISION)
         except _NETWORK_ERROR_TYPES as exc:
             # Promoted from `debug` to `warning` 2026-08-21: this line is

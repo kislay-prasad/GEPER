@@ -10,6 +10,7 @@ indistinguishable from their output alone. These tests assert that a
 stub activation is now visibly logged.
 """
 
+import contextlib
 import logging
 import sys
 
@@ -80,3 +81,64 @@ def test_no_log_when_real_torch_is_already_importable(caplog):
     assert not any("stub" in rec.message.lower() for rec in caplog.records), (
         f"expected no stub-activation warning when real torch is available, got: {[r.message for r in caplog.records]}"
     )
+
+
+# ── TST-09: a stub-backed run is visible in the header and can be refused ────────────────────────────────────────────
+def test_active_stubs_reports_only_modules_carrying_the_stub_marker():
+    fake = type(sys)("torch")
+    fake.__version__ = _fake_heavy_deps.STUB_VERSION_MARKER
+    real = type(sys)("transformers")
+    real.__version__ = "4.0.0"
+    saved = {n: sys.modules.get(n) for n in ("torch", "transformers")}
+    try:
+        sys.modules["torch"], sys.modules["transformers"] = fake, real
+        assert _fake_heavy_deps.active_stubs() == ["torch"]
+        real.__version__ = _fake_heavy_deps.STUB_VERSION_MARKER
+        assert _fake_heavy_deps.active_stubs() == ["torch", "transformers"]
+        sys.modules.pop("torch")
+        sys.modules["transformers"] = None  # an unimportable package is not a stub
+        assert _fake_heavy_deps.active_stubs() == []
+    finally:
+        for name, mod in saved.items():
+            if mod is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = mod
+
+
+@contextlib.contextmanager
+def _heavy_modules(torch_version, transformers_version):
+    """Put exactly the given fake-or-real-looking torch/transformers into sys.modules, restoring both afterwards."""
+    saved = {n: sys.modules.get(n) for n in ("torch", "transformers")}
+    try:
+        for name, version in (("torch", torch_version), ("transformers", transformers_version)):
+            module = type(sys)(name)
+            module.__version__ = version
+            sys.modules[name] = module
+        yield
+    finally:
+        for name, mod in saved.items():
+            if mod is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = mod
+
+
+def test_the_header_names_the_stub_or_says_the_real_packages_are_in_use():
+    marker = _fake_heavy_deps.STUB_VERSION_MARKER
+    with _heavy_modules(marker, "4.0.0"):
+        assert "FAKE STUB ACTIVE for torch" in _fake_heavy_deps.stub_report_header_lines()[0]
+    with _heavy_modules("2.0.0", "4.0.0"):
+        assert "no stub active" in _fake_heavy_deps.stub_report_header_lines()[0]
+
+
+def test_the_guard_refuses_a_stub_run_only_when_asked_to():
+    marker = _fake_heavy_deps.STUB_VERSION_MARKER
+    with _heavy_modules(marker, "4.0.0"):
+        assert _fake_heavy_deps.stub_guard_message({}) is None  # default: stubs are allowed, as before
+        assert _fake_heavy_deps.stub_guard_message({"GEPER_REQUIRE_REAL_HEAVY_DEPS": "0"}) is None
+        assert _fake_heavy_deps.stub_guard_message({"GEPER_REQUIRE_REAL_HEAVY_DEPS": "true"}) is None  # exactly "1"
+        message = _fake_heavy_deps.stub_guard_message({"GEPER_REQUIRE_REAL_HEAVY_DEPS": "1"})
+        assert message is not None and "torch" in message
+    with _heavy_modules("2.0.0", "4.0.0"):
+        assert _fake_heavy_deps.stub_guard_message({"GEPER_REQUIRE_REAL_HEAVY_DEPS": "1"}) is None

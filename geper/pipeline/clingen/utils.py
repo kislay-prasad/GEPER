@@ -88,13 +88,26 @@ def normalize_gene_symbol(symbol: Optional[str]) -> Optional[str]:
 
 
 def _species_for_build(build: str) -> str:
-    # Ensembl's REST API is build-specific at the *server* level
-    # (grch37.rest.ensembl.org vs rest.ensembl.org for GRCh38), not via
-    # a query parameter -- see `pipeline/models/mmsplice/service.py`'s
-    # same distinction. ClinGen curation itself is genome-build
-    # agnostic (a gene symbol, not a coordinate), so this only affects
-    # which Ensembl mirror answers the overlap/region lookup.
+    # The species token is the same for both builds; the BUILD is selected by the server (`_rest_base_for_build`).
     return "homo_sapiens"
+
+
+#: Ensembl serves GRCh37 from a separate host, not via a query parameter (the same routing `pipeline/pvs1/lookup.py` uses).
+_GRCH37_REST_BASE = "https://grch37.rest.ensembl.org"
+
+
+def _rest_base_for_build(build: Optional[str]) -> str:
+    """
+    PIPE-06: the gene-OVERLAP lookup is a COORDINATE query, so it must go to the host that holds the sample's build. A GRCh37
+    coordinate sent to the GRCh38 host returns whichever gene sits at that number in GRCh38 (wrong, or none), and that gene
+    symbol then seeds ClinGen, HPO, Orphanet, UniProt and the PP4 inputs. (The earlier comment here said ClinGen curation is
+    build-agnostic: true of a gene SYMBOL, not of a coordinate lookup that produces it.)
+    """
+    from pipeline.assembly_validator import canonical_assembly
+
+    if canonical_assembly(build) == "GRCh37":
+        return _GRCH37_REST_BASE
+    return CONFIG.api.ENSEMBL_REST_BASE
 
 
 class GeneResolutionStatus(str, enum.Enum):
@@ -110,11 +123,12 @@ class GeneResolutionStatus(str, enum.Enum):
     NOT_FOUND = "not_found"  # no protein-coding gene overlaps this position, and no VCF GENE= hint
     AMBIGUOUS = "ambiguous"  # multiple candidate genes overlap and could not be disambiguated
     RESOLVED = "resolved"  # exactly one gene determined
+    FAILED = "failed"  # the Ensembl gene-overlap lookup did not answer: NOT the same as "no gene here" (EVD-12)
 
     def __bool__(self):
         raise TypeError(
             "GeneResolutionStatus has no truth value -- every member of a `str` enum is truthy, "
-            "so `if x:`/`if not x:` silently collapses NOT_FOUND, AMBIGUOUS and RESOLVED "
+            "so `if x:`/`if not x:` silently collapses NOT_FOUND, AMBIGUOUS, FAILED and RESOLVED "
             "into one answer, which is exactly the distinction this type exists to "
             "keep. Compare explicitly, e.g. `x is GeneResolutionStatus.RESOLVED`."
         )
@@ -144,7 +158,7 @@ class GeneResolution:
 
 def _fetch_overlapping_genes(chrom: str, pos: int, build: str) -> Optional[List[Dict[str, Any]]]:
     """Raw Ensembl `overlap/region?feature=gene` fetch. Returns None (distinct from an empty list) only on a genuine request failure."""
-    base_url = CONFIG.api.ENSEMBL_REST_BASE
+    base_url = _rest_base_for_build(build)
     # Round 14, B1: was a bare `chrom[3:] if startswith("chr")` prefix
     # strip -- the same bug `pipeline/ensembl/provider.py::_normalize_chrom`
     # had (`chrM`/bare `M` both -> `M`, which Ensembl's REST API does not
@@ -249,9 +263,9 @@ def resolve_gene_symbol_detail(
     if features is None:
         features = _fetch_overlapping_genes(chrom, pos, build)
     if features is None:
-        return GeneResolution(
-            GeneResolutionStatus.NOT_FOUND, None, "none", reason="Ensembl gene-overlap lookup failed."
-        )
+        # The lookup never answered (outage, timeout, error body): a FAILED resolution, not a gene-less locus
+        # (EVD-12). `NOT_FOUND` is reserved for "Ensembl answered and no gene overlaps".
+        return GeneResolution(GeneResolutionStatus.FAILED, None, "none", reason="Ensembl gene-overlap lookup failed.")
     if not features:
         return GeneResolution(GeneResolutionStatus.NOT_FOUND, None, "none", reason="no gene overlaps this position.")
 

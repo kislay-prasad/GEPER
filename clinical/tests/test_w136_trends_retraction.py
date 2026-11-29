@@ -75,6 +75,7 @@ import pathlib
 import uuid
 
 import pytest
+from clinical.tests.second_approver import second_approver
 
 # Stage 3 follow-up: a patient sees a report only when it was released to the
 # patient portal, so the fixtures that stand in for "released" release to it.
@@ -317,7 +318,7 @@ def _pipeline(dao, org, patient_id, vcf, upto, tag="w136"):
     if upto == "under_review":
         return out
 
-    dao.approve_report(staff, result.report_id)
+    dao.approve_report(second_approver(dao, org), result.report_id)  # two-person approval: not the preparer
     if upto == "approved":
         return out
 
@@ -352,7 +353,7 @@ def _amend(dao, org, run, reason="w136 fixture: the original needed correcting",
     if not release:
         return amendment_report_id
     _sign_and_submit(dao, staff, run["interpretation_id"], amendment_report_id)
-    dao.approve_report(staff, amendment_report_id)
+    dao.approve_report(second_approver(dao, org), amendment_report_id)  # two-person approval: not the preparer
     dao._release_report(staff, amendment_report_id, consumer=PORTAL_RELEASE_CONSUMER, actor_id=staff.user_id)
     return amendment_report_id
 
@@ -599,6 +600,13 @@ class TestTheHeldTrendsWorkIsNotServedHere:
             # not exist. (`GET /clinic/patients/{patient_id}/consents` shares the path already exempted above.)
             # Behavioural halves: `test_staff_read_endpoints.py::TestOrganisationIsolation` and `::TestTheRoleMatrix`.
             "/clinic/patients/{patient_id}",
+            # Closure sprint (AUTH-14). TWO ADMINISTRATOR-ONLY CREDENTIAL ROUTES name a patient LOGIN (not a patient's clinical
+            # data) in the path: reset a patient's portal password and unlock it. They are staff routes (Administrator role gate
+            # first, organisation from `Session.org_id`, a login of another organisation reads exactly like an invented id, the
+            # new password is never audited or logged) and read no report, trend or retraction. Tests:
+            # `test_stab_auth14_credential_lifecycle.py` (cross-tenant 404 on both).
+            "/admin/patient-logins/{patient_login_id}/password",
+            "/admin/patient-logins/{patient_login_id}/unlock",
         }
         served = {path for path, _ in leaves}
         assert exempt <= served, (
@@ -842,11 +850,13 @@ class TestTheSupersessionEdge:
         """
         org = world["a"]
         run = _pipeline(dao, org, org["first_patient"], vcf, "approved")
-        amendment_id = _amend(dao, org, run)
+        # FOUNDER DECISION (RPT-16): a superseded report can no longer be released to the portal, so "the original is
+        # released too" now has to happen BEFORE the amendment exists. The edge it proves is unchanged.
         dao._release_report(
             org["staff"], run["report_id"], consumer=PORTAL_RELEASE_CONSUMER, actor_id=org["staff"].user_id
         )
         conn.commit()
+        amendment_id = _amend(dao, org, run)
 
         cookie = _portal_login(client, org["org_id"], org["first_email"])
         series = _series(client, cookie)
@@ -1256,11 +1266,17 @@ class TestTheRetractionVerdict:
 
         shared = DataAccess._MY_RELEASED_REPORTS_SQL
         assert "rep.state = 'released'" in shared, shared
-        assert "tombston" not in shared.lower(), shared
 
         select_list, separator, row_source = shared.partition("FROM patients p ")
         assert separator, "the split is broken — this row would compare nothing to nothing"
         assert "rep.state = 'released'" in row_source, row_source
+        # DATA-16 / RPT-19 (founder decisions, final): RE-AUTHORED. This guard pinned E7 / w148 decision 2 ("a retracted point
+        # REMAINS in the series; no filter"), the state recorded BEFORE the founder decided that a withdrawn report is removed
+        # from patient access. The SQL half is kept where it still holds: the statement's own FROM/JOIN/WHERE chooses rows by
+        # release alone (neither word may appear there), and the withdrawal is a projection (`withdrawn_at`). The PYTHON half
+        # below now REQUIRES exactly one removing construct, the withdrawal test, instead of forbidding all of them.
+        assert "tombston" not in row_source.lower(), row_source
+        assert "AS withdrawn_at" in select_list, select_list
         assert "retract" not in row_source.lower(), (
             "retraction has reached the FROM/JOIN/WHERE of the shared statement, where it can decide "
             "which rows come back — E7 forbids exactly that. The flag belongs in the projection.\n"
@@ -1284,7 +1300,7 @@ class TestTheRetractionVerdict:
         )
         assert "superseded_by_report_id" in body, "the docstring strip removed executable code"
         assert "tombston" not in body.lower(), body
-        assert "is_retracted" in body, "the flag is not carried per point — decision 2 is not implemented"
+        assert "is_retracted" in body, "the flag is still carried per point (always false for a point that stays)"
 
         # Every construct in the method that could REMOVE a point, enumerated.
         removing = []
@@ -1298,10 +1314,18 @@ class TestTheRetractionVerdict:
             elif isinstance(node, ast.Call) and getattr(node.func, "id", None) == "filter":
                 removing.append(ast.unparse(node))
         assert removing, "no element-removing construct found at all — the scan is broken, not the method"
+        # DATA-16 / RPT-19: the ONE permitted removal is the withdrawal test on the projected `withdrawn_at` (r[8]); a
+        # withdrawn report is not a point of the series. Anything else that removes a point, or that tests retraction or a
+        # tombstone by name, is still refused here.
+        assert "r[8] is None" in removing, (
+            "the withdrawal removal is gone from list_my_report_trend: a withdrawn report would be a trend point again"
+        )
         for construct in removing:
+            if construct == "r[8] is None":
+                continue
             assert "retract" not in construct.lower(), (
                 f"a Python-side retraction filter has appeared in list_my_report_trend: {construct}. "
-                "E7 and the human's decision 2 both say the point REMAINS in the series."
+                "The only removal is the projected withdrawal date."
             )
         assert not [node for node in ast.walk(method) if isinstance(node, ast.Delete)], (
             "list_my_report_trend now deletes something — a point removed after the fact is still a point removed"
@@ -1350,40 +1374,21 @@ class TestTheRetractionVerdict:
                 "the premise is broken — an amendment should carry its original's interpretation_id"
             )
 
-    def test_a_tombstoned_report_still_appears_in_the_series_and_that_is_an_open_ruling(
-        self, client, dao, conn, world, vcf
-    ):
+    def test_a_tombstoned_report_is_no_longer_a_point_of_the_series(self, client, dao, conn, world, vcf):
         """
-        RECORDED BEHAVIOUR, NOT AN ENDORSEMENT — and recorded as a test
-        precisely so that it is visible rather than accidental.
-
-        MEASURED at 3a482f1: `tombstoned_at IS NULL` appears ZERO times in
-        clinical/data_access.py. No reader in that file filters it. The HELD
-        trends branch DOES filter it — three times, inside
-        `find_variant_trends_for_patient` — so the two bodies of work disagree,
-        and ruling D4 settles neither: it says explicitly that "what, if
-        anything, gets redacted inside a tombstoned row" is "a narrower,
-        still-open question".
-
-        This surface therefore follows the convention in its own file rather
-        than inventing a second answer, and pins the behaviour here. If the
-        ruling is made the other way, THIS ROW is what has to change, and its
-        failure message says so. Carded as W136-C4; retention owns it.
-
-        Catches: a tombstone filter arriving here silently. Vacuous against:
-        every isolation question — nothing crosses a boundary in this row.
+        DATA-16 / RPT-19, FOUNDER DECISIONS. THIS ROW WAS `test_a_tombstoned_report_still_appears_in_the_series_and_that_is_an_open_ruling`
+        (card W136-C4): the pin RECORDED THE UNDECIDED STATE, and said that if the ruling came back the other way "THIS ROW is what
+        has to change". It has: a tombstoned report is one of the recorded withdrawal signals, so it is withdrawn from its
+        patient and is not a point of the derived series (its notice is on the report list and the single read).
         """
         org = world["a"]
         run = _pipeline(dao, org, org["first_patient"], vcf, "released")
         conn.commit()
+        cookie = _portal_login(client, org["org_id"], org["first_email"])
+        assert [p["report_id"] for p in _series(client, cookie)] == [str(run["report_id"])], "positive control"
         _tombstone(conn, org["org_id"], run["report_id"])
 
-        cookie = _portal_login(client, org["org_id"], org["first_email"])
-        series = _series(client, cookie)
-        assert [p["report_id"] for p in series] == [str(run["report_id"])], (
-            "a tombstoned report no longer appears to its own patient. That may well be right — but it "
-            "is retention ruling D4's open question, not this surface's to answer silently. See W136-C4."
-        )
+        assert _series(client, cookie) == []
 
 
 # ─── 6. the refusal: no classification reaches a patient ─────────────────────
@@ -1481,7 +1486,13 @@ class TestNoClassificationReachesThePatientThroughTheSeries:
 
 class TestTheRetractedTrendPointIsShownAndFlagged:
     """
-    THE HUMAN'S DECISION, IMPLEMENTED (w148, PHASE 3): "A trend point
+    DATA-16 / RPT-19 -- THE FOUNDER'S DECISION SUPERSEDES THE w148 RULING THIS CLASS PINNED. Rows (B) to (F) pinned "a retracted
+    point REMAINS in the series and says `is_retracted: true`". That was the recorded state before the founder decided: a
+    retracted report is removed from patient access. The point is therefore NOT in the series (the withdrawal notice lives on the
+    report list and the single read), and no edge names it. Rows (A) is untouched. Re-authored below, each saying so; the class
+    keeps its name so the history is findable. Complete matrix: `test_closure_data16_rpt19_withdrawn_reports.py`.
+
+    ORIGINAL TEXT, KEPT FOR THE HISTORY. THE HUMAN'S DECISION, IMPLEMENTED (w148, PHASE 3): "A trend point
     originating from a retracted report remains in the patient's longitudinal
     data but carries an `is_retracted` flag. Do NOT expose
     `replacement_report_id` or other internal retraction details."
@@ -1546,15 +1557,14 @@ class TestTheRetractedTrendPointIsShownAndFlagged:
         conn.commit()
         _retract(conn, org["org_id"], run["report_id"], RETRACTION_REASON_MARKER)
 
+        # DATA-16 / RPT-19: RE-AUTHORED (the pin recorded the w148 state "retracted point remains, flagged"). Decided: the
+        # withdrawn original is gone from the series, its NEIGHBOUR (the not-retracted amendment) stays, and the amendment's
+        # edge to the withdrawn original is dropped rather than naming a report the patient can no longer see.
         series = _series(client, _portal_login(client, org["org_id"], org["first_email"]))
-        assert [p["report_id"] for p in series] == [str(run["report_id"]), str(amendment_id)], (
-            "a retracted point left the series — rulings E3 and E7 say it is SHOWN AND FLAGGED, and "
-            "the decision this wave implements says it REMAINS in the longitudinal data"
-        )
-        assert [p["is_retracted"] for p in series] == [True, False], series
-        # The existing semantics are untouched by the new column.
-        assert series[0]["superseded_by_report_id"] == str(amendment_id), series
-        assert series[1]["amends_report_id"] == str(run["report_id"]), series
+        assert [p["report_id"] for p in series] == [str(amendment_id)], series
+        assert [p["is_retracted"] for p in series] == [False], series
+        assert series[0]["amends_report_id"] is None and series[0]["superseded_by_report_id"] is None, series
+        assert str(run["report_id"]) not in json.dumps(series), series
 
     def test_a_neighbours_retraction_in_the_same_organisation_does_not_flag_my_point(
         self, client, dao, conn, world, vcf
@@ -1579,10 +1589,12 @@ class TestTheRetractedTrendPointIsShownAndFlagged:
             "another patient's retraction, in the same organisation, flagged this patient's point"
         )
 
-        # The positive twin: the neighbour really does see it flagged, so
-        # "false" above is scoping and not a dead derivation.
-        neighbour = _series(client, _portal_login(client, org["org_id"], org["second_email"]))
-        assert [(p["report_id"], p["is_retracted"]) for p in neighbour] == [(str(theirs["report_id"]), True)]
+        # DATA-16 / RPT-19 (re-authored): the neighbour's own withdrawn report is no longer a point either, so the positive twin
+        # moves to the report list, where the neighbour really does get the withdrawal notice: "false" above is scoping.
+        neighbour_cookie = _portal_login(client, org["org_id"], org["second_email"])
+        assert _series(client, neighbour_cookie) == []
+        listed = client.get("/portal/me/reports", cookies={PATIENT_COOKIE: neighbour_cookie}).json()
+        assert [(r["report_id"], r["status"]) for r in listed] == [(str(theirs["report_id"]), "withdrawn")]
 
     def test_a_retraction_in_another_organisation_does_not_flag_my_point(self, client, dao, conn, world, vcf):
         """
@@ -1603,8 +1615,11 @@ class TestTheRetractedTrendPointIsShownAndFlagged:
         assert [p["report_id"] for p in series] == [str(mine["report_id"])], series
         assert series[0]["is_retracted"] is False, "a retraction in ANOTHER ORGANISATION flagged this patient's point"
 
-        other = _series(client, _portal_login(client, b["org_id"], b["first_email"]))
-        assert [(p["report_id"], p["is_retracted"]) for p in other] == [(str(theirs["report_id"]), True)]
+        # DATA-16 / RPT-19 (re-authored): B's patient no longer has the withdrawn report as a point; the notice is on the list.
+        other_cookie = _portal_login(client, b["org_id"], b["first_email"])
+        assert _series(client, other_cookie) == []
+        listed = client.get("/portal/me/reports", cookies={PATIENT_COOKIE: other_cookie}).json()
+        assert [(r["report_id"], r["status"]) for r in listed] == [(str(theirs["report_id"]), "withdrawn")]
 
     def test_no_replacement_identifier_or_internal_detail_reaches_the_series_body(self, client, dao, conn, world, vcf):
         """
@@ -1634,12 +1649,14 @@ class TestTheRetractedTrendPointIsShownAndFlagged:
             replacement_report_id=never_released,
         )
 
-        raw = client.get(
-            "/portal/me/trends", cookies={PATIENT_COOKIE: _portal_login(client, org["org_id"], org["first_email"])}
-        ).content
-        assert b'"is_retracted":true' in raw.replace(b" ", b""), (
-            "the positive half failed — this row would be vacuous against an empty series"
+        cookie = _portal_login(client, org["org_id"], org["first_email"])
+        # DATA-16 / RPT-19 (re-authored): the series holds no retracted point any more, so the positive half is that the withdrawn
+        # report is really withdrawn (the list says so) and the leak scan runs over BOTH the series and that list.
+        listed = client.get("/portal/me/reports", cookies={PATIENT_COOKIE: cookie}).content
+        assert b'"status":"withdrawn"' in listed.replace(b" ", b""), (
+            "the positive half failed — this row would be vacuous against an empty answer"
         )
+        raw = client.get("/portal/me/trends", cookies={PATIENT_COOKIE: cookie}).content + listed
         assert str(never_released).encode() not in raw, raw
         assert str(actor).encode() not in raw, raw
         assert RETRACTION_REASON_MARKER.encode() not in raw, raw
@@ -1672,12 +1689,10 @@ class TestTheRetractedTrendPointIsShownAndFlagged:
         _retract(conn, a["org_id"], second["report_id"], RETRACTION_REASON_MARKER)
 
         series = _series(client, _portal_login(client, a["org_id"], a["first_email"]))
-        assert [p["report_id"] for p in series] == [
-            str(first["report_id"]),
-            str(second["report_id"]),
-            str(third["report_id"]),
-        ], series
-        assert [p["is_retracted"] for p in series] == [False, True, False], series
+        # DATA-16 / RPT-19 (re-authored): the retracted MIDDLE report is withdrawn, so the series is the other two, still in
+        # first-delivery order, with the withdrawn one left out and nothing else moved.
+        assert [p["report_id"] for p in series] == [str(first["report_id"]), str(third["report_id"])], series
+        assert [p["is_retracted"] for p in series] == [False, False], series
         released_at = [p["released_at"] for p in series]
         assert released_at == sorted(released_at), series
 

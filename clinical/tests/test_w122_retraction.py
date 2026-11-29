@@ -102,7 +102,32 @@ def _admin_session(dao, conn, org_id, email, name):
             (user_id, org_id, user_id, T0),
         )
     conn.commit()
-    return dao.login(email, org_id, "password")
+    session = dao.login(email, org_id, "password")
+    _ADMIN_BY_ORG[org_id] = session  # the second approver below is granted by this organisation's Administrator
+    return session
+
+
+_ADMIN_BY_ORG: dict = {}
+_SECOND_APPROVER_BY_ORG: dict = {}
+
+
+def _second_approver(dao, org_id):
+    """Mandatory two-person approval: a SEPARATE Approver signs what the Interpreter prepared (created lazily, once per org)."""
+    session = _SECOND_APPROVER_BY_ORG.get(org_id)
+    if session is None:
+        email = f"second-approver@{org_id}.test"
+        user_id = dao.create_user(
+            org_id,
+            email,
+            "password",
+            full_name="Dr S. Second",
+            registration_number="MCI-2nd-approver",
+            hospital="Apollo Hospitals",
+        )
+        dao.assign_role(_ADMIN_BY_ORG[org_id], user_id, "Approver", basis="w122 second-person approval fixture")
+        session = dao.login(email, org_id, "password")
+        _SECOND_APPROVER_BY_ORG[org_id] = session
+    return session
 
 
 def _with_roles(dao, admin_session, org_id, email, name, *roles):
@@ -220,8 +245,9 @@ def interp_a(dao, conn, approver_a):
     return _chain(dao, conn, approver_a)
 
 
-def _approved_report(dao, session, interp_id):
-    """The REAL workflow -- claim, submit, approve -- never a raw write."""
+def _approved_report(dao, session, interp_id, approver=None):
+    """The REAL workflow -- claim, submit, approve -- never a raw write. `session` PREPARES the report; a SEPARATE person
+    approves it (mandatory two-person approval): `approver` when given, otherwise the organisation's second approver."""
     report_id = dao.create_report(session, interp_id)
     dao.record_sole_signatory_claim(
         session,
@@ -230,13 +256,16 @@ def _approved_report(dao, session, interp_id):
         reason="Sole signatory concurrence with the engine's classification.",
     )
     dao.submit_for_review(session, report_id)
-    dao.approve_report(session, report_id)
+    dao.approve_report(
+        approver or _second_approver(dao, session.org_id), report_id
+    )  # two-person approval: not the preparer
     return report_id
 
 
 @pytest.fixture()
-def approved_a(dao, approver_a, interp_a):
-    return _approved_report(dao, approver_a, interp_a)
+def approved_a(dao, approver_a, interpreter_only_a, interp_a):
+    # The Interpreter prepares; approver_a (Dr A. Rao) is the SEPARATE person who reviews and signs.
+    return _approved_report(dao, interpreter_only_a, interp_a, approver=approver_a)
 
 
 REASON = "Sample mix-up: this report was issued against the wrong patient's sample."
@@ -515,16 +544,18 @@ class TestE6NotificationIsOwedPerConsumer:
 
     def test_a_consumer_that_receives_it_after_the_retraction_is_also_owed(self, dao, conn, approver_a, approved_a):
         """
-        E3 permits delivery of a retracted report, so a NEW recipient can
-        appear after the retraction was recorded. If the debt were only
-        written by retract_report, "which retractions have unnotified
-        recipients" would silently miss exactly the people who received the
-        report while it was already retracted.
+        RPT-13 (FOUNDER DECISION, Option A) REPLACES E3: this test pinned "E3 permits delivery of a retracted report, so a NEW
+        recipient can appear after the retraction and is also owed a notification". Re-authored (name kept): the late delivery is
+        REFUSED, so no new recipient can appear after the retraction, no release_events row is written and no extra debt is created.
+        (The debt-on-late-delivery code in `_release_report` is now unreachable defence in depth.)
         """
+        from clinical.data_access import ReportRetractedError
+
         retraction_id = dao.retract_report(approver_a, approved_a, reason=REASON)
         assert _debts(conn, retraction_id) == []
-        dao._release_report(approver_a, approved_a, consumer="Late LIMS", actor_id=approver_a.user_id)
-        assert _debts(conn, retraction_id) == [("Late LIMS", "notification_owed", REASON)]
+        with pytest.raises(ReportRetractedError):
+            dao._release_report(approver_a, approved_a, consumer="Late LIMS", actor_id=approver_a.user_id)
+        assert _debts(conn, retraction_id) == []
 
     def test_the_status_vocabulary_cannot_claim_a_transmission(self, dao, conn, approver_a, approved_a):
         """
@@ -583,9 +614,16 @@ class TestE6NotificationIsOwedPerConsumer:
 
 class TestE3TheGatePermitsAndCarriesTheFact:
     def test_delivery_of_a_retracted_report_is_permitted(self, dao, approver_a, approved_a):
+        # RPT-13 (FOUNDER DECISION, Option A: "block future exports") REPLACES ruling E3 for delivery: this test pinned "the gate
+        # permits delivery of a retracted report and answers True". It is re-authored (name kept so the history is findable): the
+        # gate now REFUSES a retracted report with the fixed non-clinical sentence. The positive twin below still shows the gate
+        # answers False for a live report.
+        from clinical.data_access import RETRACTED_REPORT_REFUSAL, ReportRetractedError
+
         dao.retract_report(approver_a, approved_a, reason=REASON)
-        # Not merely "did not raise": the gate's answer is read.
-        assert dao.require_release(approver_a, approved_a) is True
+        with pytest.raises(ReportRetractedError, match="withdrawn"):
+            dao.require_release(approver_a, approved_a)
+        assert REASON not in RETRACTED_REPORT_REFUSAL  # the fixed sentence carries no clinical reason
 
     def test_a_report_that_is_not_retracted_answers_false(self, dao, approver_a, approved_a):
         # The positive twin for the assertion above: a gate that returned True
@@ -601,16 +639,19 @@ class TestE3TheGatePermitsAndCarriesTheFact:
 
     def test_a_retracted_report_can_actually_be_released_to_a_new_consumer(self, dao, conn, approver_a, approved_a):
         """
-        E3 in full: the platform hands the document over rather than forcing
-        the lab to send it by hand, unbannered, with no release_events row.
+        RPT-13 (FOUNDER DECISION, Option A) REPLACES E3 here: this test pinned "the platform hands the retracted document over". It
+        is re-authored (name kept): a retracted report is NOT delivered to a new consumer; nothing is written.
         """
+        from clinical.data_access import ReportRetractedError
+
         dao.retract_report(approver_a, approved_a, reason=REASON)
-        release_id = dao._release_report(
-            approver_a, approved_a, consumer="dr-mehta@apollo.example", actor_id=approver_a.user_id
-        )
+        with pytest.raises(ReportRetractedError, match="withdrawn"):
+            dao._release_report(
+                approver_a, approved_a, consumer="dr-mehta@apollo.example", actor_id=approver_a.user_id
+            )
         with conn.cursor() as cur:
-            cur.execute("SELECT consumer FROM release_events WHERE id = %s", (release_id,))
-            assert cur.fetchone()[0] == "dr-mehta@apollo.example"
+            cur.execute("SELECT count(*) FROM release_events WHERE report_id = %s", (approved_a,))
+            assert cur.fetchone()[0] == 0
         conn.commit()
 
     def test_a_retraction_that_cannot_be_stated_stops_the_delivery(self, dao, conn, approver_a, approved_a):
@@ -684,18 +725,20 @@ class TestTheRevisionReader:
 
     def test_e1_the_basis_is_the_stored_fact_not_a_later_lookup(self, dao, approver_a, approved_a):
         """
-        THE REASON E1 EXISTS. A report retracted while 'approved' and released
-        afterwards (E3 permits that) must still say "approved on", because
-        that is what was true when the lab acted. A reader that re-derived the
-        basis from release_events would silently start printing the release
-        date under a sentence recorded before any release existed -- R2's
-        silent swap, one table over.
+        THE REASON E1 EXISTS. A report retracted while 'approved' must still say "approved on", because that is what was true when
+        the lab acted. A reader that re-derived the basis from release_events would silently start printing a release date under a
+        sentence recorded before any release existed -- R2's silent swap, one table over. (RPT-13 replaced E3: a release after the
+        retraction is now REFUSED, so the "released afterwards" step of this test is an attempt that must fail and change nothing;
+        the stored-fact property it protects is unchanged.)
         """
+        from clinical.data_access import ReportRetractedError
+
         dao.retract_report(approver_a, approved_a, reason=REASON)
         before = dao.get_report_revision(approver_a, approved_a)["retracted"]
         assert before["issued_basis"] == "approved"
 
-        dao._release_report(approver_a, approved_a, consumer="Late LIMS", actor_id=approver_a.user_id)
+        with pytest.raises(ReportRetractedError):
+            dao._release_report(approver_a, approved_a, consumer="Late LIMS", actor_id=approver_a.user_id)
         after = dao.get_report_revision(approver_a, approved_a)["retracted"]
         assert after["issued_basis"] == "approved"
         assert after["issued_at"] == before["issued_at"]
@@ -718,6 +761,12 @@ class TestTheRevisionReader:
         """R7: the banner would have to pick one, and picking is guessing."""
         dao.retract_report(approver_a, approved_a, reason=REASON)
         with conn.cursor() as cur:
+            # Migration 0012 makes this state UNREPRESENTABLE (report_retractions_one_per_report), which is the point of
+            # 0012. The READER still must not depend on the database having been the only guard ("asserted here as well
+            # because the reader must not depend on the writer having been the only way in"), so the state is planted
+            # the only way left: in this per-test database, drop the key first, as a database from before 0012 would be.
+            # The refusal itself is pinned by test_dbp11_migration_0012_report_chain_uniqueness.py.
+            cur.execute("DROP INDEX report_retractions_one_per_report")
             cur.execute(
                 "INSERT INTO report_retractions "
                 "(org_id, id, report_id, retracted_at, retracted_by, reason, retracted_from_state) "

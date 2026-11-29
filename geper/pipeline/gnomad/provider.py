@@ -387,7 +387,12 @@ class CompositeGnomadProvider:
         if result is not None:
             return result
 
-        return GnomadAnnotation.not_found(chrom, pos, ref, alt, build, "none")
+        # Neither provider could answer (no local index/tabix for this build AND the GraphQL fallback is
+        # disabled, offline or unavailable). The variant was never looked up, so this is a failed lookup,
+        # NOT "absent from gnomAD": `not_found` here made `_pm2` award PM2 from a source nobody consulted.
+        return GnomadAnnotation.from_error(
+            chrom, pos, ref, alt, build, f"no gnomAD source was available to answer for build '{build}'"
+        )
 
     @staticmethod
     def _try(

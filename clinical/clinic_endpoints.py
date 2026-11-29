@@ -369,7 +369,7 @@ class ErrorResponse(BaseModel):
         403: {"model": ErrorResponse, "description": "Not permitted"},
     },
 )
-async def register_patient(
+def register_patient(
     body: PatientRegistrationRequest,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -413,7 +413,7 @@ async def register_patient(
         404: {"model": ErrorResponse, "description": "Not found"},
     },
 )
-async def record_consent(
+def record_consent(
     patient_id: str,
     body: ConsentRequest,
     session: Session = Depends(_get_session),
@@ -451,6 +451,10 @@ async def record_consent(
         raise _forbidden()
     except NotFoundError:
         raise _not_found()
+    except (
+        ValueError
+    ) as exc:  # AUTH-09 follow-up: an over-long / NUL scope is the caller's, answered after the role gate
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     return ConsentRecorded(consent_id=str(consent_id))
 
 
@@ -465,7 +469,7 @@ async def record_consent(
         404: {"model": ErrorResponse, "description": "Not found"},
     },
 )
-async def withdraw_consent(
+def withdraw_consent(
     consent_id: str,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -555,7 +559,7 @@ class OrderCreated(BaseModel):
         403: {"model": ErrorResponse, "description": "Not permitted"},
     },
 )
-async def list_tests(
+def list_tests(
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
 ) -> list[TestListItem]:
@@ -589,7 +593,7 @@ async def list_tests(
         404: {"model": ErrorResponse, "description": "Patient, active test or active consent not found"},
     },
 )
-async def create_order(
+def create_order(
     body: OrderRequest,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -630,7 +634,7 @@ async def create_order(
         404: {"model": ErrorResponse, "description": "Not found"},
     },
 )
-async def place_order(
+def place_order(
     order_id: str,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -659,7 +663,7 @@ async def place_order(
         404: {"model": ErrorResponse, "description": "Not found"},
     },
 )
-async def cancel_order(
+def cancel_order(
     order_id: str,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -819,7 +823,7 @@ def _consent_view(row):
     summary="List and search the caller's own organisation's patients (Orderer, Interpreter, Approver)",
     responses=_READ_RESPONSES,
 )
-async def list_patients(
+def list_patients(
     q: Optional[str] = None,
     sex: Optional[str] = None,
     disabled: Optional[str] = None,
@@ -850,7 +854,7 @@ async def list_patients(
     summary="One patient of the caller's own organisation (Orderer, Interpreter, Approver)",
     responses=_DETAIL_RESPONSES,
 )
-async def get_patient(
+def get_patient(
     patient_id: str,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -872,7 +876,7 @@ async def get_patient(
     summary="List and filter the caller's own organisation's orders (Orderer, Lab technician, Interpreter, Approver, Auditor)",
     responses=_READ_RESPONSES,
 )
-async def list_orders(
+def list_orders(
     patient_id: Optional[str] = None,
     state: Optional[str] = None,
     test_id: Optional[str] = None,
@@ -916,7 +920,7 @@ async def list_orders(
     summary="One order of the caller's own organisation (Orderer, Lab technician, Interpreter, Approver, Auditor)",
     responses=_DETAIL_RESPONSES,
 )
-async def get_order(
+def get_order(
     order_id: str,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -939,7 +943,7 @@ async def get_order(
     summary="List ONE patient's consents in the caller's own organisation (Orderer, Interpreter, Approver, Auditor)",
     responses={**_READ_RESPONSES, 404: {"model": ErrorResponse, "description": "Not found"}},
 )
-async def list_patient_consents(
+def list_patient_consents(
     patient_id: str,
     scope: Optional[str] = None,
     status_filter: Optional[str] = Query(default=None, alias="status"),
@@ -973,7 +977,7 @@ async def list_patient_consents(
     summary="One consent of the caller's own organisation (Orderer, Interpreter, Approver, Auditor)",
     responses=_DETAIL_RESPONSES,
 )
-async def get_consent(
+def get_consent(
     consent_id: str,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),

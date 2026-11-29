@@ -149,6 +149,13 @@ NOWHERE = "00000000-0000-0000-0000-000000000000"
 MALFORMED = "not-a-uuid"
 
 
+def _code(seeded, which):
+    """HOSPITAL ONBOARDING (0024, D5): a fresh authenticator code of organisation `which`'s Administrator, for an Approver grant over HTTP."""
+    from clinical.tests.onb_stepup_support import fresh_code
+
+    return fresh_code(seeded[f"admin_{which}"], seeded[f"admin_{which}_secret"])
+
+
 def _pair(response):
     """(status, raw body bytes) — BOTH CHANNELS, as one value.
 
@@ -212,7 +219,7 @@ def _grant(connection, user_id, org_id, roles):
 
 
 @pytest.fixture()
-def seeded(clinical_dsn):
+def seeded(clinical_dsn, monkeypatch):
     """
     TWO ORGANISATIONS, AND THE SECOND ONE IS THE POINT.
 
@@ -285,9 +292,17 @@ def seeded(clinical_dsn):
     target_a_session = dao.login("target@a.example", org_a, STAFF_PASSWORD)
 
     connection.commit()
+    # HOSPITAL ONBOARDING (migration 0024, WP4, D5): over HTTP an Approver grant needs the Administrator's own fresh authenticator code, so both
+    # Administrators get a real factor now that every session this fixture needs exists (an enrolled account cannot `login` without a code).
+    from clinical.tests.onb_stepup_support import enable_step_up
+
+    admin_a_secret = enable_step_up(monkeypatch, connection, admin_a)
+    admin_b_secret = enable_step_up(monkeypatch, connection, admin_b)
     connection.close()
 
     return {
+        "admin_a_secret": admin_a_secret,
+        "admin_b_secret": admin_b_secret,
         "org_a": org_a,
         "org_b": org_b,
         "admin_a": admin_a,
@@ -477,6 +492,24 @@ class TestTheAuthorisedCallSucceeds:
         # Rule 2a: through the domain reader, never a hand-written SELECT.
         assert _roles_of(reader, seeded["admin_a_sid"], seeded["target_a"]) == ["Orderer"]
 
+    def test_an_administrator_cannot_grant_themselves_approver_over_http_AUTH04(self, client, seeded, reader):
+        """FOUNDER DECISION (AUTH-04). The route answers 403 with the SPECIFIC reason (an Administrator is the only caller
+        who can see it), grants nothing, and the same Administrator can still grant the role to somebody else."""
+        own = client.post(
+            f"/admin/users/{seeded['admin_a']}/roles",
+            json={"role": "Approver", "basis": "FRCPath, 2019", "totp_code": _code(seeded, "a")},
+            cookies={STAFF_COOKIE: seeded["admin_a_sid"]},
+        )
+        assert own.status_code == 403, own.text
+        assert "cannot grant themselves" in own.json()["detail"]
+        assert "Approver" not in _roles_of(reader, seeded["admin_a_sid"], seeded["admin_a"])
+        other = client.post(
+            f"/admin/users/{seeded['target_a']}/roles",
+            json={"role": "Approver", "basis": "FRCPath, 2019", "totp_code": _code(seeded, "a")},
+            cookies={STAFF_COOKIE: seeded["admin_a_sid"]},
+        )
+        assert other.status_code == 201, other.text
+
     def test_the_approver_basis_rule_is_the_domain_methods_and_is_not_copied(self, client, seeded, reader):
         """
         Approver without a basis is refused (ISO 15189 7.4.1.5 c), and with a
@@ -485,7 +518,7 @@ class TestTheAuthorisedCallSucceeds:
         """
         without = client.post(
             f"/admin/users/{seeded['target_a']}/roles",
-            json={"role": "Approver"},
+            json={"role": "Approver", "totp_code": _code(seeded, "a")},
             cookies={STAFF_COOKIE: seeded["admin_a_sid"]},
         )
         assert without.status_code == 400, without.text
@@ -494,7 +527,7 @@ class TestTheAuthorisedCallSucceeds:
 
         with_basis = client.post(
             f"/admin/users/{seeded['target_a']}/roles",
-            json={"role": "Approver", "basis": "FRCPath, 2019"},
+            json={"role": "Approver", "basis": "FRCPath, 2019", "totp_code": _code(seeded, "a")},
             cookies={STAFF_COOKIE: seeded["admin_a_sid"]},
         )
         assert with_basis.status_code == 201, with_basis.text
@@ -716,7 +749,7 @@ class TestTheCrossOrganisationCallIsRefused:
     def test_a_real_user_in_the_other_organisation_cannot_be_given_a_role(self, client, seeded, reader):
         response = client.post(
             f"/admin/users/{seeded['target_b']}/roles",
-            json={"role": "Administrator"},
+            json={"role": "Administrator", "totp_code": _code(seeded, "a")},  # WP9: every Administrator grant needs the caller's fresh code
             cookies={STAFF_COOKIE: seeded["admin_a_sid"]},
         )
         assert _pair(response) == NOT_FOUND, response.text
@@ -757,7 +790,7 @@ class TestTheCrossOrganisationCallIsRefused:
         assert (
             client.post(
                 f"/admin/users/{seeded['target_b']}/roles",
-                json={"role": "Administrator"},
+                json={"role": "Administrator", "totp_code": _code(seeded, "b")},  # WP9: every Administrator grant needs the caller's fresh code
                 cookies={STAFF_COOKIE: seeded["admin_b_sid"]},
             ).status_code
             == 201
@@ -773,7 +806,7 @@ class TestTheCrossOrganisationCallIsRefused:
         """
         planted = client.post(
             f"/admin/users/{seeded['target_b']}/roles",
-            json={"role": "Approver", "basis": "planted-in-org-b"},
+            json={"role": "Approver", "basis": "planted-in-org-b", "totp_code": _code(seeded, "b")},
             cookies={STAFF_COOKIE: seeded["admin_b_sid"]},
         )
         assert planted.status_code == 201, planted.text
@@ -1021,9 +1054,13 @@ class TestNoCallerControlledOrganisationEscape:
         # this file.
         assert sorted(request_models) == [
             "DisabledRequest",
+            # HOSPITAL ONBOARDING (migration 0024, WP4): the profile edit's allow-listed body and the optional body of the role revocation (the D5
+            # step-up code). Both declare `extra="forbid"` and neither names an organisation, so both sit inside this "no inbound organisation" scan.
+            "OrganisationProfilePatch",
             "PatientLoginEnrolmentRequest",
             "RetractionRequest",
             "RoleAssignmentRequest",
+            "RoleRevocationRequest",
             # Stage 2. `TestCreateRequest` declares `extra="forbid"` like the
             # rest and carries no organisation, approver or actor field, so it
             # sits inside the same "no inbound organisation" scan.
@@ -1124,7 +1161,7 @@ class TestTheAuditRowNamesTheRightActorOrganisationAndTarget:
         assert (
             client.post(
                 f"/admin/users/{seeded['target_b']}/roles",
-                json={"role": "Administrator"},
+                json={"role": "Administrator", "totp_code": _code(seeded, "a")},  # WP9: every Administrator grant needs the caller's fresh code
                 cookies={STAFF_COOKIE: seeded["admin_a_sid"]},
             ).status_code
             == 404
@@ -1227,10 +1264,21 @@ class TestTheHandlersComposeNoDecoratedCalls:
             "list_staff_users",
             "read_staff_user",
             "read_own_organisation",
+            # HOSPITAL ONBOARDING (migration 0024, WP4): the profile edit. One decorated call on the request connection.
+            "update_own_organisation",
         }, per_handler
+        # WP4 / 0024: four handlers wrap the ONBOARDING variant of their domain method. Each is still ONE call on `dao`; the D5 step-up proof is obtained
+        # BEFORE it by `_issue_step_up` (one non-decorating-for-success `issue_admin_step_up` call on the AUTHENTICATOR connection, never named `dao`), and
+        # the data layer's `*_confirmed` methods delegate to the plain ones, so there is still exactly one audit row per act.
+        renamed = {
+            "assign_role": "assign_role_confirmed",
+            "revoke_role": "revoke_role_confirmed",
+            "read_own_organisation": "read_organisation_profile",
+            "update_own_organisation": "update_organisation_profile",
+        }
         for handler, calls in per_handler.items():
             assert len(calls) == 1, (handler, calls)
-            assert calls[0] == handler, (
+            assert calls[0] == renamed.get(handler, handler), (
                 f"{handler} calls dao.{calls[0]} -- the handler and the domain method it wraps "
                 "should be the same operation, not two"
             )
@@ -1263,7 +1311,7 @@ class TestTheFailedWriteLeavesNothing:
         assert (
             client.post(
                 f"/admin/users/{seeded['target_b']}/roles",
-                json={"role": "Administrator"},
+                json={"role": "Administrator", "totp_code": _code(seeded, "a")},  # WP9: every Administrator grant needs the caller's fresh code
                 cookies={STAFF_COOKIE: seeded["admin_a_sid"]},
             ).status_code
             == 404

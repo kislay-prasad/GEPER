@@ -30,6 +30,7 @@ import pathlib
 import uuid
 
 import pytest
+from clinical.tests.second_approver import second_approver
 
 from clinical.data_access import PORTAL_RELEASE_CONSUMER, AuthorizationError, DataAccess
 from clinical.tests.test_w135_patient_report_access import (  # noqa: F401  (fixtures are used by name)
@@ -110,7 +111,7 @@ def _drive(dao, org, patient_id, tmp_path, run_document, upto="released"):
     dao.submit_for_review(staff, report_id)
     if upto == "under_review":
         return report_id
-    dao.approve_report(staff, report_id)
+    dao.approve_report(second_approver(dao, org), report_id)  # two-person approval: not the preparer
     if upto == "approved":
         return report_id
     dao._release_report(staff, report_id, consumer=PORTAL_RELEASE_CONSUMER, actor_id=staff.user_id)

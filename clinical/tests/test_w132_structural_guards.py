@@ -628,6 +628,35 @@ class TestTheRouteCensus:
             ("/review/reports/{report_id}/submission", ("POST",)),
             ("/review/reports/{report_id}/approval", ("POST",)),
             ("/review/reports/{report_id}/release", ("POST",)),
+            # Overnight sprint, founder decisions RPT-06 / RPT-21 / RPT-11 / RPT-01: the Approver's return, the
+            # acknowledgement and resolution of an open disagreement, the tracked retraction-notification worklist and the
+            # record of the artefacts presented at sign-off. Each is one domain call behind the staff session.
+            ("/review/reports/{report_id}/return", ("POST",)),
+            ("/review/reports/{report_id}/disagreements", ("GET",)),
+            ("/review/reports/{report_id}/review-history", ("GET",)),
+            ("/review/claims/{claim_id}/acknowledgement", ("POST",)),
+            ("/review/claims/{claim_id}/resolution", ("POST",)),
+            ("/review/reports/{report_id}/presented-artifacts", ("POST",)),
+            ("/review/reports/{report_id}/presented-artifacts/verification", ("POST",)),
+            ("/review/retraction-notifications", ("GET",)),
+            ("/review/retraction-notifications/{notification_id}/events", ("POST",)),
+            # Overnight sprint, RPT-04 (the formal post-retraction clinical review) and RPT-01 (the final signed report generated
+            # and stored by the server, served byte for byte).
+            ("/review/retraction-reviews", ("GET",)),
+            ("/review/retractions/{retraction_id}/review-history", ("GET",)),
+            ("/review/retractions/{retraction_id}/review-assignment", ("POST",)),
+            ("/review/retractions/{retraction_id}/review-completion", ("POST",)),
+            ("/review/final-report/renderer-status", ("GET",)),
+            ("/review/reports/{report_id}/final-report", ("POST",)),
+            ("/review/reports/{report_id}/final-report-record", ("GET",)),
+            ("/review/reports/{report_id}/final-report/{kind}", ("GET",)),
+            ("/review/reports/{report_id}/retracted-final-report/{kind}", ("GET",)),  # RPT-13: AUDIT ONLY, retracted reports
+            # D-07: the auditable legal-hold workflow on final signed artefacts and the artefact-store reconciliation.
+            ("/review/reports/{report_id}/legal-holds", ("POST",)),
+            ("/review/legal-holds/{hold_id}/release-request", ("POST",)),
+            ("/review/legal-holds/{hold_id}/release-review", ("POST",)),
+            ("/review/legal-holds", ("GET",)),
+            ("/review/final-artifacts/reconciliation", ("GET",)),
             # The human-tool read API: a person's tool (sign-off, revision refresh, LIMS export) learns a
             # report's state and revision, and its own identity, over HTTPS instead of through a
             # database connection. Four GETs; the first two are role-gated reads in the review module,
@@ -657,6 +686,42 @@ class TestTheRouteCensus:
             # remote patient is a product ruling nobody has made -- see
             # `test_w155_patient_administration.py::TestPatientMfaIsBlocked`.
             ("/admin/users/{user_id}/totp", ("POST",)),
+            # AUTH-14. THE CREDENTIAL LIFECYCLE (clinical/credential_endpoints.py): the two self-service password changes (staff, patient)
+            # and five Administrator routes -- create a staff account, reset a staff or a patient password, clear a staff or a patient
+            # lockout. Every one is behind a session dependency; none takes an organisation.
+            ("/auth/password", ("POST",)),
+            ("/portal/password", ("POST",)),
+            ("/admin/users", ("POST",)),
+            ("/admin/users/{user_id}/password", ("POST",)),
+            ("/admin/users/{user_id}/unlock", ("POST",)),
+            ("/admin/patient-logins/{patient_login_id}/password", ("POST",)),
+            ("/admin/patient-logins/{patient_login_id}/unlock", ("POST",)),
+            # AUTH-15 (mandatory second factor, founder decision). Two unauthenticated credential routes (the secure first enrolment:
+            # begin and complete, both behind the password AND an Administrator-issued one-time code) and three Administrator routes
+            # (issue an enrolment code; the two halves of the two-custodian recovery). The three are behind the staff session
+            # dependency; none takes an organisation.
+            ("/auth/enrol-second-factor/begin", ("POST",)),
+            ("/auth/enrol-second-factor/complete", ("POST",)),
+            ("/admin/users/{user_id}/mfa-enrolment-code", ("POST",)),
+            ("/admin/users/{user_id}/mfa-recovery/request", ("POST",)),
+            ("/admin/users/{user_id}/mfa-recovery/approve", ("POST",)),
+            # HOSPITAL ONBOARDING (migration 0024, WP4; docs/review/ONBOARDING_DESIGN.md "WP4 tenant HTTP contract"). THIRTEEN ROUTES, and each is
+            # named here with its authentication class (the list is the census; nothing is allowed to appear without being declared):
+            #   TOKEN (unauthenticated; the one-time invitation token is the credential; throttled per source; one generic 400 for every bad token):
+            ("/auth/activate/inspect", ("POST",)),
+            ("/auth/activate/begin", ("POST",)),
+            ("/auth/activate/complete", ("POST",)),
+            ("/auth/password-reset/complete", ("POST",)),
+            #   STAFF SESSION, Administrator gate inside the domain method (same dependency, same refusals as every /admin route above):
+            ("/admin/invitations", ("POST",)),
+            ("/admin/invitations", ("GET",)),
+            ("/admin/invitations/{invitation_id}/revocation", ("POST",)),
+            ("/admin/invitations/{invitation_id}/resend", ("POST",)),
+            ("/admin/users/{user_id}/password-reset-invitation", ("POST",)),
+            ("/admin/users/{user_id}", ("PATCH",)),
+            ("/admin/organisation", ("PATCH",)),
+            ("/admin/staff", ("GET",)),
+            ("/admin/activity", ("GET",)),
         }
     )
 
@@ -694,7 +759,13 @@ class TestTheRouteCensus:
         # 55 from Milestone 1: eight read-only staff GETs for patients, orders, consents and samples.
         # 58 from Milestone 2 Phase A: three read-only Administrator-only staff-directory GETs.
         # 59: the bare-address landing route `/` (static status message, anonymous, no data).
-        assert len(census) == 59, census
+        # 68 from the overnight sprint (RPT-06/21/11/01): nine more staff routes on the review surface.
+        # 76 from the RPT-04 and RPT-01 follow-up: eight more routes; 81 with D-07 (four legal-hold routes, one reconciliation route).
+        # AUTH-14 (+7): the credential lifecycle, seven routes.
+        # AUTH-15 (+5): the two first-enrolment routes and the three Administrator enrolment-code / recovery routes.
+        # RPT-13 (+1): the audit-only read of a retracted report's original artefact.
+        # 107 with HOSPITAL ONBOARDING (migration 0024, WP4): four token routes and nine Administrator routes (EXPECTED above names each).
+        assert len(census) == 107, census
         assert all(path and path.startswith("/") for path, _ in census), census
         assert all(methods for _, methods in census), census
 
@@ -779,8 +850,11 @@ class TestTheStaffDependencyWasStillNotWidened:
 
     def test_get_session_still_validates_a_staff_session_only(self):
         source = _source("clinical/endpoints.py")
-        body = source[source.index("def _get_session(") :]
+        # AUTH-14 (enforced password reset): the validating half of the old `_get_session` is now `_get_session_password_change_allowed`
+        # and `_get_session` wraps it with the forced-change gate; the guard covers BOTH (from the first to the end of the second).
+        body = source[source.index("def _get_session_password_change_allowed(") :]
         body = body[: body.index("\n@router.")]
+        assert "def _get_session(" in body
         assert "dao.session_valid(" in body
         assert "patient_session_valid" not in body
         assert "PatientSession" not in body
@@ -806,7 +880,9 @@ class TestTheStaffDependencyWasStillNotWidened:
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
                 imported.update(alias.name for alias in node.names)
-        assert {"_get_data_access", "_anonymous_refusal", "_SESSION_COOKIE"} <= imported, imported
+        # DATA-11 cutover: the login routes take their DataAccess from the AUTHENTICATOR dependency (`clinical_auth`), not the request one.
+        assert {"_get_auth_data_access", "_anonymous_refusal", "_SESSION_COOKIE"} <= imported, imported
+        assert "_get_data_access" not in imported, imported
 
 
 # ═══════════════════════════════════════════════════════════════════════════

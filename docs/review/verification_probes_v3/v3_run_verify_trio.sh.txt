@@ -1,0 +1,7 @@
+#!/bin/bash
+. /tmp/claude-0/-home-user-GEPER/8416f4ea-02fc-517a-b82d-6729309942d3/scratchpad/verify/v3/env.sh
+cd /home/user/GEPER; export CLINICAL_TEST_DSN="postgresql://postgres:stabpw16@127.0.0.1:$2/agent_db"
+case $2 in 54363) export CLINICAL_TEST_PG_LOG=/tmp/clo_pg3/log.txt;; 54378) export CLINICAL_TEST_PG_LOG=/tmp/v3_run/pg15.log;; 54377) export CLINICAL_TEST_PG_LOG=/tmp/v3_run/pg17.log;; esac
+echo "PG $1 start $(date -u +%T); schema.sql mtime $(stat -c %y clinical/schema.sql)"
+$PY -m pytest -p no:cacheprovider -q --no-header -W ignore --tb=short clinical/tests/test_verify_data11_*.py clinical/tests/test_stab_data11_*.py clinical/tests/test_closure_data11_residual_risks.py clinical/tests/test_stab_data09_data11_as_the_roles.py clinical/tests/test_privilege_boundary.py 2>&1 | tail -15
+echo "PG $1 done $(date -u +%T)"

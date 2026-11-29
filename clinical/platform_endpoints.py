@@ -1,0 +1,1016 @@
+"""
+clinical/platform_endpoints.py
+──────────────────────────────
+THE PLATFORM PLANE'S HTTP SURFACE (hospital onboarding, work package WP2; design docs/review/ONBOARDING_DESIGN.md 2g, 7.7). Served ONLY by
+`clinical/platform_app.py`; no tenant route lives here and the tenant app mounts nothing from this module (census-tested both ways).
+
+WHAT AN OPERATOR REQUEST IS. Cookie `__Host-platform_session` -> ONE database transaction on the `clinical_platform` connection whose first
+statement is `platform_bind_session` (see `PlatformAccess.operator_transaction`) -> the act -> commit, all BEFORE the response is built, so a client
+never sees a success that is not committed. The actor is whoever the database bound: there is NO field in any request body that names an operator
+or an actor (every body forbids unknown fields, and a census test reads the models), and no path parameter is an actor.
+
+ONE REFUSAL. A missing, malformed, unknown, expired, ended, other-plane (a tenant cookie or token) or disabled-operator credential, a transaction
+that could not be bound and a database that cannot be reached for a caller who has not yet authenticated are ALL `401 {"detail": "Authentication
+failed."}` (the tenant app's own refusal object, `clinical.endpoints._anonymous_refusal`). Role and step-up refusals are 403, an id that does not
+exist 404, duplicates and wrong states 409, invalid input 422 (always a code from a fixed vocabulary, never a database message), throttling 429.
+
+THE COOKIE. `__Host-platform_session`: `Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/`, no `Domain` (the `__Host-` prefix makes a browser refuse
+any other shape), set and cleared by the SAME helpers as the tenant cookies (`auth_endpoints._set_session_cookie`, `endpoints._clear_session_cookie`:
+one cookie policy in the repository). It is valid for at most 8 hours and 15 idle minutes, enforced by the database. The credential is accepted
+ONLY from this cookie (no `Authorization` header and no query string): a tenant bearer token or cookie is never read here.
+
+CSRF. Like the tenant app the protection is `SameSite=Strict` plus the `__Host-` prefix; in addition (the tenant app has no origin ruling, this
+plane does) every state-changing request that carries an `Origin` header must carry the SAME HOST the request was sent to (or an entry of
+`CLINICAL_PLATFORM_ALLOWED_ORIGINS`, an allow-list that can only ADD an origin), and a browser's `Sec-Fetch-Site: cross-site|same-site` is refused. It is a
+route dependency, not middleware (the service adds none: AUTH-11).
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import logging
+import os
+import re
+import uuid
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Literal, Optional, Tuple
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response, status
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from clinical import tenancy
+from clinical.auth_endpoints import _client_ip, _InProcessLoginThrottle, _int_env, _set_session_cookie, _throttle_source
+from clinical.data_access import ConfigurationError
+from clinical.endpoints import (
+    _anonymous_refusal,
+    _busy_refusal,
+    _clear_session_cookie,
+    _ConnectionGate,
+    _positive_int_env,
+)
+from clinical.route_classes import NoEchoRoute
+from clinical.platform_access import (
+    PlatformAccess,
+    PlatformError,
+    PlatformSession,
+)
+
+_LOG = logging.getLogger("clinical.platform")
+
+#: The operator session cookie. `__Host-` makes a conforming browser refuse it unless `Secure`, `Path=/` and with no `Domain`.
+PLATFORM_COOKIE = "__Host-platform_session"
+PLATFORM_COOKIE_PATH = "/"
+#: The one environment variable that can ADD an allowed origin (never remove a check): a comma-separated list of exact origins.
+ALLOWED_ORIGINS_ENV = "CLINICAL_PLATFORM_ALLOWED_ORIGINS"
+_CONNECTIONS_ENV = "CLINICAL_PLATFORM_MAX_CONNECTIONS"
+_DEFAULT_MAX_CONNECTIONS = 16
+_CONNECT_TIMEOUT_SECONDS = 5
+_CONNECTION_WAIT_SECONDS = 2.0
+
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+# ─── the request bodies: unknown fields forbidden, every string bounded, no NUL, NO FIELD NAMES AN ACTOR ───────────────────────────
+
+
+class _Body(BaseModel):
+    """Base of every request body. `extra="forbid"`: a field the contract does not name (an `operator_id`, `actor`, `created_by`, `org_id`...) is a
+    422, never silently ignored. A NUL byte in any string is a 422 (a NUL cannot be stored and must not become a 500)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def _no_nul(self) -> "_Body":
+        for name, value in self.__dict__.items():
+            if isinstance(value, str) and "\x00" in value:
+                raise ValueError(f"{name} contains a NUL character")
+        return self
+
+
+class LoginRequest(_Body):
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=1, max_length=1024)
+    totp_code: str = Field(min_length=1, max_length=32)
+
+
+class ActivateBeginRequest(_Body):
+    email: str = Field(min_length=3, max_length=320)
+    activation_code: str = Field(min_length=1, max_length=256)
+    password: str = Field(min_length=1, max_length=1024)
+
+
+class ActivateCompleteRequest(ActivateBeginRequest):
+    ticket: str = Field(min_length=1, max_length=4096)
+    totp_code: str = Field(min_length=1, max_length=32)
+
+
+class ChangePasswordRequest(_Body):
+    current_password: str = Field(min_length=1, max_length=1024)
+    new_password: str = Field(min_length=1, max_length=1024)
+
+
+class StepUp(_Body):
+    """A body that only carries the fresh authenticator code a sensitive act needs."""
+
+    totp_code: str = Field(min_length=1, max_length=32)
+
+
+class ProposeOperatorRequest(StepUp):
+    email: str = Field(min_length=3, max_length=320)
+    display_name: str = Field(min_length=1, max_length=200)
+    role: Literal["operator", "operator_admin"]
+
+
+class OperatorDisabledRequest(StepUp):
+    disabled: bool
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class IdentityVerificationRequest(StepUp):
+    """How a custodian verified the identity of the operator whose authenticator is being replaced (D-09)."""
+
+    method: Literal["in_person_id_check", "video_id_check", "hospital_hr_confirmation"]
+    reference: str = Field(min_length=1, max_length=200)
+    verified_by: str = Field(min_length=1, max_length=120)
+
+
+class AuthorisedContact(_Body):
+    name: Optional[str] = Field(default=None, max_length=200)
+    email: Optional[str] = Field(default=None, max_length=320)
+    phone: Optional[str] = Field(default=None, max_length=40)
+
+
+class Deployment(_Body):
+    label: Optional[str] = Field(default=None, max_length=100)
+    notes: Optional[str] = Field(default=None, max_length=2000)
+
+
+class _ProfileFields(_Body):
+    address_line1: Optional[str] = Field(default=None, max_length=200)
+    address_line2: Optional[str] = Field(default=None, max_length=200)
+    city: Optional[str] = Field(default=None, max_length=100)
+    region: Optional[str] = Field(default=None, max_length=100)
+    postal_code: Optional[str] = Field(default=None, max_length=20)
+    country: Optional[str] = Field(default=None, max_length=2, pattern=r"^[A-Z]{2}$")
+    phone: Optional[str] = Field(default=None, max_length=40)
+    general_email: Optional[str] = Field(default=None, max_length=320)
+    external_reference: Optional[str] = Field(default=None, max_length=200)
+    authorised_contact: Optional[AuthorisedContact] = None
+    deployment: Optional[Deployment] = None
+
+    def profile(self) -> Dict[str, Optional[str]]:
+        """The flat `organisations` keys of the fields the caller SENT (an explicit null clears a field; an absent field is left alone)."""
+        sent = self.model_fields_set
+        out: Dict[str, Optional[str]] = {}
+        for key in (
+            "address_line1",
+            "address_line2",
+            "city",
+            "region",
+            "postal_code",
+            "country",
+            "phone",
+            "general_email",
+            "external_reference",
+        ):
+            if key in sent:
+                out[key] = getattr(self, key)
+        if self.authorised_contact is not None:
+            for key in self.authorised_contact.model_fields_set:
+                out[f"authorised_contact_{key}"] = getattr(self.authorised_contact, key)
+        if self.deployment is not None:
+            for key in self.deployment.model_fields_set:
+                out[f"deployment_{'label' if key == 'label' else 'notes'}"] = getattr(self.deployment, key)
+        return out
+
+
+_ORG_CODE_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
+
+
+class RegisterOrganisationRequest(_ProfileFields):
+    name: str = Field(min_length=2, max_length=200)
+    org_code: Optional[str] = Field(default=None, min_length=3, max_length=64, pattern=_ORG_CODE_PATTERN)
+
+
+class UpdateOrganisationRequest(_ProfileFields):
+    """Only the fields present are changed; an explicit null clears one. `expected_updated_at` (the `updated_at` the caller read) is REQUIRED:
+    a stale write is a 409. `org_id`, `org_code`, `status` and the registration provenance cannot be set here."""
+
+    name: Optional[str] = Field(default=None, min_length=2, max_length=200)
+    expected_updated_at: _dt.datetime
+
+
+class StatusChangeRequest(StepUp):
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class InviteRequest(StepUp):
+    email: str = Field(min_length=3, max_length=320)
+    expires_in_hours: Optional[int] = Field(default=None, ge=1, le=14 * 24)
+
+
+class ResendRequest(StepUp):
+    expires_in_hours: Optional[int] = Field(default=None, ge=1, le=14 * 24)
+
+
+# ─── the response bodies (the documented contract) ───────────────────────────────────────────────────────────────────────────────
+
+
+class OperatorMe(BaseModel):
+    operator_id: uuid.UUID
+    email: str
+    display_name: str
+    role: str
+
+
+class ActivateBeginResponse(BaseModel):
+    """Shown ONCE. Nothing is stored until `complete`."""
+
+    secret: str
+    provisioning_uri: str
+    backup_codes: List[str]
+    ticket: str
+
+
+class InvitationState(BaseModel):
+    status: str
+    expires_at: Optional[_dt.datetime] = None
+
+
+class OrganisationOut(BaseModel):
+    org_id: uuid.UUID
+    name: str
+    org_code: str
+    status: Literal["pending", "active", "suspended"]
+    created_at: _dt.datetime
+    updated_at: _dt.datetime
+    registration_channel: str
+    address_line1: Optional[str] = None
+    address_line2: Optional[str] = None
+    city: Optional[str] = None
+    region: Optional[str] = None
+    postal_code: Optional[str] = None
+    country: Optional[str] = None
+    phone: Optional[str] = None
+    general_email: Optional[str] = None
+    external_reference: Optional[str] = None
+    authorised_contact: AuthorisedContact = AuthorisedContact()
+    deployment: Deployment = Deployment()
+    status_changed_at: Optional[_dt.datetime] = None
+    status_reason: Optional[str] = None
+    reactivation_requested_at: Optional[_dt.datetime] = None
+    reactivation_reason: Optional[str] = None
+    created_by_operator_email: Optional[str] = None
+    initial_administrator_invitation: Optional[InvitationState] = None
+
+
+class OrganisationList(BaseModel):
+    items: List[OrganisationOut]
+    limit: int
+    offset: int
+
+
+class IssuedInvitation(BaseModel):
+    """The ONLY response that carries a raw invitation token, once. It cannot be read back (no route returns it, the database does not hold it)."""
+
+    invitation_id: uuid.UUID
+    expires_at: _dt.datetime
+    activation_token: str
+
+
+class IssuedActivationCode(BaseModel):
+    """The ONLY response that carries a raw operator activation code, once."""
+
+    operator_id: uuid.UUID
+    expires_at: _dt.datetime
+    activation_code: str
+
+
+class InvitationOut(BaseModel):
+    invitation_id: uuid.UUID
+    org_id: uuid.UUID
+    email: str
+    purpose: str
+    proposed_roles: List[str]
+    status: str
+    state: str
+    created_at: _dt.datetime
+    expires_at: _dt.datetime
+    last_sent_at: _dt.datetime
+    resend_count: int
+    accepted_at: Optional[_dt.datetime] = None
+    revoked_at: Optional[_dt.datetime] = None
+    created_by_operator_email: Optional[str] = None
+
+
+class SessionsEnded(BaseModel):
+    sessions_terminated: int
+
+
+class OperatorOut(BaseModel):
+    operator_id: uuid.UUID
+    email: str
+    display_name: str
+    role: str
+    status: str
+    created_at: _dt.datetime
+    bootstrap_origin: bool
+    created_by: Optional[uuid.UUID] = None
+    approved_by: Optional[uuid.UUID] = None
+    approved_at: Optional[_dt.datetime] = None
+    disabled_at: Optional[_dt.datetime] = None
+    disabled_reason: Optional[str] = None
+    second_factor_enrolled: bool
+    locked_until: Optional[_dt.datetime] = None
+    activation_code_open: Optional[bool] = None
+
+
+class OperatorProposed(BaseModel):
+    operator_id: uuid.UUID
+    status: Literal["pending_activation"]
+
+
+class AuditRow(BaseModel):
+    log_id: int
+    org_id: Optional[uuid.UUID] = None
+    user_id: Optional[uuid.UUID] = None
+    timestamp: _dt.datetime
+    actor_role: Optional[str] = None
+    action: str
+    resource_type: Optional[str] = None
+    resource_id: Optional[str] = None
+    outcome: Optional[str] = None
+    details: Dict[str, Any] = {}
+    ip_address: Optional[str] = None
+    operator_email: Optional[str] = None
+
+
+class AuditPage(BaseModel):
+    items: List[AuditRow]
+    next_before_log_id: Optional[int] = None
+
+
+# ─── plumbing ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+# `route_class=NoEchoRoute`: a malformed request (a missing `totp_code`, say) is answered WITHOUT pydantic's `input` echo, which for a missing field is the
+# WHOLE body, password and codes included (found by the Docker scenario run, WP6b F-2). Per-router, no handler, no middleware.
+router = APIRouter(prefix="/platform", tags=["platform"], route_class=NoEchoRoute)
+
+
+def _allowed_origins() -> frozenset:
+    raw = os.environ.get(ALLOWED_ORIGINS_ENV, "")
+    return frozenset(part.strip().lower().rstrip("/") for part in raw.split(",") if part.strip())
+
+
+def _require_same_origin(request: Request) -> None:
+    """CSRF defence in depth for every state-changing request (see the module docstring). A request with no `Origin` and no `Sec-Fetch-Site` (a
+    non-browser client) passes: such a client holds the cookie only if it logged in itself, and the cookie is `SameSite=Strict`."""
+    if request.method in _SAFE_METHODS:
+        return
+    fetch_site = request.headers.get("sec-fetch-site")
+    if fetch_site is not None and fetch_site.lower() not in ("same-origin", "none"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="forbidden_origin")
+    origin = request.headers.get("origin")
+    if origin is None:
+        return
+    if origin.strip().lower().rstrip("/") in _allowed_origins():
+        return
+    host = request.headers.get("host")
+    parts = urlsplit(origin)
+    if not host or parts.scheme not in ("http", "https") or parts.netloc.lower() != host.lower():
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="forbidden_origin")
+
+
+router.dependencies.append(Depends(_require_same_origin))
+
+
+_NO_STORE = {"Cache-Control": "no-store"}
+
+
+def _no_store(response: Response) -> None:
+    """Every platform response is `Cache-Control: no-store` (as every tenant response that carries a one-time secret is): the activation codes, initial
+    administrator tokens and session answers must never sit in a browser, proxy or CDN cache. Set as a router dependency so no route can forget it."""
+    response.headers.update(_NO_STORE)
+
+
+router.dependencies.append(Depends(_no_store))
+
+_LOGIN_THROTTLE = _InProcessLoginThrottle(
+    max_attempts=_int_env("CLINICAL_PLATFORM_LOGIN_MAX_ATTEMPTS_PER_WINDOW", 10),
+    window_seconds=_int_env("CLINICAL_PLATFORM_LOGIN_WINDOW_SECONDS", 60),
+    max_tracked_sources=_int_env("CLINICAL_PLATFORM_LOGIN_MAX_TRACKED_SOURCES", 4096),
+)
+
+
+def _rate_limit_login(request: Request) -> None:
+    """Declared FIRST on the three unauthenticated routes: a refused request opens no connection and costs no bcrypt. 429 (not the generic 401)
+    discloses only what the source already knows."""
+    retry_after = _LOGIN_THROTTLE.check(_throttle_source(request))
+    if retry_after is None:
+        return
+    raise HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail="Too many attempts. Try again shortly.",
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
+_GATE: Optional[_ConnectionGate] = None
+
+
+def _gate() -> _ConnectionGate:
+    global _GATE
+    if _GATE is None:
+        _GATE = _ConnectionGate(_positive_int_env(_CONNECTIONS_ENV, _DEFAULT_MAX_CONNECTIONS))
+    return _GATE
+
+
+def _reset_gate() -> None:
+    """For tests (the size is read from the environment when the gate is first built)."""
+    global _GATE
+    _GATE = None
+
+
+def _new_access(connection: Any) -> PlatformAccess:
+    """The `PlatformAccess` of one request. A function, so a test can substitute a cheaper hasher or a controlled clock; production wiring is the
+    default (bcrypt cost 12, the system clock, the TOTP key from the custody shares)."""
+    return PlatformAccess(connection)
+
+
+def _http_error(exc: PlatformError) -> HTTPException:
+    if exc.status == status.HTTP_401_UNAUTHORIZED:
+        return _anonymous_refusal()
+    headers = {"Retry-After": "60"} if exc.status == status.HTTP_429_TOO_MANY_REQUESTS else None
+    return HTTPException(status_code=exc.status, detail=exc.code, headers=headers)
+
+
+@contextmanager
+def _connection() -> Iterator[PlatformAccess]:
+    """One connection of the `clinical_platform` role and one `PlatformAccess` for one request, closed afterwards. A platform DSN that is not
+    configured or a database that cannot be reached is the generic 401 (the tenant app's rule: no status oracle on the state of the database); `/readyz`
+    reports it by name."""
+    dsn = tenancy.dsn_for("platform")
+    if not dsn:
+        raise _anonymous_refusal()
+    gate = _gate()
+    if not gate.acquire(_CONNECTION_WAIT_SECONDS):
+        raise _busy_refusal()
+    try:
+        import psycopg
+
+        connection = psycopg.connect(
+            dsn, autocommit=False, connect_timeout=_CONNECT_TIMEOUT_SECONDS, prepare_threshold=None
+        )
+    except Exception:  # noqa: BLE001 -- the failure to OBTAIN a connection is one refusal, as for the tenant routes
+        gate.release()
+        raise _anonymous_refusal() from None
+    access = _new_access(connection)
+    try:
+        yield access
+    except PlatformError as exc:
+        raise _http_error(exc) from None
+    except ConfigurationError:
+        _LOG.error("platform: the TOTP key is not usable")
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="service_unavailable") from None
+    finally:
+        try:
+            access.close()
+        finally:
+            gate.release()
+
+
+@contextmanager
+def _operator(token: Optional[str]) -> Iterator[Tuple[PlatformAccess, PlatformSession]]:
+    """THE operator request: connection -> bound transaction -> the block -> commit. Leaving the block by an exception writes nothing."""
+    with _connection() as access:
+        with access.operator_transaction(token) as op:
+            yield access, op
+
+
+def _cookie(platform_session: Optional[str] = Cookie(default=None, alias=PLATFORM_COOKIE)) -> Optional[str]:
+    return platform_session
+
+
+def _issue(response: Response, token: str) -> None:
+    _set_session_cookie(response, PLATFORM_COOKIE, token, path=PLATFORM_COOKIE_PATH)
+
+
+# ─── authentication ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+@router.post(
+    "/auth/login",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Operator login: password AND authenticator (or backup) code; opens a platform session",
+    responses={
+        204: {"description": "Authenticated; the `__Host-platform_session` cookie is set. The body is empty."},
+        401: {
+            "description": "Authentication failed (any reason: one generic answer, same cost for an unknown operator and a wrong password)"
+        },
+        403: {
+            "description": "`second_factor_enrolment_required`: the password was right but the operator has no authenticator (finish activation)"
+        },
+        422: {"description": "Malformed body"},
+        429: {"description": "Too many attempts from this source"},
+    },
+)
+def login(payload: LoginRequest, request: Request, _throttle: None = Depends(_rate_limit_login)) -> Response:
+    with _connection() as access:
+        issued = access.login(
+            payload.email,
+            payload.password,
+            payload.totp_code,
+            ip=_client_ip(request),
+            user_agent=request.headers.get("user-agent"),
+        )
+    response = Response(status_code=status.HTTP_204_NO_CONTENT, headers=_NO_STORE)
+    _issue(response, issued.token)
+    return response
+
+
+@router.post(
+    "/auth/activate/begin",
+    response_model=ActivateBeginResponse,
+    summary="Begin an operator's activation (or the re-enrolment after an MFA recovery): activation code + chosen password",
+    responses={
+        200: {
+            "description": "The authenticator secret, provisioning URI, backup codes and sealed ticket, shown once. Nothing is stored yet."
+        },
+        401: {"description": "Authentication failed (any reason)"},
+        422: {
+            "description": "`password_policy_refused` (12+ characters, not a common password, not based on the e-mail address)"
+        },
+        429: {"description": "Too many attempts from this source"},
+    },
+)
+def activate_begin(
+    payload: ActivateBeginRequest, request: Request, _throttle: None = Depends(_rate_limit_login)
+) -> ActivateBeginResponse:
+    with _connection() as access:
+        begun = access.activation_begin(
+            payload.email, payload.activation_code, payload.password, ip=_client_ip(request)
+        )
+    return ActivateBeginResponse(
+        secret=begun.secret,
+        provisioning_uri=begun.provisioning_uri,
+        backup_codes=begun.backup_codes,
+        ticket=begun.ticket,
+    )
+
+
+@router.post(
+    "/auth/activate/complete",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Complete the activation with the first authenticator code; stores the password and factor and opens the session",
+    responses={
+        204: {"description": "Activated; the session cookie is set"},
+        401: {"description": "Authentication failed (any reason: wrong code, bad ticket, wrong first code)"},
+        422: {"description": "`password_policy_refused`"},
+        429: {"description": "Too many attempts from this source"},
+    },
+)
+def activate_complete(
+    payload: ActivateCompleteRequest, request: Request, _throttle: None = Depends(_rate_limit_login)
+) -> Response:
+    with _connection() as access:
+        issued = access.activation_complete(
+            payload.email,
+            payload.activation_code,
+            payload.password,
+            payload.ticket,
+            payload.totp_code,
+            ip=_client_ip(request),
+            user_agent=request.headers.get("user-agent"),
+        )
+    response = Response(status_code=status.HTTP_204_NO_CONTENT, headers=_NO_STORE)
+    _issue(response, issued.token)
+    return response
+
+
+@router.post(
+    "/auth/logout",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="End this operator session",
+    responses={204: {"description": "Ended; the cookie is cleared"}, 401: {"description": "Authentication failed"}},
+)
+def logout(token: Optional[str] = Depends(_cookie)) -> Response:
+    with _operator(token) as (access, op):
+        access.end_session(op)
+    response = Response(status_code=status.HTTP_204_NO_CONTENT, headers=_NO_STORE)
+    _clear_session_cookie(response, PLATFORM_COOKIE, path=PLATFORM_COOKIE_PATH)
+    return response
+
+
+@router.get(
+    "/auth/me",
+    response_model=OperatorMe,
+    summary="Who this operator session belongs to",
+    responses={401: {"description": "Authentication failed"}},
+)
+def me(token: Optional[str] = Depends(_cookie)) -> OperatorMe:
+    with _operator(token) as (access, op):
+        row = access.me(op)
+    return OperatorMe(**row)
+
+
+@router.post(
+    "/auth/password",
+    response_model=SessionsEnded,
+    summary="Change the operator's own password (every OTHER session of theirs ends)",
+    responses={
+        200: {"description": "Changed; `sessions_terminated` other sessions ended"},
+        401: {"description": "Authentication failed"},
+        403: {"description": "`invalid_current_password` (counted toward the lockout)"},
+        422: {"description": "`password_policy_refused` or `password_unchanged`"},
+    },
+)
+def change_password(payload: ChangePasswordRequest, token: Optional[str] = Depends(_cookie)) -> SessionsEnded:
+    with _operator(token) as (access, op):
+        ended = access.change_password(op, payload.current_password, payload.new_password)
+    return SessionsEnded(sessions_terminated=ended)
+
+
+# ─── operators (operator_admin; approval by a DIFFERENT operator_admin) ──────────────────────────────────────────────────────────
+
+
+@router.get(
+    "/operators",
+    response_model=List[OperatorOut],
+    summary="List operators (operator_admin)",
+    responses={403: {"description": "Not an operator_admin"}},
+)
+def list_operators(token: Optional[str] = Depends(_cookie)) -> List[OperatorOut]:
+    with _operator(token) as (access, op):
+        rows = access.list_operators(op)
+    return [OperatorOut(**row) for row in rows]
+
+
+@router.post(
+    "/operators",
+    status_code=status.HTTP_201_CREATED,
+    response_model=OperatorProposed,
+    summary="Propose an operator (operator_admin + fresh authenticator code); a DIFFERENT operator_admin must approve",
+    responses={
+        403: {"description": "Not an operator_admin / `step_up_failed`"},
+        409: {"description": "`operator_email_in_use`"},
+        422: {"description": "invalid e-mail / role"},
+    },
+)
+def propose_operator(payload: ProposeOperatorRequest, token: Optional[str] = Depends(_cookie)) -> OperatorProposed:
+    with _operator(token) as (access, op):
+        operator_id = access.propose_operator(op, payload.email, payload.display_name, payload.role, payload.totp_code)
+    return OperatorProposed(operator_id=operator_id, status="pending_activation")
+
+
+@router.post(
+    "/operators/{operator_id}/approval",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Approve a proposed operator (a DIFFERENT operator_admin than the proposer; fresh authenticator code)",
+    responses={
+        403: {"description": "`two_person_rule` / not an operator_admin / `step_up_failed`"},
+        404: {"description": "No such operator"},
+        409: {"description": "`operator_not_awaiting_approval`"},
+    },
+)
+def approve_operator(operator_id: uuid.UUID, payload: StepUp, token: Optional[str] = Depends(_cookie)) -> Response:
+    with _operator(token) as (access, op):
+        access.approve_operator(op, operator_id, payload.totp_code)
+    return Response(status_code=status.HTTP_204_NO_CONTENT, headers=_NO_STORE)
+
+
+@router.post(
+    "/operators/{operator_id}/activation-code",
+    status_code=status.HTTP_201_CREATED,
+    response_model=IssuedActivationCode,
+    summary="Issue a one-time activation code to an approved (or bootstrap) operator who has not activated; returned ONCE",
+    responses={
+        403: {"description": "Not an operator_admin / `step_up_failed`"},
+        404: {"description": "No such operator"},
+        409: {"description": "`operator_not_awaiting_activation`"},
+    },
+)
+def issue_activation_code(
+    operator_id: uuid.UUID, payload: StepUp, token: Optional[str] = Depends(_cookie)
+) -> IssuedActivationCode:
+    with _operator(token) as (access, op):
+        issued = access.issue_activation_code(op, operator_id, payload.totp_code)
+    return IssuedActivationCode(operator_id=operator_id, expires_at=issued.expires_at, activation_code=issued.token)
+
+
+@router.post(
+    "/operators/{operator_id}/disabled",
+    response_model=SessionsEnded,
+    summary="Disable or re-enable ANOTHER operator (operator_admin; disabling ends their sessions; fresh authenticator code)",
+    responses={
+        403: {"description": "Not an operator_admin / self / `step_up_failed`"},
+        404: {"description": "No such operator"},
+        409: {"description": "`operator_already_disabled` / `operator_not_disabled`"},
+    },
+)
+def set_operator_disabled(
+    operator_id: uuid.UUID, payload: OperatorDisabledRequest, token: Optional[str] = Depends(_cookie)
+) -> SessionsEnded:
+    with _operator(token) as (access, op):
+        ended = access.set_operator_disabled(op, operator_id, payload.disabled, payload.reason, payload.totp_code)
+    return SessionsEnded(sessions_terminated=ended)
+
+
+@router.post(
+    "/operators/{operator_id}/mfa-recovery/request",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="D-09 recovery of an operator's authenticator, custodian 1: attest how the person's identity was verified",
+    responses={
+        403: {"description": "Not an operator_admin / own factor / `step_up_failed`"},
+        404: {"description": "No such operator"},
+        409: {"description": "`operator_not_active`"},
+        422: {"description": "`invalid_identity_verification`"},
+    },
+)
+def request_mfa_recovery(
+    operator_id: uuid.UUID, payload: IdentityVerificationRequest, token: Optional[str] = Depends(_cookie)
+) -> Response:
+    with _operator(token) as (access, op):
+        access.request_mfa_recovery(
+            op, operator_id, payload.method, payload.reference, payload.verified_by, payload.totp_code
+        )
+    return Response(status_code=status.HTTP_204_NO_CONTENT, headers=_NO_STORE)
+
+
+@router.post(
+    "/operators/{operator_id}/mfa-recovery/approval",
+    status_code=status.HTTP_201_CREATED,
+    response_model=IssuedActivationCode,
+    summary="D-09 recovery, custodian 2 (a DIFFERENT operator_admin): clears the factor and issues a one-time activation code, returned ONCE",
+    responses={
+        403: {"description": "`two_person_rule` / not an operator_admin / `step_up_failed`"},
+        404: {"description": "No such operator"},
+        409: {"description": "`no_open_recovery_request`"},
+        422: {"description": "`invalid_identity_verification`"},
+    },
+)
+def approve_mfa_recovery(
+    operator_id: uuid.UUID, payload: IdentityVerificationRequest, token: Optional[str] = Depends(_cookie)
+) -> IssuedActivationCode:
+    with _operator(token) as (access, op):
+        issued = access.approve_mfa_recovery(
+            op, operator_id, payload.method, payload.reference, payload.verified_by, payload.totp_code
+        )
+    return IssuedActivationCode(operator_id=operator_id, expires_at=issued.expires_at, activation_code=issued.token)
+
+
+# ─── organisations ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def _organisation_view(row: Dict[str, Any]) -> OrganisationOut:
+    state = None
+    status_value = row.get("initial_administrator_invitation_status")
+    if status_value is not None:
+        expires = row.get("initial_administrator_invitation_expires_at")
+        if status_value == "pending" and expires is not None and expires <= _dt.datetime.now(_dt.timezone.utc):
+            status_value = "expired"
+        state = InvitationState(status=status_value, expires_at=expires)
+    return OrganisationOut(
+        **{
+            k: row[k]
+            for k in OrganisationOut.model_fields
+            if k in row and k not in ("authorised_contact", "deployment")
+        },
+        authorised_contact=AuthorisedContact(
+            name=row["authorised_contact_name"],
+            email=row["authorised_contact_email"],
+            phone=row["authorised_contact_phone"],
+        ),
+        deployment=Deployment(label=row["deployment_label"], notes=row["deployment_notes"]),
+        initial_administrator_invitation=state,
+    )
+
+
+@router.post(
+    "/organisations",
+    status_code=status.HTTP_201_CREATED,
+    response_model=OrganisationOut,
+    summary="Register a hospital (status `pending`; no staff; the registering operator is recorded by the database)",
+    responses={
+        401: {"description": "Authentication failed"},
+        409: {"description": "`organisation_name_in_use` / `organisation_code_in_use`"},
+        422: {"description": "Invalid input (`invalid_name`, `invalid_request`, `field_not_editable` ...)"},
+    },
+)
+def register_organisation(
+    payload: RegisterOrganisationRequest, token: Optional[str] = Depends(_cookie)
+) -> OrganisationOut:
+    with _operator(token) as (access, op):
+        row = access.register_organisation(op, payload.name, payload.org_code, payload.profile())
+    return _organisation_view(row)
+
+
+@router.get(
+    "/organisations",
+    response_model=OrganisationList,
+    summary="List organisations (profile and status only: no staff, no patients)",
+    responses={401: {"description": "Authentication failed"}},
+)
+def list_organisations(
+    token: Optional[str] = Depends(_cookie),
+    q: Optional[str] = Query(default=None, max_length=100),
+    org_status: Optional[Literal["pending", "active", "suspended"]] = Query(default=None, alias="status"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
+) -> OrganisationList:
+    if q is not None and "\x00" in q:
+        raise HTTPException(status_code=422, detail="invalid_request")
+    with _operator(token) as (access, op):
+        rows = access.list_organisations(op, q=q, status=org_status, limit=limit, offset=offset)
+    return OrganisationList(items=[_organisation_view(r) for r in rows], limit=limit, offset=offset)
+
+
+@router.get(
+    "/organisations/{org_id}",
+    response_model=OrganisationOut,
+    summary="One organisation: profile, status and the state of its initial-administrator invitation",
+    responses={401: {"description": "Authentication failed"}, 404: {"description": "No such organisation"}},
+)
+def get_organisation(org_id: uuid.UUID, token: Optional[str] = Depends(_cookie)) -> OrganisationOut:
+    with _operator(token) as (access, op):
+        row = access.get_organisation(op, org_id)
+    return _organisation_view(row)
+
+
+@router.patch(
+    "/organisations/{org_id}",
+    response_model=OrganisationOut,
+    summary="Edit operator-editable organisation fields (optimistic concurrency on `expected_updated_at`)",
+    responses={
+        401: {"description": "Authentication failed"},
+        404: {"description": "No such organisation"},
+        409: {"description": "`stale_organisation` / `organisation_name_in_use`"},
+        422: {"description": "Invalid input"},
+    },
+)
+def update_organisation(
+    org_id: uuid.UUID, payload: UpdateOrganisationRequest, token: Optional[str] = Depends(_cookie)
+) -> OrganisationOut:
+    patch = payload.profile()
+    if "name" in payload.model_fields_set:
+        if payload.name is None:
+            raise HTTPException(status_code=422, detail="invalid_name")
+        patch["name"] = payload.name
+    with _operator(token) as (access, op):
+        row = access.update_organisation(op, org_id, patch, payload.expected_updated_at)
+    return _organisation_view(row)
+
+
+@router.post(
+    "/organisations/{org_id}/suspension",
+    response_model=SessionsEnded,
+    summary="Suspend a hospital (ends every live staff and patient session of it; fresh authenticator code)",
+    responses={
+        403: {"description": "`step_up_failed`"},
+        404: {"description": "No such organisation"},
+        409: {"description": "`organisation_status_unchanged`"},
+    },
+)
+def suspend_organisation(
+    org_id: uuid.UUID, payload: StatusChangeRequest, token: Optional[str] = Depends(_cookie)
+) -> SessionsEnded:
+    with _operator(token) as (access, op):
+        ended = access.suspend_organisation(op, org_id, payload.reason, payload.totp_code)
+    return SessionsEnded(sessions_terminated=ended)
+
+
+@router.post(
+    "/organisations/{org_id}/reactivation-requests",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="D4 step 1: record a request to reactivate a suspended hospital (the act is a DIFFERENT operator's)",
+    responses={
+        403: {"description": "`step_up_failed`"},
+        404: {"description": "No such organisation"},
+        409: {"description": "`organisation_not_suspended`"},
+    },
+)
+def request_reactivation(
+    org_id: uuid.UUID, payload: StatusChangeRequest, token: Optional[str] = Depends(_cookie)
+) -> Response:
+    with _operator(token) as (access, op):
+        access.request_reactivation(op, org_id, payload.reason, payload.totp_code)
+    return Response(status_code=status.HTTP_204_NO_CONTENT, headers=_NO_STORE)
+
+
+@router.post(
+    "/organisations/{org_id}/reactivation",
+    response_model=OrganisationOut,
+    summary="D4 step 2: reactivate a suspended hospital (a DIFFERENT operator than the requester, within 72 hours of the request)",
+    responses={
+        403: {"description": "`reactivation_needs_request` / `two_person_rule` / `step_up_failed`"},
+        404: {"description": "No such organisation"},
+        409: {"description": "`organisation_not_suspended`"},
+    },
+)
+def reactivate_organisation(
+    org_id: uuid.UUID, payload: StatusChangeRequest, token: Optional[str] = Depends(_cookie)
+) -> OrganisationOut:
+    with _operator(token) as (access, op):
+        row = access.reactivate_organisation(op, org_id, payload.reason, payload.totp_code)
+    return _organisation_view(row)
+
+
+# ─── initial-administrator invitations ─────────────────────────────────────────────────────────────────────────────────────────
+
+
+@router.post(
+    "/organisations/{org_id}/initial-administrator-invitations",
+    status_code=status.HTTP_201_CREATED,
+    response_model=IssuedInvitation,
+    summary="Invite the hospital's first administrator (fresh authenticator code). The raw token is in THIS response ONLY, once.",
+    responses={
+        403: {"description": "`step_up_failed`"},
+        404: {"description": "No such organisation"},
+        409: {
+            "description": "`invitation_already_pending` / `user_email_in_use` / `organisation_has_administrator` / `organisation_suspended`"
+        },
+        422: {"description": "`invalid_email` / `invalid_expiry`"},
+    },
+)
+def invite_initial_administrator(
+    org_id: uuid.UUID, payload: InviteRequest, token: Optional[str] = Depends(_cookie)
+) -> IssuedInvitation:
+    with _operator(token) as (access, op):
+        issued = access.invite_initial_administrator(
+            op, org_id, payload.email, payload.expires_in_hours, payload.totp_code
+        )
+    assert issued.id is not None
+    return IssuedInvitation(invitation_id=issued.id, expires_at=issued.expires_at, activation_token=issued.token)
+
+
+@router.get(
+    "/organisations/{org_id}/initial-administrator-invitations",
+    response_model=List[InvitationOut],
+    summary="The state of the hospital's initial-administrator invitations (never a token)",
+    responses={401: {"description": "Authentication failed"}, 404: {"description": "No such organisation"}},
+)
+def list_invitations(org_id: uuid.UUID, token: Optional[str] = Depends(_cookie)) -> List[InvitationOut]:
+    with _operator(token) as (access, op):
+        rows = access.list_invitations(op, org_id)
+    return [InvitationOut(**row) for row in rows]
+
+
+@router.post(
+    "/organisations/{org_id}/initial-administrator-invitations/{invitation_id}/revocation",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Revoke a pending initial-administrator invitation (its token stops working)",
+    responses={
+        401: {"description": "Authentication failed"},
+        404: {"description": "No such invitation of this organisation"},
+        409: {"description": "`invitation_not_open`: not pending any more (accepted, revoked or expired)"},
+    },
+)
+def revoke_invitation(org_id: uuid.UUID, invitation_id: uuid.UUID, token: Optional[str] = Depends(_cookie)) -> Response:
+    with _operator(token) as (access, op):
+        access.revoke_invitation(op, org_id, invitation_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT, headers=_NO_STORE)
+
+
+@router.post(
+    "/organisations/{org_id}/initial-administrator-invitations/{invitation_id}/resend",
+    response_model=IssuedInvitation,
+    summary="Resend = rotate: a NEW token replaces the old one (which dies), returned ONCE (fresh authenticator code)",
+    responses={
+        403: {"description": "`step_up_failed`"},
+        404: {"description": "No such invitation of this organisation"},
+        409: {"description": "`invitation_not_open` (accepted or revoked) / `organisation_suspended`"},
+    },
+)
+def resend_invitation(
+    org_id: uuid.UUID, invitation_id: uuid.UUID, payload: ResendRequest, token: Optional[str] = Depends(_cookie)
+) -> IssuedInvitation:
+    with _operator(token) as (access, op):
+        issued = access.resend_invitation(op, org_id, invitation_id, payload.expires_in_hours, payload.totp_code)
+    return IssuedInvitation(invitation_id=invitation_id, expires_at=issued.expires_at, activation_token=issued.token)
+
+
+# ─── audit ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+_ACTION = re.compile(r"^[a-z_]{1,100}$")
+
+
+@router.get(
+    "/audit",
+    response_model=AuditPage,
+    summary="Operator-origin audit rows (newest first); never a secret, a token or a hash",
+    responses={401: {"description": "Authentication failed"}},
+)
+def read_audit(
+    token: Optional[str] = Depends(_cookie),
+    action: Optional[str] = Query(default=None, max_length=100),
+    org_id: Optional[uuid.UUID] = Query(default=None),
+    before_log_id: Optional[int] = Query(default=None, ge=1),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> AuditPage:
+    if action is not None and not _ACTION.match(action):
+        raise HTTPException(status_code=422, detail="invalid_request")
+    with _operator(token) as (access, op):
+        rows = access.read_audit(op, action=action, org_id=org_id, before_log_id=before_log_id, limit=limit)
+    items = [AuditRow(**{**row, "details": row.get("details") or {}}) for row in rows]
+    return AuditPage(items=items, next_before_log_id=items[-1].log_id if len(items) == limit else None)

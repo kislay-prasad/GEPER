@@ -1,0 +1,611 @@
+"""V3 verification probe (NOT a product test; the file name deliberately does not match test_*.py so no suite collects it).
+
+Real PostgreSQL (scratch), the real clinical DataAccess behind the real FastAPI app, the real sign-off tool (`review.signoff`) over the
+HTTP adapter, the REAL report renderer (reportlab, a separate process). The only double is the object store: in-memory by default,
+or an S3ObjectStore pointed at a moto SERVER (EMULATED, not real S3) when V3_S3_ENDPOINT is set.
+Run with:  pytest -s geper/api/tests/v3_probe_rpt_chain.py
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+
+import pytest
+from pypdf import PdfReader
+
+from api.tests import test_signoff_clinical_link as _base
+from api.tests import test_signoff_over_http as _h
+from clinical.data_access import DataAccess
+from report.export_lims import LIMSExportBlockedError, export_lims_json
+from report.models import compute_content_hash
+from review import signoff as s
+from review import signoff_status
+from review.report_binding import document_binding_sha256
+
+dao = _base.dao
+service = _h.service
+URL = _h.URL
+clinical = _base.clinical
+run_dir = _base.run_dir
+linked_run_dir = _base.linked_run_dir
+draft_linked_run_dir = _base.draft_linked_run_dir
+preparer_creds = _base.preparer_creds
+creds = _base.creds
+_wire = _h._wire
+REASON = _h.REASON
+
+OUT = os.environ.get("V3_OUT", "/tmp/v3_probe_out")
+os.makedirs(OUT, exist_ok=True)
+
+
+def P(*a):
+    print("PROBE", *a, flush=True)
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def pdf_text(data: bytes) -> str:
+    return "\n".join(p.extract_text() for p in PdfReader(io.BytesIO(data)).pages)
+
+
+def read(path):
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+def _identity_lines(text):
+    return [ln.strip() for ln in text.splitlines() if re.search(r"Sample|Patient|De-identified|Platform", ln)]
+
+
+_ORIGINAL_ARTIFACT_SETTINGS = DataAccess._artifact_settings  # captured at import, before the conftest's autouse fixture replaces it
+
+
+@pytest.fixture
+def store(_immutable_artifact_store, monkeypatch):
+    """The conftest's in-memory store, unless V3_S3_ENDPOINT points at a moto server (EMULATED S3, not real S3). In that case the
+    PRODUCTION configuration path is used unchanged: CLINICAL_ARTIFACT_* environment variables -> settings_from_environment ->
+    S3ObjectStore -> boto3, which honours AWS_ENDPOINT_URL (no repository code is changed)."""
+    endpoint = os.environ.get("V3_S3_ENDPOINT")
+    if not endpoint:
+        return _immutable_artifact_store
+    import uuid
+
+    import boto3
+
+    c = boto3.client("s3", endpoint_url=endpoint, region_name="us-east-1", aws_access_key_id="testing", aws_secret_access_key="testing")
+    bucket = "v3-" + uuid.uuid4().hex[:12]
+    c.create_bucket(Bucket=bucket, ObjectLockEnabledForBucket=True)
+    mode = os.environ.get("V3_LOCK_MODE", "GOVERNANCE")
+    monkeypatch.setenv("AWS_ENDPOINT_URL", endpoint)
+    monkeypatch.setenv("CLINICAL_ARTIFACT_STORE", "s3")
+    monkeypatch.setenv("CLINICAL_ARTIFACT_S3_BUCKET", bucket)
+    monkeypatch.setenv("CLINICAL_ARTIFACT_S3_REGION", "us-east-1")
+    monkeypatch.setenv("CLINICAL_ARTIFACT_LOCK_MODE", mode)
+    monkeypatch.setenv("CLINICAL_ARTIFACT_STAGING_RETENTION_DAYS", "7")
+    monkeypatch.setattr(DataAccess, "_artifact_settings", _ORIGINAL_ARTIFACT_SETTINGS)
+    from clinical import artifact_store as astore
+
+    st = astore.cached_settings_from_environment().store
+    P("STORE: EMULATED (moto), not real S3 ->", st.store_id, mode, "(production env-config path, AWS_ENDPOINT_URL override)")
+    return st
+
+
+def _sign(linked_run_dir, creds, monkeypatch, service, label):
+    _wire(monkeypatch, service)
+    manifest = s.approve(linked_run_dir, clinical_credentials=creds, clinical_reason=REASON, clinical_url=URL)
+    os.makedirs(os.path.join(OUT, label), exist_ok=True)
+    for n in os.listdir(linked_run_dir):
+        shutil.copy(os.path.join(linked_run_dir, n), os.path.join(OUT, label, n))
+    return manifest
+
+
+def _reset_throttle():
+    from clinical import auth_endpoints
+
+    auth_endpoints._LOGIN_THROTTLE.reset()  # the in-process per-source login throttle (a probe makes many logins from one address)
+
+
+def _give_retention(conn, report_id, days=3650):
+    """The shared fixture creates its report outside the VCF-to-report retention chain (reports.retention_days NULL, which the
+    fail-closed release gate correctly refuses); the existing D-07 gate tests do exactly this UPDATE. Test setup only."""
+    with conn.cursor() as cur:
+        cur.execute("SET session_replication_role = replica")
+        cur.execute("UPDATE reports SET retention_days = %s WHERE id = %s", (days, report_id))
+        cur.execute("SET session_replication_role = DEFAULT")
+    conn.commit()
+
+
+def _row(conn, report_id):
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT results_json_key, results_json_version_id, results_json_sha256, results_json_size, full_pdf_key, full_pdf_version_id, "
+            "full_pdf_sha256, full_pdf_size, short_pdf_key, short_pdf_version_id, short_pdf_sha256, short_pdf_size, "
+            "document_sha256, content_hash, renderer_version, lock_mode FROM report_final_artifacts WHERE report_id=%s",
+            (report_id,),
+        )
+        row = cur.fetchone()
+    conn.commit()
+    return row
+
+
+def _chain(label, d, clinical, conn, manifest, store):
+    rid = clinical["report_id"]
+    names = sorted(os.listdir(d))
+    P(label, "run dir files:", names)
+    results_b, full_b, short_b = (read(os.path.join(d, n)) for n in (s.RESULTS_FILENAME, s.FULL_PDF_FILENAME, s.SHORT_PDF_FILENAME))
+    (rk, rv, rh, rs, fk, fv, fh, fs, sk, sv, sh_, ss, docsha, ch, rver, lock) = _row(conn, rid)
+    with conn.cursor() as cur:
+        cur.execute("SELECT content_hash, state FROM reports WHERE id=%s", (rid,))
+        seal, state = cur.fetchone()
+        cur.execute("SELECT run_document FROM interpretations WHERE id=%s", (clinical["interpretation_id"],))
+        run_document = cur.fetchone()[0]
+        cur.execute(
+            "SELECT sr.sample_id FROM interpretations i JOIN vcfs v ON v.org_id=i.org_id AND v.id=i.vcf_id "
+            "JOIN sequencing_runs sr ON sr.org_id=v.org_id AND sr.id=v.sequencing_run_id WHERE i.id=%s",
+            (clinical["interpretation_id"],),
+        )
+        platform_sample = cur.fetchone()[0]
+    conn.commit()
+    if isinstance(run_document, str):
+        run_document = json.loads(run_document)
+    sr, sf, ssh = (bytes(store.read(k, v)) for k, v in ((rk, rv), (fk, fv), (sk, sv)))
+    P(label, "sizes disk json/full/short:", len(results_b), len(full_b), len(short_b), "| recorded:", rs, fs, ss)
+    P(label, "disk bytes == stored object bytes (json/full/short):", results_b == sr, full_b == sf, short_b == ssh)
+    P(label, "sha256(disk) == recorded sha256 (json/full/short):", sha(results_b) == rh, sha(full_b) == fh, sha(short_b) == sh_)
+    P(label, "manifest sha256 == recorded (json/full/short):", manifest["results_json_sha256"] == rh, manifest["pdf_sha256"] == fh, manifest["short_pdf_sha256"] == sh_)
+    P(label, "report state:", state, "| lock_mode:", lock, "| renderer_version:", rver)
+    doc = json.loads(results_b)
+    P(label, "signed JSON review_status/reviewed_by:", doc["review_status"], "|", doc["reviewed_by"])
+    P(label, "signed JSON: content_hash == compute_content_hash(doc):", doc["content_hash"] == compute_content_hash(doc), "(version", doc.get("content_hash_version"), ")")
+    P(label, "local content_hash", doc["content_hash"][:16], "| server seal reports.content_hash", seal[:16], "| equal:", doc["content_hash"] == seal, "(two distinct integrity records by design)")
+    P(label, "record.document_sha256 == document_binding_sha256(server run_document):", docsha == document_binding_sha256(run_document))
+    P(label, "record.content_hash == reports.content_hash (approval seal):", ch == seal)
+    P(label, "manifest['clinical']:", json.dumps({k: (v if not isinstance(v, str) else v[:12] + "..") for k, v in manifest["clinical"].items()}, default=str))
+    P(label, "signed JSON platform_sample_id key:", "platform_sample_id" in doc, "| value:", doc.get("platform_sample_id"), "| platform sample (sequencing_runs.sample_id):", platform_sample)
+    P(label, "signed JSON vcf_samples (VCF-derived):", doc.get("vcf_samples"))
+    texts = {}
+    for nm, b in (("FULL", full_b), ("SHORT", short_b)):
+        t = pdf_text(b)
+        texts[nm] = t
+        P(label, nm, "PDF pages:", len(PdfReader(io.BytesIO(b)).pages), "| 'Platform Sample ID' in text:", "Platform Sample ID" in t, "| platform uuid in text:", str(platform_sample) in t)
+        P(label, nm, "identity-related lines:", _identity_lines(t)[:14])
+        with open(os.path.join(OUT, f"{label}_{nm}.txt"), "w") as fh_:
+            fh_.write(t)
+    return dict(results=results_b, full=full_b, short=short_b, seal=seal, doc=doc, refs=(rk, rv, fk, fv, sk, sv), platform_sample=platform_sample, texts=texts)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+def test_01_default_flag_off_full_chain(linked_run_dir, clinical, clinical_conn, dao, service, creds, monkeypatch, store):
+    monkeypatch.delenv("CLINICAL_REPORT_PLATFORM_SAMPLE_ID", raising=False)
+    P("DEFAULT RUN: env CLINICAL_REPORT_PLATFORM_SAMPLE_ID =", os.environ.get("CLINICAL_REPORT_PLATFORM_SAMPLE_ID"), "| _platform_sample_id_enabled() =", DataAccess._platform_sample_id_enabled())
+    manifest = _sign(linked_run_dir, creds, monkeypatch, service, "off")
+    c = _chain("OFF", linked_run_dir, clinical, clinical_conn, manifest, store)
+    rid = clinical["report_id"]
+    sig = _h._creds("signatory@org-a.test")
+    rec = s.record_presented_artifacts(linked_run_dir, clinical_credentials=sig, clinical_url=URL)
+    P("OFF record_presented_artifacts ->", {k: v[:8] for k, v in rec.items()})
+    ver = dao.verify_presented_artifacts(clinical["signatory"], rid, results_json_sha256=sha(c["results"]), full_pdf_sha256=sha(c["full"]), short_pdf_sha256=sha(c["short"]))
+    P("OFF verify_presented_artifacts(disk hashes):", ver)
+    P("OFF verify_report_integrity:", dao.verify_report_integrity(clinical["signatory"], rid))
+    for kind, want in (("results-json", c["results"]), ("full-pdf", c["full"]), ("short-pdf", c["short"])):
+        data, digest = dao.get_final_report_artifact(clinical["signatory"], rid, kind)
+        P("OFF downloaded bytes == stored == disk:", kind, bytes(data) == want, "| digest == sha256:", digest == sha(want))
+    st = signoff_status.run_status(linked_run_dir, clinical_credentials=sig, clinical_url=URL, data_access=None) if False else None
+    _give_retention(clinical_conn, rid)
+    try:
+        rel = dao.release_report(clinical["signatory"], rid)
+        P("OFF release_report ->", str(rel)[:8])
+    except Exception as exc:  # noqa: BLE001
+        P("OFF release_report REFUSED:", type(exc).__name__, str(exc)[:300])
+    P("OFF reconcile_final_artifacts after release:", dao.reconcile_final_artifacts(clinical["admin"]))
+    rk, rv, fk, fv, sk, sv = c["refs"]
+    h = store.head(fk, fv)
+    P("OFF store head after release (lock mode, retain_until, legal_hold):", h.lock_mode, h.retain_until, h.legal_hold)
+    # idempotent second finalise: same record, stored bytes unchanged
+    again = dao.finalise_report(clinical["signatory"], rid)
+    P("OFF second finalise_report created:", again["created"], "| same full_pdf_sha256:", again["full_pdf_sha256"] == sha(c["full"]))
+
+
+def test_02_flag_on_experiment(linked_run_dir, clinical, clinical_conn, dao, service, creds, monkeypatch, store):
+    """SEPARATE LABELLED EXPERIMENT. The flag is set ONLY in this test's process environment (monkeypatch); nothing is committed."""
+    monkeypatch.setenv("CLINICAL_REPORT_PLATFORM_SAMPLE_ID", "1")
+    P("EXPERIMENT flag ON (test-process env only): _platform_sample_id_enabled() =", DataAccess._platform_sample_id_enabled())
+    manifest = _sign(linked_run_dir, creds, monkeypatch, service, "on")
+    c = _chain("ON", linked_run_dir, clinical, clinical_conn, manifest, store)
+    P("ON platform_sample_id in JSON == sequencing_runs.sample_id:", c["doc"].get("platform_sample_id") == str(c["platform_sample"]))
+
+
+def test_03_stored_artifact_tamper(linked_run_dir, clinical, clinical_conn, dao, service, creds, monkeypatch, store):
+    monkeypatch.delenv("CLINICAL_REPORT_PLATFORM_SAMPLE_ID", raising=False)
+    manifest = _sign(linked_run_dir, creds, monkeypatch, service, "tamper_store")
+    c = _chain("STORE", linked_run_dir, clinical, clinical_conn, manifest, store)
+    rid = clinical["report_id"]
+    _give_retention(clinical_conn, rid)
+    rk, rv, fk, fv, sk, sv = c["refs"]
+    if not hasattr(store, "tamper_for_test"):
+        P("STORE-TAMPER: this store has no tamper helper (locked S3 object cannot be altered through the API): skipped")
+        return
+    good = bytes(store.read(fk, fv))
+    flipped = bytes([good[0] ^ 0x01]) + good[1:]
+    store.tamper_for_test(fk, fv, flipped)
+    P("STORE-TAMPER flipped 1 bit of the stored full PDF; stored sha256 now", sha(flipped)[:12], "recorded", sha(good)[:12])
+    for what, fn in (
+        ("get_final_report_artifact(full-pdf)", lambda: dao.get_final_report_artifact(clinical["signatory"], rid, "full-pdf")),
+        ("release_report", lambda: dao.release_report(clinical["signatory"], rid)),
+    ):
+        try:
+            fn()
+            P("STORE-TAMPER", what, "-> NOT REFUSED (DEFECT)")
+        except Exception as exc:  # noqa: BLE001
+            P("STORE-TAMPER", what, "REFUSED:", type(exc).__name__, "|", str(exc))
+    P("STORE-TAMPER reconcile:", dao.reconcile_final_artifacts(clinical["admin"]))
+    # the other two artefacts still verify, the tampered one is the only one named
+    data, _ = dao.get_final_report_artifact(clinical["signatory"], rid, "short-pdf")
+    P("STORE-TAMPER short-pdf still served intact:", bytes(data) == c["short"])
+    # a stored object REMOVED
+    store.tamper_for_test(fk, fv, None)
+    for what, fn in (
+        ("get_final_report_artifact(full-pdf)", lambda: dao.get_final_report_artifact(clinical["signatory"], rid, "full-pdf")),
+        ("release_report", lambda: dao.release_report(clinical["signatory"], rid)),
+    ):
+        try:
+            fn()
+            P("STORE-REMOVED", what, "-> NOT REFUSED (DEFECT)")
+        except Exception as exc:  # noqa: BLE001
+            P("STORE-REMOVED", what, "REFUSED:", type(exc).__name__, "|", str(exc))
+    P("STORE-REMOVED reconcile:", dao.reconcile_final_artifacts(clinical["admin"]))
+    # the DB row itself: the application role cannot edit the recorded hash
+    try:
+        with clinical_conn.cursor() as cur:
+            cur.execute("UPDATE report_final_artifacts SET full_pdf_sha256 = %s WHERE report_id = %s", ("0" * 64, rid))
+        clinical_conn.commit()
+        P("DB-TAMPER update of recorded hash by the connection role: allowed (owner connection in this fixture)")
+    except Exception as exc:  # noqa: BLE001
+        clinical_conn.rollback()
+        P("DB-TAMPER update of recorded hash REFUSED:", type(exc).__name__, str(exc).splitlines()[0][:200])
+
+
+def _manifest_path(d):
+    return os.path.join(d, s.MANIFEST_FILENAME)
+
+
+def test_04_disk_and_manifest_tamper_linked(linked_run_dir, clinical, clinical_conn, dao, service, creds, monkeypatch, store, tmp_path):
+    monkeypatch.delenv("CLINICAL_REPORT_PLATFORM_SAMPLE_ID", raising=False)
+    manifest = _sign(linked_run_dir, creds, monkeypatch, service, "tamper_disk")
+    d = linked_run_dir
+    sig = _h._creds("signatory@org-a.test")
+    s.record_presented_artifacts(d, clinical_credentials=sig, clinical_url=URL)
+    link = s.read_clinical_link(d)
+    status, _ = s.fetch_linked_revision_status(link, sig, clinical_url=URL)
+    doc = json.loads(read(os.path.join(d, s.RESULTS_FILENAME)))
+    pristine = {n: read(os.path.join(d, n)) for n in os.listdir(d)}
+
+    def restore():
+        for n, b in pristine.items():
+            with open(os.path.join(d, n), "wb") as fh:
+                fh.write(b)
+
+    def attempt(label):
+        _reset_throttle()
+        d_doc = json.loads(read(os.path.join(d, s.RESULTS_FILENAME)))
+        try:
+            s.require_complete_publication(d_doc, d, consumer="LIMS export")
+            P(label, "require_complete_publication: PASSED")
+        except Exception as exc:  # noqa: BLE001
+            P(label, "require_complete_publication REFUSED:", type(exc).__name__, "|", str(exc))
+        try:
+            s.require_reviewed(d_doc, "LIMS export", d)
+            P(label, "require_reviewed(output_dir): PASSED")
+        except Exception as exc:  # noqa: BLE001
+            P(label, "require_reviewed(output_dir) REFUSED:", type(exc).__name__, "|", str(exc))
+        try:
+            export_lims_json(d_doc, str(tmp_path / "x.json"), run_dir=d, report_status=status)
+            P(label, "export_lims_json: EXPORTED")
+        except LIMSExportBlockedError as exc:
+            P(label, "export_lims_json REFUSED:", type(exc).__name__, "|", str(exc))
+        try:
+            s.record_presented_artifacts(d, clinical_credentials=sig, clinical_url=URL)
+            P(label, "record_presented_artifacts: accepted")
+        except Exception as exc:  # noqa: BLE001
+            P(label, "record_presented_artifacts REFUSED:", type(exc).__name__, "|", str(exc)[:300])
+        rows = s.list_pending(os.path.dirname(d), show_all=True)
+        P(label, "list_pending status/manifest_problems:", [(r["status"], r.get("manifest_problems")) for r in rows])
+        stt = signoff_status.run_status(d, clinical_credentials=sig, clinical_url=URL, data_access=None)
+        P(label, "status:", stt.verdict if hasattr(stt, "verdict") else stt, "|", getattr(stt, "code", ""))
+
+    attempt("PRISTINE")
+    # (a) one bit of the full PDF flipped on disk
+    p = os.path.join(d, s.FULL_PDF_FILENAME)
+    b = read(p)
+    with open(p, "wb") as fh:
+        fh.write(bytes([b[len(b) // 2] ^ 0x01]).join([b[: len(b) // 2], b[len(b) // 2 + 1 :]]))
+    attempt("DISK-PDF-BYTE")
+    restore()
+    # (b) manifest: one hex digit of a recorded pdf hash changed
+    m = json.loads(read(_manifest_path(d)))
+    m["pdf_sha256"] = ("0" if m["pdf_sha256"][0] != "0" else "1") + m["pdf_sha256"][1:]
+    with open(_manifest_path(d), "w") as fh:
+        json.dump(m, fh)
+    attempt("MANIFEST-PDF-HASH")
+    restore()
+    # (c) manifest content_hash dropped
+    m = json.loads(read(_manifest_path(d)))
+    m.pop("content_hash", None)
+    with open(_manifest_path(d), "w") as fh:
+        json.dump(m, fh)
+    attempt("MANIFEST-NO-CONTENT-HASH")
+    restore()
+    # (d) RPT-22: document content_hash dropped AND the manifest regenerated to match the edited file
+    docx = json.loads(read(os.path.join(d, s.RESULTS_FILENAME)))
+    docx.pop("content_hash", None)
+    with open(os.path.join(d, s.RESULTS_FILENAME), "w") as fh:
+        json.dump(docx, fh)
+    m = json.loads(read(_manifest_path(d)))
+    m["results_json_sha256"] = sha(read(os.path.join(d, s.RESULTS_FILENAME)))
+    m.pop("content_hash", None)
+    with open(_manifest_path(d), "w") as fh:
+        json.dump(m, fh)
+    attempt("RPT22-HASH-DROPPED-MANIFEST-REGENERATED")
+    restore()
+    # (e) FULL forgery of a linked run: change a classification, recompute the local content hash, regenerate the manifest
+    docx = json.loads(read(os.path.join(d, s.RESULTS_FILENAME)))
+    v0 = docx["variants"][0]
+    cr = v0.get("candidate_interpretation") or v0.get("clinical_report")
+    P("FORGERY original classification:", cr["acmg_classification"].get("classification"))
+    cr["acmg_classification"]["classification"] = "Benign"
+    docx["content_hash"] = compute_content_hash(docx)
+    with open(os.path.join(d, s.RESULTS_FILENAME), "w") as fh:
+        json.dump(docx, fh)
+    m = json.loads(read(_manifest_path(d)))
+    m["results_json_sha256"] = sha(read(os.path.join(d, s.RESULTS_FILENAME)))
+    m["content_hash"] = docx["content_hash"]
+    with open(_manifest_path(d), "w") as fh:
+        json.dump(m, fh)
+    attempt("FORGERY-LINKED-RUN-FULL-REGEN")
+    restore()
+
+
+def test_05_unlinked_manifest_is_unauthenticated(run_dir, monkeypatch, tmp_path):
+    """RPT-22 residual (founder decision pending): an UNLINKED run, edited and its manifest regenerated, passes every local gate."""
+    s.approve(run_dir, "Dr. A. Sharma, MD", "MCI-12345", "ABC Diagnostics")
+    d = run_dir
+    doc = json.loads(read(os.path.join(d, s.RESULTS_FILENAME)))
+    P("UNLINKED signed: review_status", doc["review_status"], "| manifest keys", sorted(json.loads(read(_manifest_path(d)))))
+    # (1) hash dropped, manifest regenerated -> refused by the RPT-22 gate
+    docx = json.loads(read(os.path.join(d, s.RESULTS_FILENAME)))
+    snapshot = {n: read(os.path.join(d, n)) for n in os.listdir(d)}
+    docx.pop("content_hash")
+    with open(os.path.join(d, s.RESULTS_FILENAME), "w") as fh:
+        json.dump(docx, fh)
+    m = json.loads(read(_manifest_path(d)))
+    m["results_json_sha256"] = sha(read(os.path.join(d, s.RESULTS_FILENAME)))
+    m.pop("content_hash", None)
+    with open(_manifest_path(d), "w") as fh:
+        json.dump(m, fh)
+    for fn_name, fn in (
+        ("require_reviewed(output_dir)", lambda: s.require_reviewed(json.loads(read(os.path.join(d, s.RESULTS_FILENAME))), "LIMS export", d)),
+        ("export_lims_json", lambda: export_lims_json(json.loads(read(os.path.join(d, s.RESULTS_FILENAME))), str(tmp_path / "o.json"), run_dir=d)),
+    ):
+        try:
+            fn()
+            P("UNLINKED hash-dropped", fn_name, "PASSED (DEFECT)")
+        except Exception as exc:  # noqa: BLE001
+            P("UNLINKED hash-dropped", fn_name, "REFUSED:", type(exc).__name__, "|", str(exc))
+    # document-only legacy path (no run_dir): unchanged by design
+    try:
+        s.require_reviewed(json.loads(read(os.path.join(d, s.RESULTS_FILENAME))), "LIMS export")
+        P("UNLINKED hash-dropped require_reviewed(document only, no run dir): PASSED (documented legacy path)")
+    except Exception as exc:  # noqa: BLE001
+        P("UNLINKED hash-dropped document-only REFUSED:", type(exc).__name__, str(exc)[:200])
+    for n, b in snapshot.items():
+        with open(os.path.join(d, n), "wb") as fh:
+            fh.write(b)
+    # (2) FULL forgery with a correct recomputed hash and regenerated manifest: passes (the unauthenticated-manifest residual)
+    docx = json.loads(read(os.path.join(d, s.RESULTS_FILENAME)))
+    v0 = docx["variants"][0]
+    cr = v0.get("candidate_interpretation") or v0.get("clinical_report")
+    P("UNLINKED FORGERY original classification:", cr["acmg_classification"].get("classification"))
+    cr["acmg_classification"]["classification"] = "Benign"
+    docx["content_hash"] = compute_content_hash(docx)
+    with open(os.path.join(d, s.RESULTS_FILENAME), "w") as fh:
+        json.dump(docx, fh)
+    m = json.loads(read(_manifest_path(d)))
+    m["results_json_sha256"] = sha(read(os.path.join(d, s.RESULTS_FILENAME)))
+    m["content_hash"] = docx["content_hash"]
+    with open(_manifest_path(d), "w") as fh:
+        json.dump(m, fh)
+    try:
+        s.require_reviewed(docx, "LIMS export", d)
+        P("UNLINKED FORGERY require_reviewed(output_dir): PASSED  <- the documented residual (RPT-22 unauthenticated manifest, founder decision)")
+    except Exception as exc:  # noqa: BLE001
+        P("UNLINKED FORGERY require_reviewed REFUSED:", str(exc)[:300])
+    # PDFs were NOT regenerated: they still carry the old classification, but the manifest still lists the pdf hashes -> consistent
+    # (an attacker that also regenerates the PDFs is the same residual)
+    for n, b in snapshot.items():
+        with open(os.path.join(d, n), "wb") as fh:
+            fh.write(b)
+
+
+def test_06_tamper_local_file_then_approve(linked_run_dir, clinical, clinical_conn, dao, service, creds, monkeypatch):
+    """RPT-01 required test: tamper the local file, then approve -> refused, nothing written locally nor on the server."""
+    _wire(monkeypatch, service)
+    path = os.path.join(linked_run_dir, s.RESULTS_FILENAME)
+    doc = json.loads(read(path))
+    v0 = doc["variants"][0]
+    cr = v0.get("candidate_interpretation") or v0.get("clinical_report")
+    P("TAMPER-LOCAL original classification:", cr["acmg_classification"].get("classification"))
+    cr["acmg_classification"]["classification"] = "Benign"
+    with open(path, "w") as fh:
+        json.dump(doc, fh)
+    before = _base._directory_state(linked_run_dir)
+    try:
+        s.approve(linked_run_dir, clinical_credentials=creds, clinical_reason=REASON, clinical_url=URL)
+        P("TAMPER-LOCAL approve: APPROVED (DEFECT)")
+    except Exception as exc:  # noqa: BLE001
+        P("TAMPER-LOCAL approve REFUSED:", type(exc).__name__, "|", str(exc))
+    P("TAMPER-LOCAL directory byte-identical after the refusal:", _base._directory_state(linked_run_dir) == before)
+    P("TAMPER-LOCAL server report state after refusal:", _base._report_row(clinical_conn, clinical["report_id"])[0])
+
+
+def test_07_retraction_visibility(linked_run_dir, clinical, clinical_conn, dao, service, creds, monkeypatch, store, tmp_path):
+    monkeypatch.delenv("CLINICAL_REPORT_PLATFORM_SAMPLE_ID", raising=False)
+    manifest = _sign(linked_run_dir, creds, monkeypatch, service, "retr")
+    _give_retention(clinical_conn, clinical["report_id"])
+    d = linked_run_dir
+    sig = _h._creds("signatory@org-a.test")
+    rid = clinical["report_id"]
+    root = os.path.dirname(d)
+    pristine = {n: read(os.path.join(d, n)) for n in os.listdir(d)}
+    P("RETR before retraction, list_pending (no credentials):", [(r["status"], r["retraction"]) for r in s.list_pending(root, show_all=True)])
+    P("RETR before retraction, list_pending (credentials):", [(r["status"], r["retraction"], r["retraction_source"]) for r in s.list_pending(root, show_all=True, clinical_credentials=sig, clinical_url=URL)])
+    _reset_throttle()
+    dao.retract_report(clinical["signatory"], rid, "V3 probe: retraction for visibility test")
+    P("RETR retraction recorded on the server for", str(rid)[:8])
+    after = {n: read(os.path.join(d, n)) for n in os.listdir(d)}
+    P("RETR files on disk after retraction byte-identical to the signed ones (no signal on disk):", after == pristine, "| files:", sorted(after))
+    rows = s.list_pending(root, show_all=True)
+    P("RETR list_pending WITHOUT credentials:", [(r["status"], r["retraction"], r["retraction_note"][:70]) for r in rows])
+    _reset_throttle()
+    rows = s.list_pending(root, show_all=True, clinical_credentials=sig, clinical_url=URL)
+    P("RETR list_pending WITH credentials:", [(r["status"], r["retraction"], r["retraction_source"]) for r in rows])
+    _reset_throttle()
+    stt = signoff_status.run_status(d, clinical_credentials=sig, clinical_url=URL, data_access=None)
+    P("RETR status():", stt.group, stt.code, "|", stt.summary[:200], "| reasons:", stt.reasons)
+    doc = json.loads(read(os.path.join(d, s.RESULTS_FILENAME)))
+    # gates before any refresh: document-only gate does not know
+    try:
+        s.require_reviewed(doc, "LIMS export", d)
+        P("RETR require_reviewed(output_dir) BEFORE refresh: PASSED (no on-disk record of retraction yet: the documented gap)")
+    except Exception as exc:  # noqa: BLE001
+        P("RETR require_reviewed(output_dir) BEFORE refresh REFUSED:", str(exc)[:300])
+    _reset_throttle()
+    # export WITH credentials (linked runs always need the status): refused because the status says retracted
+    try:
+        status, _ = s.fetch_linked_revision_status(s.read_clinical_link(d), sig, clinical_url=URL)
+        export_lims_json(doc, str(tmp_path / "e.json"), run_dir=d, report_status=status)
+        P("RETR export_lims_json with live status: EXPORTED (DEFECT)")
+    except LIMSExportBlockedError as exc:
+        P("RETR export_lims_json with live status REFUSED:", str(exc)[:300])
+    # refresh-revision (operator run) writes report_revision_status.json + banner PDFs, never the signed files
+    _reset_throttle()
+    res = s.refresh_revision(d, clinical_credentials=sig, clinical_url=URL)
+    P("RETR refresh_revision wrote:", sorted(set(os.listdir(d)) - set(pristine)))
+    P("RETR files changed by refresh:", [n for n, b in pristine.items() if read(os.path.join(d, n)) != b])
+    signed = (s.RESULTS_FILENAME, s.FULL_PDF_FILENAME, s.SHORT_PDF_FILENAME, s.MANIFEST_FILENAME, "clinical_link.json", "geper_patient_meta.json")
+    P("RETR the SIGNED files (json, 2 PDFs, manifest, link, patient_meta) byte-identical after refresh:", all(read(os.path.join(d, n)) == pristine[n] for n in signed))
+    try:
+        s.require_reviewed(doc, "LIMS export", d)
+        P("RETR require_reviewed(output_dir) AFTER refresh: PASSED (DEFECT)")
+    except Exception as exc:  # noqa: BLE001
+        P("RETR require_reviewed(output_dir) AFTER refresh REFUSED:", type(exc).__name__, "|", str(exc)[:300])
+    try:
+        export_lims_json(doc, str(tmp_path / "e2.json"), run_dir=d)
+        P("RETR export_lims_json (no live status) AFTER refresh: EXPORTED (DEFECT)")
+    except LIMSExportBlockedError as exc:
+        P("RETR export_lims_json AFTER refresh REFUSED:", str(exc)[:300])
+    rows = s.list_pending(root, show_all=True)
+    P("RETR list_pending WITHOUT credentials after refresh:", [(r["status"], r["retraction"], r["retraction_source"]) for r in rows])
+    P("RETR current-status PDF carries banner:", "RETRACTED" in pdf_text(read(os.path.join(d, "report_current.pdf"))).upper())
+    P("RETR signed full PDF carries a retraction banner (the BLOCKED founder-decision part):", "RETRACT" in pdf_text(read(os.path.join(d, s.FULL_PDF_FILENAME))).upper())
+    # D-07: after retraction the stored artefacts are unchanged and release is refused
+    try:
+        dao.release_report(clinical["signatory"], rid)
+        with clinical_conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM retraction_notifications n JOIN report_retractions r ON r.org_id = n.org_id AND r.id = n.retraction_id WHERE r.report_id = %s", (rid,))
+            debts = cur.fetchone()[0]
+        clinical_conn.commit()
+        P("RETR release_report after retraction: RELEASED (observed: not refused); retraction_notifications rows for the report:", debts)
+    except Exception as exc:  # noqa: BLE001
+        P("RETR release_report after retraction REFUSED:", type(exc).__name__, "|", str(exc)[:200])
+
+
+def _raw_delete(store, key, version_id, bypass):
+    from botocore.exceptions import ClientError
+
+    try:
+        store._s3().delete_object(Bucket=store.bucket, Key=store._full(key), VersionId=version_id, BypassGovernanceRetention=bypass)
+        return "DELETED"
+    except ClientError as e:
+        return "refused " + e.response["Error"]["Code"]
+
+
+def test_08_object_lock_effects_on_the_report_chain_s3_only(linked_run_dir, clinical, clinical_conn, dao, service, creds, monkeypatch, store):
+    """EMULATED S3 only (needs V3_S3_ENDPOINT): what an operator holding bypass rights can and cannot do to a signed report's objects, and
+    the legal hold placed through the real DataAccess."""
+    if not os.environ.get("V3_S3_ENDPOINT"):
+        pytest.skip("S3 emulator only")
+    monkeypatch.delenv("CLINICAL_REPORT_PLATFORM_SAMPLE_ID", raising=False)
+    manifest = _sign(linked_run_dir, creds, monkeypatch, service, "s3lock")
+    rid = clinical["report_id"]
+    c = _chain("S3LOCK", linked_run_dir, clinical, clinical_conn, manifest, store)
+    rk, rv, fk, fv, sk, sv = c["refs"]
+    _give_retention(clinical_conn, rid)
+    from clinical.tests.test_stab_founder_batch2_two_person import _user_with
+
+    legal = _user_with(dao, clinical["admin"], clinical["org_id"], "legal-v3@org-a.test", "Legal and Privacy")
+    hold = dao.place_legal_hold(legal, rid, "V3 probe hold", "this report and its final artefacts")
+    h = store.head(fk, fv)
+    P("S3LOCK after DAO place_legal_hold: store head legal_hold =", h.legal_hold, "| lock", h.lock_mode, "| retain_until", h.retain_until)
+    P("S3LOCK reconcile with hold:", dao.reconcile_final_artifacts(clinical["admin"]))
+    P("S3LOCK raw delete of the full-pdf version WITH bypass flag while legal hold ON:", _raw_delete(store, fk, fv, True))
+    P("S3LOCK raw delete of the results-json version WITH bypass while legal hold ON:", _raw_delete(store, rk, rv, True))
+    try:
+        rel = dao.release_report(clinical["signatory"], rid)
+        P("S3LOCK release_report with hold on -> released", str(rel)[:8], "(a hold does not block release; it blocks tombstoning)")
+    except Exception as exc:  # noqa: BLE001
+        P("S3LOCK release_report with hold on REFUSED:", type(exc).__name__, str(exc)[:200])
+    h = store.head(fk, fv)
+    P("S3LOCK after release: lock", h.lock_mode, "retain_until", h.retain_until, "legal_hold", h.legal_hold)
+    P("S3LOCK short-pdf delete with bypass (hold ON for all three):", _raw_delete(store, sk, sv, True))
+
+
+def test_09_removed_object_blocks_release_s3_only(linked_run_dir, clinical, clinical_conn, dao, service, creds, monkeypatch, store):
+    if not os.environ.get("V3_S3_ENDPOINT"):
+        pytest.skip("S3 emulator only")
+    manifest = _sign(linked_run_dir, creds, monkeypatch, service, "s3rm")
+    rid = clinical["report_id"]
+    c = _chain("S3RM", linked_run_dir, clinical, clinical_conn, manifest, store)
+    rk, rv, fk, fv, sk, sv = c["refs"]
+    _give_retention(clinical_conn, rid)
+    P("S3RM raw delete of the full-pdf version with BypassGovernanceRetention=True (store lock mode %s):" % store.lock_mode, _raw_delete(store, fk, fv, True))
+    for what, fn in (("get_final_report_artifact", lambda: dao.get_final_report_artifact(clinical["signatory"], rid, "full-pdf")), ("release_report", lambda: dao.release_report(clinical["signatory"], rid))):
+        try:
+            fn()
+            P("S3RM", what, "NOT REFUSED")
+        except Exception as exc:  # noqa: BLE001
+            P("S3RM", what, "REFUSED:", type(exc).__name__, "|", str(exc)[:200])
+    P("S3RM reconcile:", dao.reconcile_final_artifacts(clinical["admin"]))
+
+
+def test_10_populate_for_backup_restore(linked_run_dir, clinical, clinical_conn, dao, service, creds, monkeypatch, store):
+    """Leaves ONE signed, released, legally-held report plus extra rows in the scratch database for the backup/restore rehearsal."""
+    import datetime as _dt
+
+    monkeypatch.delenv("CLINICAL_REPORT_PLATFORM_SAMPLE_ID", raising=False)
+    manifest = _sign(linked_run_dir, creds, monkeypatch, service, "backup_src")
+    rid = clinical["report_id"]
+    c = _chain("BKP", linked_run_dir, clinical, clinical_conn, manifest, store)
+    _give_retention(clinical_conn, rid)
+    from clinical.tests.test_stab_founder_batch2_two_person import _user_with
+
+    sig = _h._creds("signatory@org-a.test")
+    s.record_presented_artifacts(linked_run_dir, clinical_credentials=sig, clinical_url=URL)
+    P("BKP released ->", str(dao.release_report(clinical["signatory"], rid))[:8])
+    legal = _user_with(dao, clinical["admin"], clinical["org_id"], "legal-bkp@org-a.test", "Legal and Privacy")
+    dao.place_legal_hold(legal, rid, "backup rehearsal hold", "this report and its final artefacts")
+    for i in range(300):
+        pid = dao.create_patient(clinical["admin"], f"Backup Patient {i}", _dt.date(1980, 1, 1) + _dt.timedelta(days=i), "F")
+        dao.record_consent(clinical["admin"], pid, "testing")
+    with open(os.path.join(OUT, "backup_meta.json"), "w") as fh:
+        json.dump({"report_id": str(rid), "org_id": str(clinical["org_id"]), "bucket": getattr(store, "bucket", None), "store_id": store.store_id,
+                   "signatory": "signatory@org-a.test", "lock_mode": store.lock_mode, "run_dir": linked_run_dir}, fh)
+    # persist the run dir's signed files for after-restore comparison
+    shutil.copytree(linked_run_dir, os.path.join(OUT, "backup_src_rundir"), dirs_exist_ok=True)
+    P("BKP reconcile:", dao.reconcile_final_artifacts(clinical["admin"]))

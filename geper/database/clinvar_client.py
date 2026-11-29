@@ -116,6 +116,7 @@ from utils.ncbi_eutils import (
     lenient_json_loads,
     parse_retry_after,
     parse_vcv_submitters,
+    validated_esummary_result,
     warn_if_placeholder_contact,
 )
 from utils.service_health import HEALTH, is_transient_http_error
@@ -456,7 +457,9 @@ class ClinVarClient:
             params["api_key"] = CONFIG.api.NCBI_API_KEY
 
         payload = self._request_json(f"{self.base_url}/esummary.fcgi", params)
-        result = payload.get("result", {})
+        # An error body, a per-record error or a short answer is a FAILED lookup (raises ExternalAPIError),
+        # never "no individual-variant record" (EVD-04).
+        result = validated_esummary_result(payload, uids, source="ClinVarClient")
         records = []
         for uid in result.get("uids", []):
             entry = result.get(uid, {})

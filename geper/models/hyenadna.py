@@ -34,6 +34,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from typing import Any, Dict, Sequence
@@ -42,6 +43,7 @@ import torch
 
 from config import CONFIG
 from models.base_model import BaseGenomicModel
+from pipeline.models import checkpoint_integrity as integrity
 from utils.exceptions import ModelLoadError
 from utils.logger import get_logger
 
@@ -377,6 +379,11 @@ def _load_hyenadna_checkpoint(path: str, model_name: str, device: str):
     from standalone_hyenadna import HyenaDNAModel as _HyenaDNABackbone
 
     pretrained_dir = os.path.join(path, model_name)
+    # PIPE-12: an unpinned checkpoint is refused before anything is cloned, and a pinned one is verified (below) both right after
+    # a clone and every time an existing directory is reused.
+    bundle_id = f"hyenadna.{model_name}"
+    integrity.require_pinned_bundle(bundle_id)
+    freshly_cloned = False
     if not os.path.isdir(pretrained_dir):
         hf_url = f"https://huggingface.co/LongSafari/{model_name}"
         os.makedirs(path, exist_ok=True)
@@ -410,6 +417,7 @@ def _load_hyenadna_checkpoint(path: str, model_name: str, device: str):
                 "git-lfs must be installed (apt-get install git-lfs) for "
                 "this download."
             ) from exc
+        freshly_cloned = True
 
     config_path = os.path.join(pretrained_dir, "config.json")
     weights_path = os.path.join(pretrained_dir, "weights.ckpt")
@@ -419,6 +427,16 @@ def _load_hyenadna_checkpoint(path: str, model_name: str, device: str):
             f"'config.json' or 'weights.ckpt' after download; the clone "
             "may have failed partway (check git-lfs is installed)."
         )
+
+    # PIPE-12: `torch.load` unpickles weights.ckpt and config.json becomes the architecture, so both must be the pinned bytes first.
+    # A clone made by THIS call that fails verification is ours and is removed; an existing directory is refused, never deleted.
+    try:
+        # allow_unlisted: a git clone also holds .git/, README.md, ... which are never loaded
+        integrity.verify_bundle(pretrained_dir, bundle_id, allow_unlisted=True)
+    except integrity.CheckpointIntegrityError:
+        if freshly_cloned:
+            shutil.rmtree(pretrained_dir, ignore_errors=True)
+        raise
 
     with open(config_path) as f:
         hyena_config = json.load(f)

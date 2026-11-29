@@ -84,6 +84,9 @@ def conn():
             cur.execute(f"DO $$ BEGIN CREATE ROLE {role}; EXCEPTION WHEN duplicate_object THEN NULL; END $$;")
             cur.execute(f"ALTER ROLE {role} LOGIN PASSWORD '{_LOCAL_TEST_PASSWORD}'")
         cur.execute(SCHEMA_PATH.read_text(encoding="utf-8"))
+        from clinical.tests import precutover  # DATA-11: the legacy application role's grants are the subject here
+
+        cur.execute(precutover.sql())
     connection.commit()
     yield connection
     connection.close()

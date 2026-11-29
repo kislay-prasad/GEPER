@@ -135,7 +135,7 @@ class TestValidateOrderForSubmission:
         vcf_file.write_text(
             "##fileformat=VCFv4.2\n"
             "##assembly=GRCh38\n"
-            "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tsample1\n"
+            f"#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t{sample_id}\n"  # D-02: the platform sample UUID
             "chr1\t1000\t.\tA\tT\t30\tPASS\t.\tGT\t0/1\n"
         )
 

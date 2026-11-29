@@ -1,0 +1,227 @@
+# Role and permission matrix
+
+Who may do what in the GEPER clinical services, **derived from the code** rather than written by hand: `scripts/compose_validation/generate_role_permission_matrix.py` imports the real FastAPI applications (`clinical.app`, `clinical.platform_app`), walks every served route, reads the route's authentication dependency, parses the handler to find the `DataAccess` methods it calls, and parses `clinical/data_access.py` for the role gates, step-up checks and separation-of-duty checks those methods run (following calls to other `self._...` helpers). The tables in the generated block below are its output, unedited.
+
+**Reading it correctly.** The derivation is *static*. It reports what the source requires, not what a deployed instance has been observed to enforce; the observed enforcement is the cross-organisation and separation scenarios of the Docker run (`TENANT_ISOLATION_EVIDENCE.md`, checks `E.*` and `F.*`). A rule that depends on data (for example "the preparer of this report cannot approve it") appears as a **flag** on the method, not as a role. A cell `?` is a gate whose role the static reader could not resolve. **No independent assessment, DBA review or hospital approval of this matrix exists.**
+
+Regenerate with the clinical virtual environment (the tool imports the applications; no database is needed):
+
+```bash
+PYTHONPATH=. python3 scripts/compose_validation/generate_role_permission_matrix.py --update-doc docs/onboarding/ROLE_AND_PERMISSION_MATRIX.md
+PYTHONPATH=. python3 scripts/compose_validation/generate_role_permission_matrix.py --check-isolation-coverage   # every id-carrying tenant route is in the Docker isolation scenario
+```
+
+---
+
+## 1. The roles
+
+| Role | Held by | What it is for (from the code's gates) |
+|---|---|---|
+| `Administrator` | a hospital's staff administrator | users, invitations, roles, unlock, MFA enrolment and two-custodian recovery, the organisation profile, the test catalogue, patient portal logins, retention, retraction of a report (`/admin/reports/{id}/retraction` is gated to `Approver`, see the table). **Not** in any patient, order, consent or sample read list: administering the staff does not give access to clinical data. |
+| `Orderer` | the ordering clinician | register a patient, record and withdraw consent, create, place and cancel orders; read patients, consents, orders |
+| `Lab technician` | the bench | receive a sample, record QC, record the run and VCF; read orders and samples |
+| `Interpreter` | the interpreting clinician | interpretations, create a report, claims, submit a report for review |
+| `Approver` | the reviewer who signs off | approve, return, release, retract, amend, finalise a report; resolve disagreements; **never their own work** |
+| `Auditor` | internal audit | read the organisation's audit trail (`GET /admin/audit`); read orders, consents and samples |
+| `Legal and Privacy` | the privacy officer | legal holds on reports (two-person release) |
+| `System` | machine accounts only | never assignable through the API; invitations refuse it |
+| Platform `operator` / `operator_admin` | GEPER platform staff | **not tenant roles.** They live in the platform service's own tables, cookie and database role and hold no tenant privilege (below) |
+
+## 2. Separation of duties and self-protection rules
+
+| Rule | Where enforced | Observed over HTTP in the Docker run |
+|---|---|---|
+| An Interpreter cannot approve; an Administrator cannot approve | role gate in `_approve_report` (`Approver`) | `E.1`, `E.2` |
+| **The preparer of a report cannot approve it**, nor can any author of a claim on it, even when the same person also holds `Approver` | `_require_approver_is_not_the_preparer` (application level; no database trigger) | `E.3` (403, report untouched), then `E.4` (a separately invited Approver approves) |
+| An Administrator cannot grant **themselves** `Approver`, with or without a fresh code | `SelfRoleGrantError` in `assign_role`; and, as a database backstop, the trigger `trg_role_assignments_no_self_approver` on `role_assignments`, which refuses an Approver self-assignment made **by an application role** (`clinical_web`, `_worker`, `_auth`, `_app`, `_platform`; not by every writer, because many test fixtures insert as the owner: migration 0024, WP1 deviation 7) | `E.5`, `E.6` |
+| Granting `Approver` needs a basis **and** the Administrator's own fresh authenticator code (D5), both for the role route and for an invitation that proposes it | `assign_role_confirmed`, the invitation function | `D.2`, `D.20`, `E.7`, `E.8` |
+| **Granting `Administrator` to anyone needs a fresh code** (D5, CONFIRMED by the founder 2026-11-29, WP9), both for the role route and for an invitation whose `roles` include it; the plain `assign_role` cannot grant it at all | `assign_role_confirmed` (the one path), `assign_role` (refuses), the invitation function | `test_onb_stepup_admin_grant_*` |
+| Revoking `Administrator` needs a fresh code (D5); the **last active Administrator** can be neither stripped nor deactivated (D6) | `revoke_role_confirmed`, `LastAdministratorError` | `D.28`-`D.30` |
+| Changing the organisation's `phone` or `general_email` needs a fresh code (D5); the name, code, status, authorised contact and deployment metadata are operator-only | `update_organisation_profile`, the SQL allow-list | `F.P.4`-`F.P.6` |
+| No role can be assigned or revoked across organisations | the organisation is the session's; a composite foreign key `(org_id, user_id)` on `role_assignments` | `E.9` |
+| An invitation carries the roles; the invitee cannot add any; `System` cannot be invited | `auth_invitation_activate` reads the invitation row | `D.7`, `E.10`-`E.13` |
+| A platform operator can never hold a tenant role and cannot read tenant tables | the `clinical_platform` role has no privilege on them; no function inserts a role assignment for an operator | `A.26`-`A.29` |
+| Reactivating a suspended hospital needs two **different** operators | `platform_reactivate_organisation` | `G.11`-`G.14` |
+
+Known gaps in these rules (no database backstop for the preparer-cannot-approve rule, the `Legal and Privacy` two-person path not exercised over HTTP, and the report-creation routes that do not exist) are in `TENANT_PLANE_KNOWN_LIMITATIONS.md`.
+
+## 3. Step-up acts (D5), in one place
+
+| Act | Route |
+|---|---|
+| grant `Approver` | `POST /admin/users/{id}/roles`; `POST /admin/invitations` with `Approver` in `roles` |
+| grant `Administrator` (WP9) | `POST /admin/users/{id}/roles` with `"role":"Administrator"`; `POST /admin/invitations` with `Administrator` in `roles` |
+| revoke `Administrator` | `DELETE /admin/users/{id}/roles/Administrator` |
+| password-reset invitation | `POST /admin/users/{id}/password-reset-invitation` |
+| resend of a password-reset invitation, or of one that proposes `Administrator` (WP9) | `POST /admin/invitations/{id}/resend` (the code is required only for those; an ordinary resend needs none) |
+| change `phone` or `general_email` | `PATCH /admin/organisation` |
+| MFA recovery request and approval | `POST /admin/users/{id}/mfa-recovery/request` and `/approve` |
+| every platform operator act with a wide blast radius | suspension, reactivation request and approval, invitation and resend, every `operator_admin` act (`ORGANISATION_MANAGEMENT_API.md`) |
+
+## 4. Generated tables
+
+<!-- BEGIN GENERATED: role matrix -->
+
+### Tenant service: every route, its authentication class, the data-layer methods it calls and the roles those methods require
+
+Derived from `clinical.app` (107 method+path pairs) by `scripts/compose_validation/generate_role_permission_matrix.py`. `X` = the role is required (alone, or together with others listed); `x` = the role is one of several accepted by an any-of gate; `any` = a live staff session is enough (the handler calls no role-gated method, so it acts only on the caller's own account or organisation); `?` = a gate whose role the static reader could not resolve; blank = not accepted. `step-up` = the act needs a fresh authenticator code (D5). `flags` = separation-of-duty or self-protection rules the method enforces.
+
+| Method | Path | Auth class | Orderer | Lab tech | Interpreter | Approver | Administrator | Auditor | Legal & Privacy | System | step-up | flags |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| GET | `/` | none |  |  |  |  |  |  |  |  |  |  |
+| GET | `/admin/activity` | staff session |  |  |  |  | X |  |  |  |  |  |
+| GET | `/admin/audit` | staff session |  |  |  |  |  | X |  |  |  |  |
+| GET | `/admin/invitations` | staff session |  |  |  |  | X |  |  |  |  |  |
+| POST | `/admin/invitations` | staff session |  |  |  |  | X |  |  |  | yes |  |
+| POST | `/admin/invitations/{invitation_id}/resend` | staff session |  |  |  |  | X |  |  |  | yes |  |
+| POST | `/admin/invitations/{invitation_id}/revocation` | staff session |  |  |  |  | X |  |  |  |  |  |
+| GET | `/admin/organisation` | staff session |  |  |  |  | X |  |  |  |  |  |
+| PATCH | `/admin/organisation` | staff session |  |  |  |  | X |  |  |  | yes |  |
+| POST | `/admin/patient-logins/{patient_login_id}/disabled` | staff session |  |  |  |  | X |  |  |  |  |  |
+| POST | `/admin/patient-logins/{patient_login_id}/password` | staff session |  |  |  |  | X |  |  |  |  |  |
+| POST | `/admin/patient-logins/{patient_login_id}/unlock` | staff session |  |  |  |  | X |  |  |  |  |  |
+| POST | `/admin/patients/{patient_id}/logins` | staff session |  |  |  |  | X |  |  |  |  |  |
+| POST | `/admin/reports/{report_id}/retraction` | staff session |  |  |  | X |  |  |  |  |  |  |
+| GET | `/admin/staff` | staff session |  |  |  |  | X |  |  |  |  |  |
+| POST | `/admin/tests` | staff session |  |  |  |  | X |  |  |  |  |  |
+| POST | `/admin/tests/{test_id}/retirement` | staff session |  |  |  |  | X |  |  |  |  |  |
+| GET | `/admin/users` | staff session |  |  |  |  | X |  |  |  |  |  |
+| POST | `/admin/users` | staff session |  |  |  |  | X |  |  |  |  | DEPRECATED (D11) |
+| GET | `/admin/users/{user_id}` | staff session |  |  |  |  | X |  |  |  |  |  |
+| PATCH | `/admin/users/{user_id}` | staff session |  |  |  |  | X |  |  |  |  |  |
+| POST | `/admin/users/{user_id}/disabled` | staff session |  |  |  |  | X |  |  |  |  | last active Administrator is protected (409 last_administrator) |
+| POST | `/admin/users/{user_id}/mfa-enrolment-code` | staff session |  |  |  |  | X |  |  |  |  |  |
+| POST | `/admin/users/{user_id}/mfa-recovery/approve` | staff session |  |  |  |  | X |  |  |  | yes |  |
+| POST | `/admin/users/{user_id}/mfa-recovery/request` | staff session |  |  |  |  | X |  |  |  | yes |  |
+| POST | `/admin/users/{user_id}/password` | staff session |  |  |  |  | X |  |  |  |  | DEPRECATED (D11) |
+| POST | `/admin/users/{user_id}/password-reset-invitation` | staff session |  |  |  |  | X |  |  |  | yes |  |
+| POST | `/admin/users/{user_id}/roles` | staff session |  |  |  |  | X |  |  |  | yes | cannot grant oneself Approver |
+| DELETE | `/admin/users/{user_id}/roles/{role}` | staff session |  |  |  |  | X |  |  |  | yes | last active Administrator is protected (409 last_administrator) |
+| POST | `/admin/users/{user_id}/totp` | staff session |  |  |  |  | X |  |  |  |  |  |
+| POST | `/admin/users/{user_id}/unlock` | staff session |  |  |  |  | X |  |  |  |  |  |
+| POST | `/auth/activate/begin` | none: one-time token in the body (throttled) |  |  |  |  |  |  |  |  |  |  |
+| POST | `/auth/activate/complete` | none: one-time token in the body (throttled) |  |  |  |  |  |  |  |  |  |  |
+| POST | `/auth/activate/inspect` | none: one-time token in the body (throttled) |  |  |  |  |  |  |  |  |  |  |
+| POST | `/auth/enrol-second-factor/begin` | none: credentials in the body (throttled) |  |  |  |  |  |  |  |  |  |  |
+| POST | `/auth/enrol-second-factor/complete` | none: credentials in the body (throttled) |  |  |  |  |  |  |  |  |  |  |
+| POST | `/auth/login` | none: credentials in the body (throttled) |  |  |  |  |  |  |  |  |  |  |
+| POST | `/auth/logout` | staff session (also while a password change is pending) |  |  |  |  |  |  |  |  |  |  |
+| GET | `/auth/me` | staff session | any | any | any | any | any | any | any | any |  |  |
+| GET | `/auth/me/signing-identity` | staff session |  |  |  |  |  |  |  |  |  |  |
+| POST | `/auth/password` | staff session (also while a password change is pending) |  |  |  |  |  |  |  |  |  |  |
+| POST | `/auth/password-reset/complete` | none: one-time token in the body (throttled) |  |  |  |  |  |  |  |  |  |  |
+| GET | `/clinic/consents/{consent_id}` | staff session | x |  | x | x |  | x |  |  |  |  |
+| POST | `/clinic/consents/{consent_id}/withdrawal` | staff session | X |  |  |  |  |  |  |  |  |  |
+| GET | `/clinic/orders` | staff session | x | x | x | x |  | x |  |  |  |  |
+| POST | `/clinic/orders` | staff session | X |  |  |  |  |  |  |  |  |  |
+| GET | `/clinic/orders/{order_id}` | staff session | x | x | x | x |  | x |  |  |  |  |
+| POST | `/clinic/orders/{order_id}/cancellation` | staff session | X |  |  |  |  |  |  |  |  |  |
+| POST | `/clinic/orders/{order_id}/placement` | staff session | X |  |  |  |  |  |  |  |  |  |
+| GET | `/clinic/patients` | staff session | x |  | x | x |  |  |  |  |  |  |
+| POST | `/clinic/patients` | staff session | X |  |  |  |  |  |  |  |  |  |
+| GET | `/clinic/patients/{patient_id}` | staff session | x |  | x | x |  |  |  |  |  |  |
+| GET | `/clinic/patients/{patient_id}/consents` | staff session | x |  | x | x |  | x |  |  |  |  |
+| POST | `/clinic/patients/{patient_id}/consents` | staff session | X |  |  |  |  |  |  |  |  |  |
+| GET | `/clinic/patients/{patient_id}/genome/chromosomes` | staff session | x |  | x | x |  |  |  |  |  |  |
+| GET | `/clinic/patients/{patient_id}/genome/chromosomes/{name}` | staff session | x |  | x | x |  |  |  |  |  |  |
+| GET | `/clinic/patients/{patient_id}/genome/map` | staff session | x |  | x | x |  |  |  |  |  |  |
+| GET | `/clinic/patients/{patient_id}/genome/map/{name}` | staff session | x |  | x | x |  |  |  |  |  |  |
+| GET | `/clinic/tests` | staff session |  |  |  |  |  |  |  |  |  |  |
+| GET | `/exceptions/orders/{order_id}` | staff session | x | x | x | x | x | x |  | x |  |  |
+| GET | `/exceptions/worklist` | staff session | x | x | x | x | x | x |  | x |  |  |
+| PATCH | `/exceptions/{exception_id}` | staff session | x | x | x | x | x | x |  | x |  |  |
+| GET | `/healthz` | none |  |  |  |  |  |  |  |  |  |  |
+| POST | `/lab/orders/{order_id}/samples` | staff session |  | X |  |  |  |  |  |  |  |  |
+| GET | `/lab/samples` | staff session | x | x | x | x |  | x |  |  |  |  |
+| GET | `/lab/samples/{sample_id}` | staff session | x | x | x | x |  | x |  |  |  |  |
+| POST | `/lab/samples/{sample_id}/qc` | staff session |  | X |  |  |  |  |  |  |  |  |
+| POST | `/portal/login` | none: credentials in the body (throttled) |  |  |  |  |  |  |  |  |  |  |
+| POST | `/portal/logout` | patient session |  |  |  |  |  |  |  |  |  |  |
+| GET | `/portal/me` | patient session |  |  |  |  |  |  |  |  |  |  |
+| GET | `/portal/me/reports` | patient session |  |  |  |  |  |  |  |  |  |  |
+| GET | `/portal/me/reports/{report_id}` | patient session |  |  |  |  |  |  |  |  |  |  |
+| GET | `/portal/me/tests` | patient session |  |  |  |  |  |  |  |  |  |  |
+| GET | `/portal/me/trends` | patient session |  |  |  |  |  |  |  |  |  |  |
+| POST | `/portal/password` | patient session |  |  |  |  |  |  |  |  |  |  |
+| GET | `/readyz` | none |  |  |  |  |  |  |  |  |  |  |
+| POST | `/review/claims/{claim_id}/acknowledgement` | staff session |  |  |  | X |  |  |  |  |  | two-person approval |
+| POST | `/review/claims/{claim_id}/resolution` | staff session |  |  |  | X |  |  |  |  |  | two-person approval |
+| GET | `/review/final-artifacts/reconciliation` | staff session |  |  |  |  | x | x |  |  |  |  |
+| GET | `/review/final-report/renderer-status` | staff session |  |  |  | X |  |  |  |  |  |  |
+| GET | `/review/legal-holds` | staff session |  |  |  |  | x | x | x |  |  |  |
+| POST | `/review/legal-holds/{hold_id}/release-request` | staff session |  |  |  |  |  |  | X |  |  |  |
+| POST | `/review/legal-holds/{hold_id}/release-review` | staff session |  |  |  |  |  |  | X |  |  |  |
+| GET | `/review/reports/{report_id}` | staff session |  |  | x | x | x | x |  |  |  |  |
+| POST | `/review/reports/{report_id}/approval` | staff session |  |  |  | X |  |  |  |  |  | preparer of the report cannot approve it |
+| POST | `/review/reports/{report_id}/concurrence` | staff session |  |  | X |  |  |  |  |  |  |  |
+| POST | `/review/reports/{report_id}/disagreement` | staff session |  |  | X |  |  |  |  |  |  |  |
+| GET | `/review/reports/{report_id}/disagreements` | staff session |  |  | x | x | x | x |  |  |  |  |
+| POST | `/review/reports/{report_id}/final-report` | staff session |  |  |  | X |  |  |  |  |  |  |
+| GET | `/review/reports/{report_id}/final-report-record` | staff session |  |  | x | x | x | x |  |  |  |  |
+| GET | `/review/reports/{report_id}/final-report/{kind}` | staff session |  |  | x | x | x | x |  |  |  |  |
+| POST | `/review/reports/{report_id}/legal-holds` | staff session |  |  |  |  |  |  | X |  |  |  |
+| POST | `/review/reports/{report_id}/presented-artifacts` | staff session |  |  |  | X |  |  |  |  |  |  |
+| POST | `/review/reports/{report_id}/presented-artifacts/verification` | staff session |  |  | x | x | x | x |  |  |  |  |
+| POST | `/review/reports/{report_id}/release` | staff session |  |  |  | X |  |  |  |  |  |  |
+| GET | `/review/reports/{report_id}/retracted-final-report/{kind}` | staff session |  |  |  |  | x | x |  |  |  |  |
+| POST | `/review/reports/{report_id}/return` | staff session |  |  |  | X |  |  |  |  |  |  |
+| GET | `/review/reports/{report_id}/review-history` | staff session |  |  | x | x | x | x |  |  |  |  |
+| GET | `/review/reports/{report_id}/revision` | staff session |  |  | x | x | x | x |  |  |  |  |
+| GET | `/review/reports/{report_id}/signoff-state` | staff session |  |  | x | x | x | x |  |  |  |  |
+| POST | `/review/reports/{report_id}/submission` | staff session |  |  | X |  |  |  |  |  |  |  |
+| GET | `/review/retraction-notifications` | staff session |  |  |  | x | x | x |  |  |  |  |
+| POST | `/review/retraction-notifications/{notification_id}/events` | staff session |  |  |  | x | x |  |  |  |  |  |
+| GET | `/review/retraction-reviews` | staff session |  |  |  | x | x | x |  |  |  |  |
+| POST | `/review/retractions/{retraction_id}/review-assignment` | staff session |  |  |  | x | x |  |  |  |  | two-person approval |
+| POST | `/review/retractions/{retraction_id}/review-completion` | staff session |  |  |  | X |  |  |  |  |  | two-person approval |
+| GET | `/review/retractions/{retraction_id}/review-history` | staff session |  |  |  | x | x | x |  |  |  |  |
+
+### Platform service: every route and its operator class
+
+`Op` = any active operator session; `Op-admin` = role `operator_admin` (the application checks it for reads, the database for every mutator). `step-up` = the body carries a fresh authenticator code. Whether the two-person rule applies is the route's contract (`docs/review/ONBOARDING_DESIGN.md`, W2.2), listed in the last column when the handler source names it.
+
+| Method | Path | Auth class | Op-admin only | step-up | two-person rule named in handler |
+|---|---|---|---|---|---|
+| GET | `/healthz` | none |  |  |  |
+| GET | `/platform/audit` | operator session (platform cookie) |  |  |  |
+| POST | `/platform/auth/activate/begin` | none: credentials in the body (throttled) |  |  |  |
+| POST | `/platform/auth/activate/complete` | none: credentials in the body (throttled) |  | yes |  |
+| POST | `/platform/auth/login` | none: credentials in the body (throttled) |  | yes |  |
+| POST | `/platform/auth/logout` | operator session (platform cookie) |  |  |  |
+| GET | `/platform/auth/me` | operator session (platform cookie) |  |  |  |
+| POST | `/platform/auth/password` | operator session (platform cookie) |  |  |  |
+| GET | `/platform/operators` | operator session (platform cookie) | yes |  |  |
+| POST | `/platform/operators` | operator session (platform cookie) | yes | yes |  |
+| POST | `/platform/operators/{operator_id}/activation-code` | operator session (platform cookie) | yes | yes |  |
+| POST | `/platform/operators/{operator_id}/approval` | operator session (platform cookie) | yes | yes | yes |
+| POST | `/platform/operators/{operator_id}/disabled` | operator session (platform cookie) | yes | yes |  |
+| POST | `/platform/operators/{operator_id}/mfa-recovery/approval` | operator session (platform cookie) | yes | yes | yes |
+| POST | `/platform/operators/{operator_id}/mfa-recovery/request` | operator session (platform cookie) | yes | yes |  |
+| GET | `/platform/organisations` | operator session (platform cookie) |  |  |  |
+| POST | `/platform/organisations` | operator session (platform cookie) |  |  |  |
+| GET | `/platform/organisations/{org_id}` | operator session (platform cookie) |  |  |  |
+| PATCH | `/platform/organisations/{org_id}` | operator session (platform cookie) |  |  |  |
+| GET | `/platform/organisations/{org_id}/initial-administrator-invitations` | operator session (platform cookie) |  |  |  |
+| POST | `/platform/organisations/{org_id}/initial-administrator-invitations` | operator session (platform cookie) |  | yes |  |
+| POST | `/platform/organisations/{org_id}/initial-administrator-invitations/{invitation_id}/resend` | operator session (platform cookie) |  | yes |  |
+| POST | `/platform/organisations/{org_id}/initial-administrator-invitations/{invitation_id}/revocation` | operator session (platform cookie) |  |  |  |
+| POST | `/platform/organisations/{org_id}/reactivation` | operator session (platform cookie) |  | yes | yes |
+| POST | `/platform/organisations/{org_id}/reactivation-requests` | operator session (platform cookie) |  | yes |  |
+| POST | `/platform/organisations/{org_id}/suspension` | operator session (platform cookie) |  | yes |  |
+| GET | `/readyz` | none |  |  |  |
+
+### Per role: the tenant routes each role can call (by the gates above)
+
+* **Orderer** (21 routes): `GET /clinic/consents/{consent_id}`, `POST /clinic/consents/{consent_id}/withdrawal`, `GET /clinic/orders`, `POST /clinic/orders`, `GET /clinic/orders/{order_id}`, `POST /clinic/orders/{order_id}/cancellation`, `POST /clinic/orders/{order_id}/placement`, `GET /clinic/patients`, `POST /clinic/patients`, `GET /clinic/patients/{patient_id}`, `GET /clinic/patients/{patient_id}/consents`, `POST /clinic/patients/{patient_id}/consents`, `GET /clinic/patients/{patient_id}/genome/chromosomes`, `GET /clinic/patients/{patient_id}/genome/chromosomes/{name}`, `GET /clinic/patients/{patient_id}/genome/map`, `GET /clinic/patients/{patient_id}/genome/map/{name}`, `GET /exceptions/orders/{order_id}`, `GET /exceptions/worklist`, `PATCH /exceptions/{exception_id}`, `GET /lab/samples`, `GET /lab/samples/{sample_id}`
+* **Lab technician** (9 routes): `GET /clinic/orders`, `GET /clinic/orders/{order_id}`, `GET /exceptions/orders/{order_id}`, `GET /exceptions/worklist`, `PATCH /exceptions/{exception_id}`, `POST /lab/orders/{order_id}/samples`, `GET /lab/samples`, `GET /lab/samples/{sample_id}`, `POST /lab/samples/{sample_id}/qc`
+* **Interpreter** (26 routes): `GET /clinic/consents/{consent_id}`, `GET /clinic/orders`, `GET /clinic/orders/{order_id}`, `GET /clinic/patients`, `GET /clinic/patients/{patient_id}`, `GET /clinic/patients/{patient_id}/consents`, `GET /clinic/patients/{patient_id}/genome/chromosomes`, `GET /clinic/patients/{patient_id}/genome/chromosomes/{name}`, `GET /clinic/patients/{patient_id}/genome/map`, `GET /clinic/patients/{patient_id}/genome/map/{name}`, `GET /exceptions/orders/{order_id}`, `GET /exceptions/worklist`, `PATCH /exceptions/{exception_id}`, `GET /lab/samples`, `GET /lab/samples/{sample_id}`, `GET /review/reports/{report_id}`, `POST /review/reports/{report_id}/concurrence`, `POST /review/reports/{report_id}/disagreement`, `GET /review/reports/{report_id}/disagreements`, `GET /review/reports/{report_id}/final-report-record`, `GET /review/reports/{report_id}/final-report/{kind}`, `POST /review/reports/{report_id}/presented-artifacts/verification`, `GET /review/reports/{report_id}/review-history`, `GET /review/reports/{report_id}/revision`, `GET /review/reports/{report_id}/signoff-state`, `POST /review/reports/{report_id}/submission`
+* **Approver** (38 routes): `POST /admin/reports/{report_id}/retraction`, `GET /clinic/consents/{consent_id}`, `GET /clinic/orders`, `GET /clinic/orders/{order_id}`, `GET /clinic/patients`, `GET /clinic/patients/{patient_id}`, `GET /clinic/patients/{patient_id}/consents`, `GET /clinic/patients/{patient_id}/genome/chromosomes`, `GET /clinic/patients/{patient_id}/genome/chromosomes/{name}`, `GET /clinic/patients/{patient_id}/genome/map`, `GET /clinic/patients/{patient_id}/genome/map/{name}`, `GET /exceptions/orders/{order_id}`, `GET /exceptions/worklist`, `PATCH /exceptions/{exception_id}`, `GET /lab/samples`, `GET /lab/samples/{sample_id}`, `POST /review/claims/{claim_id}/acknowledgement`, `POST /review/claims/{claim_id}/resolution`, `GET /review/final-report/renderer-status`, `GET /review/reports/{report_id}`, `POST /review/reports/{report_id}/approval`, `GET /review/reports/{report_id}/disagreements`, `POST /review/reports/{report_id}/final-report`, `GET /review/reports/{report_id}/final-report-record`, `GET /review/reports/{report_id}/final-report/{kind}`, `POST /review/reports/{report_id}/presented-artifacts`, `POST /review/reports/{report_id}/presented-artifacts/verification`, `POST /review/reports/{report_id}/release`, `POST /review/reports/{report_id}/return`, `GET /review/reports/{report_id}/review-history`, `GET /review/reports/{report_id}/revision`, `GET /review/reports/{report_id}/signoff-state`, `GET /review/retraction-notifications`, `POST /review/retraction-notifications/{notification_id}/events`, `GET /review/retraction-reviews`, `POST /review/retractions/{retraction_id}/review-assignment`, `POST /review/retractions/{retraction_id}/review-completion`, `GET /review/retractions/{retraction_id}/review-history`
+* **Administrator** (47 routes): `GET /admin/activity`, `GET /admin/invitations`, `POST /admin/invitations`, `POST /admin/invitations/{invitation_id}/resend`, `POST /admin/invitations/{invitation_id}/revocation`, `GET /admin/organisation`, `PATCH /admin/organisation`, `POST /admin/patient-logins/{patient_login_id}/disabled`, `POST /admin/patient-logins/{patient_login_id}/password`, `POST /admin/patient-logins/{patient_login_id}/unlock`, `POST /admin/patients/{patient_id}/logins`, `GET /admin/staff`, `POST /admin/tests`, `POST /admin/tests/{test_id}/retirement`, `GET /admin/users`, `POST /admin/users`, `GET /admin/users/{user_id}`, `PATCH /admin/users/{user_id}`, `POST /admin/users/{user_id}/disabled`, `POST /admin/users/{user_id}/mfa-enrolment-code`, `POST /admin/users/{user_id}/mfa-recovery/approve`, `POST /admin/users/{user_id}/mfa-recovery/request`, `POST /admin/users/{user_id}/password`, `POST /admin/users/{user_id}/password-reset-invitation`, `POST /admin/users/{user_id}/roles`, `DELETE /admin/users/{user_id}/roles/{role}`, `POST /admin/users/{user_id}/totp`, `POST /admin/users/{user_id}/unlock`, `GET /exceptions/orders/{order_id}`, `GET /exceptions/worklist`, `PATCH /exceptions/{exception_id}`, `GET /review/final-artifacts/reconciliation`, `GET /review/legal-holds`, `GET /review/reports/{report_id}`, `GET /review/reports/{report_id}/disagreements`, `GET /review/reports/{report_id}/final-report-record`, `GET /review/reports/{report_id}/final-report/{kind}`, `POST /review/reports/{report_id}/presented-artifacts/verification`, `GET /review/reports/{report_id}/retracted-final-report/{kind}`, `GET /review/reports/{report_id}/review-history`, `GET /review/reports/{report_id}/revision`, `GET /review/reports/{report_id}/signoff-state`, `GET /review/retraction-notifications`, `POST /review/retraction-notifications/{notification_id}/events`, `GET /review/retraction-reviews`, `POST /review/retractions/{retraction_id}/review-assignment`, `GET /review/retractions/{retraction_id}/review-history`
+* **Auditor** (24 routes): `GET /admin/audit`, `GET /clinic/consents/{consent_id}`, `GET /clinic/orders`, `GET /clinic/orders/{order_id}`, `GET /clinic/patients/{patient_id}/consents`, `GET /exceptions/orders/{order_id}`, `GET /exceptions/worklist`, `PATCH /exceptions/{exception_id}`, `GET /lab/samples`, `GET /lab/samples/{sample_id}`, `GET /review/final-artifacts/reconciliation`, `GET /review/legal-holds`, `GET /review/reports/{report_id}`, `GET /review/reports/{report_id}/disagreements`, `GET /review/reports/{report_id}/final-report-record`, `GET /review/reports/{report_id}/final-report/{kind}`, `POST /review/reports/{report_id}/presented-artifacts/verification`, `GET /review/reports/{report_id}/retracted-final-report/{kind}`, `GET /review/reports/{report_id}/review-history`, `GET /review/reports/{report_id}/revision`, `GET /review/reports/{report_id}/signoff-state`, `GET /review/retraction-notifications`, `GET /review/retraction-reviews`, `GET /review/retractions/{retraction_id}/review-history`
+* **Legal and Privacy** (4 routes): `GET /review/legal-holds`, `POST /review/legal-holds/{hold_id}/release-request`, `POST /review/legal-holds/{hold_id}/release-review`, `POST /review/reports/{report_id}/legal-holds`
+* **System** (3 routes): `GET /exceptions/orders/{order_id}`, `GET /exceptions/worklist`, `PATCH /exceptions/{exception_id}`
+* **Any staff session** (1 routes, no role gate): `GET /auth/me`
+* **No session** (11 routes): `GET /`, `POST /auth/activate/begin`, `POST /auth/activate/complete`, `POST /auth/activate/inspect`, `POST /auth/enrol-second-factor/begin`, `POST /auth/enrol-second-factor/complete`, `POST /auth/login`, `POST /auth/password-reset/complete`, `GET /healthz`, `POST /portal/login`, `GET /readyz`
+* **Patient session** (portal; out of scope of staff administration, 7 routes): `POST /portal/logout`, `GET /portal/me`, `GET /portal/me/reports`, `GET /portal/me/reports/{report_id}`, `GET /portal/me/tests`, `GET /portal/me/trends`, `POST /portal/password`
+
+<!-- END GENERATED: role matrix -->

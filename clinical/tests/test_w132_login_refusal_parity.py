@@ -599,7 +599,9 @@ class TestTheTwoRoutesNeverConsultEachOthersStore:
 
     def test_the_staff_handler_cannot_reach_patient_login(self):
         calls = self._attribute_calls(self._handlers()["/auth/login"])
-        assert "login" in calls, calls
+        # HOSPITAL ONBOARDING (migration 0024, WP4): the handler calls `login_resolving` (with an `org_id` that method IS `login`, same errors and
+        # timing); the row is extended to name it, and the prohibition below is unchanged.
+        assert "login_resolving" in calls, calls
         assert "patient_login" not in calls, (
             "the staff login handler consults patient_logins -- a caller could then tell a "
             "patient address from an address that does not exist, by timing"
@@ -644,7 +646,9 @@ class TestTheTwoRoutesNeverConsultEachOthersStore:
         assert "_create_system_session" not in called, called
         # The non-vacuity twin: the walk finds the calls that ARE there, so a
         # matcher that always returns an empty set cannot pass this.
-        assert {"login", "patient_login"} <= called, called
+        # (WP4, migration 0024: the staff route calls `login_resolving`, which delegates to `login` when an organisation is named; both routes still
+        # authenticate before they mint, and the new token routes mint only through `complete_invitation_activation`, which verifies the first code.)
+        assert {"login_resolving", "patient_login"} <= called, called
 
 
 class TestTheCookiesAreKeptApart:

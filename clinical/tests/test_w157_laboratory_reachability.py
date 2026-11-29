@@ -650,7 +650,8 @@ class TestThePremiseThisWaveMeasured:
             "create_reanalysis",
             "require_release",
             "create_amendment",
-            "verify_report_integrity",
+            # `verify_report_integrity` LEFT THIS LIST in the overnight sprint (RPT-01): `finalise_report` now calls it, so the
+            # final signed report is never generated for a report whose seal no longer verifies.
         ],
     )
     def test_the_stages_this_wave_stopped_still_have_no_production_caller(self, verb):
@@ -1756,6 +1757,9 @@ class TestTheRouteCensusGrewByExactlyTwo:
             # routes. Added for the same reason as every module above: the set is
             # what keeps the needle honest.
             "clinical/genome_endpoints.py",
+            # HOSPITAL ONBOARDING (migration 0024, WP4). THE ADMINISTRATOR'S INVITATION ROUTES -- a module that defines served routes, so it belongs in the set that
+            # keeps the needle honest (it reaches no `_release_report`, and the search below now proves that over this module too).
+            "clinical/onboarding_endpoints.py",
         }
         # The route census keeps that list honest: every served route is
         # defined in one of those eight. 23 at 44d624b; 26 from w162, which
@@ -1774,7 +1778,18 @@ class TestTheRouteCensusGrewByExactlyTwo:
         # both already in the set above, so the needle's search is not narrowed.
         # 58 from Milestone 2 Phase A: three read-only staff-directory GETs, on `admin_endpoints.py`, already in the set above.
         # 59: the static landing route `/` (anonymous, no dependency, no data), declared in app.py.
-        assert len(served_routes(app)) == 59, served_routes(app)
+        # 68 from the overnight sprint (RPT-06/21/11/01): nine routes, all on `review_endpoints.py`, already in the set above.
+        # 76 from the RPT-04 / RPT-01 follow-up: eight more routes, all on `review_endpoints.py`.
+        # 93 with AUTH-15 (mandatory second factor): five more routes (the two first-enrolment routes and three Administrator routes on
+        # `auth_endpoints.py` / `credential_endpoints.py`); the assertion below the count still covers every route module.
+        # 88 from the closure sprint (AUTH-14): seven credential-lifecycle routes (change own password, staff and patient;
+        # Administrator reset and unlock, staff and patient; Administrator creation of staff users; ending a user's sessions) on
+        # the new `credential_endpoints.py`. None of them reaches `_release_report` (the assertion below the count still proves it
+        # over every route module, this one included).
+        # 94 with RPT-13 (closure mission): the audit-only retracted-final-report read on `review_endpoints.py`, a module already in the set above.
+        # 107 with HOSPITAL ONBOARDING (migration 0024, WP4): thirteen routes (four token routes on `auth_endpoints.py`, nine Administrator routes on `admin_endpoints.py` and
+        # the new `onboarding_endpoints.py`), each declared by name in `test_w132_structural_guards.py::TestTheRouteCensus` (extended, never loosened).
+        assert len(served_routes(app)) == 107, served_routes(app)
         sites = {path for path, _ in _call_sites("_release_report")}
         assert sites & modules == set(), sites
         # The needle's single origin, proved rather than asserted.

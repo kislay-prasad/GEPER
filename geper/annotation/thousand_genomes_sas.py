@@ -142,6 +142,26 @@ def _rest_base() -> str:
     return CONFIG.api.ENSEMBL_REST_BASE.rstrip("/")
 
 
+# Ensembl serves GRCh37 from a separate host, not via a query parameter (the same routing `pipeline/clingen/utils.py` and
+# `pipeline/pvs1/lookup.py` use).
+_GRCH37_REST_BASE = "https://grch37.rest.ensembl.org"
+
+
+def _coordinate_rest_base(assembly: Optional[str]) -> str:
+    """
+    PIPE-08b (sibling of PIPE-06): the rsID-RESOLUTION call is a COORDINATE query, so it has to go to the host that holds the
+    sample's build. A GRCh37 coordinate sent to the GRCh38 host returns whichever variant sits at that number in GRCh38. Measured
+    on 22 verified GRCh37 queries (ten well-known rsIDs): 0 resolved to the right rsID, 21 to none, and 1 to a WRONG rsID
+    (TP53 17-7577121-G-A, rs121913343, came back as rs1246790916), whose population frequencies would then be shown as this
+    variant's. The rsID -> frequency call below is keyed by rsID, not by coordinate, so it needs no routing.
+    """
+    from pipeline.assembly_validator import canonical_assembly
+
+    if canonical_assembly(assembly) == "GRCh37":
+        return _GRCH37_REST_BASE
+    return _rest_base()
+
+
 def _get(url: str, params: Dict[str, Any]) -> Dict[str, Any]:
     """
     GET `url`, retrying transient failures -- same shape
@@ -188,7 +208,7 @@ def _get(url: str, params: Dict[str, Any]) -> Dict[str, Any]:
     raise ExternalAPIError(f"Ensembl request failed after {CONFIG.thousand_genomes_sas.MAX_RETRIES} attempts")
 
 
-def _resolve_rsid(chrom: str, pos: int, ref: str, alt: str) -> Optional[str]:
+def _resolve_rsid(chrom: str, pos: int, ref: str, alt: str, assembly: Optional[str] = None) -> Optional[str]:
     """
     Ensembl-only rsID resolution for a chrom:pos:ref:alt, used only when
     no `rsid_hint` was supplied (see this module's docstring for why
@@ -212,7 +232,7 @@ def _resolve_rsid(chrom: str, pos: int, ref: str, alt: str) -> Optional[str]:
     bare_chrom = chrom[3:] if chrom.lower().startswith("chr") else chrom
     if bare_chrom.upper() in ("M", "MT"):
         bare_chrom = "MT"
-    url = f"{_rest_base()}/overlap/region/human/{bare_chrom}:{pos}-{pos}"
+    url = f"{_coordinate_rest_base(assembly)}/overlap/region/human/{bare_chrom}:{pos}-{pos}"
     try:
         candidates = _get(url, {"feature": "variation", "content-type": "application/json"})
     except ExternalAPIError:
@@ -322,7 +342,7 @@ class ThousandGenomesSASLookup:
         rsid = rsid_hint
         try:
             if not rsid:
-                rsid = _resolve_rsid(variant.chrom, variant.pos, variant.ref, variant.alt)
+                rsid = _resolve_rsid(variant.chrom, variant.pos, variant.ref, variant.alt, assembly=assembly)
             if not rsid:
                 return {
                     "skipped": False,

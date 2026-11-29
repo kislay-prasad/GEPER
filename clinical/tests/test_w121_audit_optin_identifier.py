@@ -370,6 +370,9 @@ NO_RESOURCE_ID = {
     # A sweep, not an act on one resource: one run touches every due exception,
     # and the per-exception records are written by the methods it calls.
     "retry_scheduler",
+    # D-07: a whole-organisation integrity examination (it reads back every recorded final artefact), not an act on one resource; it
+    # returns a findings dict (not an identifier) and its audit row records COUNTS only, through a details builder.
+    "reconcile_final_artifacts",
     # ── result-set returns: a list of rows is not an identifier ──────────────
     "find_reanalyses",
     "find_interpretations_by_criteria",
@@ -405,6 +408,13 @@ NO_RESOURCE_ID = {
     "read_own_organisation",
     # A sweep returning a COUNT of requeued exceptions -- a number, not an id.
     "requeue_resolved_exceptions",
+    # MIGRATION 0024 / hospital onboarding (WP3, docs/review/ONBOARDING_DESIGN.md section 9): three more Administrator READS, each returning a page of rows or a
+    # dict of fields (a result set / a view, never an identifier), audited like their siblings above (actor, organisation, action, outcome; no payload). Every
+    # onboarding WRITE is declared `auditable=False, audit_denials_only=True` because the 0024 definer function writes the one success row itself, so none of
+    # them reaches this scan; `test_onb_dao_structural.py` pins that each of those carries the reason.
+    "list_invitations",
+    "read_organisation_profile",
+    "list_staff_directory",
 }
 
 

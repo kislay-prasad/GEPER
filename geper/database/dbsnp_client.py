@@ -50,7 +50,15 @@ from pipeline.variant_normalization import bare_spdi
 from pipeline.vcf_parser import Variant
 from utils.exceptions import ExternalAPIError
 from utils.logger import get_logger
-from utils.ncbi_eutils import lenient_json_loads, parse_retry_after, warn_if_placeholder_contact
+from utils.ncbi_eutils import (
+    ESEARCH_MAX_RECORDS,
+    ESUMMARY_BATCH_SIZE,
+    complete_esearch_idlist,
+    lenient_json_loads,
+    parse_retry_after,
+    validated_esummary_result,
+    warn_if_placeholder_contact,
+)
 from utils.service_health import HEALTH, is_transient_http_error
 
 logger = get_logger(__name__)
@@ -68,6 +76,21 @@ def _entrez_chrom(chrom: str) -> str:
     """
     bare = chrom[3:] if chrom.lower().startswith("chr") else chrom
     return "MT" if bare.upper() in ("M", "MT") else bare
+
+
+# Set after the first GRCh37 previous-assembly candidate is skipped as "could not check", so the INFO line is logged once.
+_PREV_ASSEMBLY_SKIP_LOGGED = False
+
+
+def _parse_chrpos_prev_assm(value: Any) -> Optional[int]:
+    """The 1-based GRCh37 position from esummary's `chrpos_prev_assm` (`chrom:pos`), or None when missing or malformed."""
+    if not isinstance(value, str):
+        return None
+    parts = value.strip().split(":")
+    if len(parts) != 2 or not parts[0] or not parts[1].isascii() or not parts[1].isdigit():
+        return None
+    pos = int(parts[1])
+    return pos if pos > 0 else None
 
 
 class DbSNPMatchStatus(str, enum.Enum):
@@ -190,7 +213,7 @@ class DbSNPClient:
                 "primary_record": None,
             }
 
-        candidates = self._esummary(uids, variant)
+        candidates = self._esummary(uids, variant, assembly)
         matched = [c for c in candidates if c.get("variant_match") is True]
 
         if matched:
@@ -246,8 +269,14 @@ class DbSNPClient:
         return min(matched_records, key=sort_key)
 
     @staticmethod
-    def _variant_match(entry: Dict[str, Any], variant: Variant) -> Optional[bool]:
+    def _variant_match(entry: Dict[str, Any], variant: Variant, assembly: Optional[str] = None) -> Optional[bool]:
         """
+        PIPE-08 (default OFF; see `config.DbSNPConfig` and docs/review/PIPE08_GRCH37_DBSNP_PROPOSAL.md): with
+        `CONFIG.dbsnp.GRCH37_PREV_ASSEMBLY_MATCH` ON and `assembly` a GRCh37 spelling (the same spellings
+        `_position_field` sends to the `POSITION_GRCH37` search, so the match rule always follows the field the
+        candidates were searched with), the entry is compared with `_variant_match_grch37_prev_assembly` instead. With the
+        flag OFF, or any other / unspecified / unrecognised assembly, everything below runs exactly as it always did.
+
         Whether one dbSNP esummary entry's allele(s) match the queried
         variant, checked on both ref/alt and genomic position -- same
         principle as `database/clinvar_client.py::ClinVarClient.
@@ -271,6 +300,8 @@ class DbSNPClient:
         `seq:0-based-pos:ref:alt` shape, so the same mismatches apply
         here).
         """
+        if DbSNPClient._prev_assembly_rule_active(assembly):
+            return DbSNPClient._variant_match_grch37_prev_assembly(entry, variant)
         spdi_field = entry.get("spdi")
         if not spdi_field:
             return None
@@ -290,6 +321,54 @@ class DbSNPClient:
             if bare_spdi(pos_1based, spdi_ref.upper(), spdi_alt.upper()) == query_bare:
                 return True
             if spdi_ref.upper() == ref and spdi_alt.upper() == alt and pos_1based == variant.pos:
+                return True
+        return False if checked_any else None
+
+    @staticmethod
+    def _prev_assembly_rule_active(assembly: Optional[str]) -> bool:
+        """True only with the PIPE-08 flag ON and a GRCh37 run (same spellings `_position_field` maps to POSITION_GRCH37)."""
+        return (
+            bool(CONFIG.dbsnp.GRCH37_PREV_ASSEMBLY_MATCH) and DbSNPClient._position_field(assembly) == "POSITION_GRCH37"
+        )
+
+    @staticmethod
+    def _variant_match_grch37_prev_assembly(entry: Dict[str, Any], variant: Variant) -> Optional[bool]:
+        """
+        GRCh37 allele+position match for one dbSNP esummary entry (PIPE-08; only reached with the flag ON on a GRCh37 run).
+
+        dbSNP's `spdi` field is on the current assembly (GRCh38), so a GRCh37 query position can never equal an SPDI
+        position. dbSNP's esummary carries the GRCh37 position separately in `chrpos_prev_assm` (`chrom:1-based-start`,
+        the start of the reference allele). This keeps each SPDI ref/alt string, places it at that GRCh37 position, and
+        compares its bare form with the query's bare form -- the same comparison `_variant_match` makes with the position
+        swapped. Needing both the allele strings AND the position to agree, a site whose GRCh37 reference base differs
+        from GRCh38's yields "no match", never a wrong attribution.
+
+        Returns None ("could not check", never a guess) when `spdi` or a well-formed `chrpos_prev_assm` is missing; the
+        first such skip in a process is logged once at INFO. `chrpos_prev_assm` is an NCBI response field, not a documented
+        contract: if it disappears every GRCh37 candidate becomes "could not check" and the stage reports `position_only`,
+        exactly as it does with the flag OFF.
+        """
+        global _PREV_ASSEMBLY_SKIP_LOGGED
+        spdi_field = entry.get("spdi")
+        prev_pos = _parse_chrpos_prev_assm(entry.get("chrpos_prev_assm"))
+        if not spdi_field or prev_pos is None:
+            if not _PREV_ASSEMBLY_SKIP_LOGGED:
+                _PREV_ASSEMBLY_SKIP_LOGGED = True
+                logger.info(
+                    "dbSNP GRCh37 previous-assembly match: skipping a candidate as 'could not check' "
+                    f"(uid {entry.get('uid')}: spdi={'present' if spdi_field else 'missing'}, "
+                    f"chrpos_prev_assm={entry.get('chrpos_prev_assm')!r}). Further skips in this process are not logged."
+                )
+            return None
+        query_bare = bare_spdi(variant.pos, variant.ref.upper(), variant.alt.upper())
+        checked_any = False
+        for spdi in str(spdi_field).split(","):
+            spdi = spdi.strip()
+            if spdi.count(":") < 3:
+                continue
+            checked_any = True
+            _, _, spdi_ref, spdi_alt = spdi.split(":", 3)
+            if bare_spdi(prev_pos, spdi_ref.upper(), spdi_alt.upper()) == query_bare:
                 return True
         return False if checked_any else None
 
@@ -315,28 +394,34 @@ class DbSNPClient:
             "db": self.db,
             "term": term,
             "retmode": "json",
-            # Was 5 when only `uids[0]` was ever read; now every
-            # candidate is fetched and allele-matched (see
-            # `lookup_variant`), so a busy locus needs real headroom to
-            # avoid truncating the correct rsID out of the candidate
-            # set entirely -- matches `ClinVarClient._esearch`'s retmax.
-            "retmax": 10,
+            # Was 5 when only `uids[0]` was ever read, then 10 read without checking `count`. The complete set
+            # is now requested and verified (`complete_esearch_idlist`): a truncated candidate list is reported
+            # as a failed lookup rather than silently dropping the correct rsID (EVD-17).
+            "retmax": ESEARCH_MAX_RECORDS,
             "tool": CONFIG.api.NCBI_TOOL_NAME,
             "email": CONFIG.api.NCBI_EMAIL,
         }
         if CONFIG.api.NCBI_API_KEY:
             params["api_key"] = CONFIG.api.NCBI_API_KEY
         payload = self._request_json(f"{self.eutils_base}/esearch.fcgi", params)
-        return payload.get("esearchresult", {}).get("idlist", [])
+        return complete_esearch_idlist(payload, source="DbSNPClient", database="dbSNP")
 
-    def _esummary(self, uids: List[str], variant: Variant) -> List[Dict[str, Any]]:
+    def _esummary(self, uids: List[str], variant: Variant, assembly: Optional[str] = None) -> List[Dict[str, Any]]:
         """
         Summary (including the `spdi` allele field `_variant_match`
         needs) for every candidate UID a positional esearch returned --
-        not just the one that used to be picked blindly. One batched
-        call, same shape as `database/clinvar_client.py::ClinVarClient.
-        _esummary`.
+        not just the one that used to be picked blindly. Batched like
+        `database/clinvar_client.py::ClinVarClient._esummary`, so a large (complete) candidate set stays within
+        URL limits.
         """
+        records: List[Dict[str, Any]] = []
+        for start in range(0, len(uids), ESUMMARY_BATCH_SIZE):
+            records.extend(self._esummary_batch(uids[start : start + ESUMMARY_BATCH_SIZE], variant, assembly))
+        return records
+
+    def _esummary_batch(
+        self, uids: List[str], variant: Variant, assembly: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
         params = {
             "db": self.db,
             "id": ",".join(uids),
@@ -347,20 +432,24 @@ class DbSNPClient:
         if CONFIG.api.NCBI_API_KEY:
             params["api_key"] = CONFIG.api.NCBI_API_KEY
         payload = self._request_json(f"{self.eutils_base}/esummary.fcgi", params)
-        result = payload.get("result", {})
+        # Error body / per-record error / short answer -> ExternalAPIError (EVD-17), not "no candidates".
+        result = validated_esummary_result(payload, uids, source="DbSNPClient", database="dbSNP")
         records = []
         for uid in result.get("uids", []):
             entry = result.get(uid, {})
-            records.append(
-                {
-                    "uid": uid,
-                    "rsid": f"rs{uid}",
-                    "spdi": entry.get("spdi"),
-                    "clinical_significance": entry.get("clinical_significance"),
-                    "genes": [g.get("name") for g in (entry.get("genes") or []) if isinstance(g, dict)],
-                    "variant_match": self._variant_match(entry, variant),
-                }
-            )
+            record = {
+                "uid": uid,
+                "rsid": f"rs{uid}",
+                "spdi": entry.get("spdi"),
+                "clinical_significance": entry.get("clinical_significance"),
+                "genes": [g.get("name") for g in (entry.get("genes") or []) if isinstance(g, dict)],
+                "variant_match": self._variant_match(entry, variant, assembly),
+            }
+            if self._prev_assembly_rule_active(assembly):
+                # dbSNP's GRCh37 position (`chrom:pos`): the input of the PIPE-08 rule, kept so the decision is auditable.
+                # Added only when the rule is active, so with the flag OFF (or any other build) records are unchanged.
+                record["chrpos_prev_assm"] = entry.get("chrpos_prev_assm")
+            records.append(record)
         return records
 
     def _fetch_variation_detail(self, rsid: str) -> Optional[Dict[str, Any]]:

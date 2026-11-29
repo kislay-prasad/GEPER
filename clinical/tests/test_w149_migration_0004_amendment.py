@@ -731,9 +731,13 @@ class TestConcurrentMigrationIsStillSafeWithFourMigrations:
 
     def test_two_runners_racing_from_empty_produce_one_history_and_one_schema(self):
         """
-        Exactly one runner applies the set; the other applies nothing. Asserted
-        on the RESULTS of both threads, not on the final state alone -- a final
-        state can be right while both runners believed they did the work.
+        Each migration is applied by EXACTLY ONE of the two runners, none twice,
+        none skipped. The runner lock is now taken PER MIGRATION, so the runners
+        may legitimately SPLIT the set (one applies the first migrations, the
+        other the rest); it is no longer true that one runner does all of it. The
+        forced-split ordering is pinned in test_rem_runner_ordering_and_retry.py.
+        Asserted on the RESULTS of both threads, not on the final state alone --
+        a final state can be right while both runners believed they did the work.
         """
         results = []
         errors = []
@@ -758,7 +762,12 @@ class TestConcurrentMigrationIsStillSafeWithFourMigrations:
                 definition = _constraint_def(connection, AMENDMENT_FK)
 
         assert not errors, errors
-        assert sorted(results) == [(), tuple(_on_disk_versions())], results
+        # THE RUNNER LOCK IS TAKEN PER MIGRATION (transaction-scoped, so it is correct behind a transaction pooler; see
+        # migrate._take_xact_lock), so two racing runners may SPLIT the set between them (one applies 1..N, the other the
+        # rest) instead of one applying everything. The invariant this row protects is unchanged: every migration is
+        # applied by EXACTLY ONE runner, none twice, none skipped.
+        applied = sorted(version for outcome in results for version in outcome)
+        assert applied == _on_disk_versions(), results
         assert [row[0] for row in history] == _on_disk_versions()
         assert definition == AMENDMENT_FK_DEF
 
@@ -1363,6 +1372,10 @@ class TestTheCatalogueSaysWhatTheBehaviourProved:
             "patient_sessions",
             "role_assignments",
             "sessions",
+            # MIGRATION 0024 (hospital onboarding): `staff_invitations` is keyed by `invitation_id` alone and no table refers to an invitation, so there is no
+            # foreign key a composite (org_id, invitation_id) key could anchor; its own foreign keys are all composite (org_id, user_id) into `users`
+            "staff_invitations",
+            "test_genes",  # gained org_id at migration 0013 (DBP-32); its key is still gene_id alone
             "totp_backup_codes",
         }, still_lacking
         # `tests` LEFT THIS LIST AT MIGRATION 0007, which gave it

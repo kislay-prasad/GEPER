@@ -42,7 +42,8 @@ WHAT IS NOT HERE:
     ELSE'S session, is still Administrator-gated and still has no route.
     So: no logout HERE, because a logout belongs with its principal's
     dependency, not with the login routes.
-  * NO `/auth/me`. The login response is a 204 and a cookie. Anything in the
+  * NO `/auth/me` ON THESE LOGIN ROUTES (IDN-21: a `GET /auth/me` does exist, in `clinical/endpoints.py`, on the session
+    router). The login response is a 204 and a cookie. Anything in the
     body that differed between principals would be a classification oracle,
     and there is no UI to need it.
   * NO NEW `_create_system_session` CALL SITE. The four stay four. Sessions
@@ -56,6 +57,7 @@ WHAT IS NOT HERE:
 
 from __future__ import annotations
 
+import functools
 import ipaddress
 import os
 import threading
@@ -66,20 +68,33 @@ from typing import Deque, Dict, Optional
 from collections import deque
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from pydantic import BaseModel
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from clinical.data_access import (
     AuthenticationError,
     ConfigurationError,
     DataAccess,
+    InvalidInvitationError,
+    InvalidPasswordError,
+    OnboardingConflictError,
+    OnboardingInputError,
+    OrganisationChoiceRequiredError,
+    SecondFactorEnrolmentRequiredError,
 )
-from clinical.endpoints import _SESSION_COOKIE, _anonymous_refusal, _get_data_access
+from clinical.endpoints import _SESSION_COOKIE, _anonymous_refusal, _get_auth_data_access
 from clinical.portal_endpoints import _PATIENT_SESSION_COOKIE
+from clinical.route_classes import NoEchoRoute
 
-router = APIRouter(tags=["authentication"])
+# `route_class=NoEchoRoute` (WP4): a malformed request to a login or enrolment route is answered WITHOUT the pydantic `input` echo, which for an over-long
+# `password` field sent the password back in the 422 (and, for a `missing` field, the whole body).
+router = APIRouter(tags=["authentication"], route_class=NoEchoRoute)
 
 
 # ─── the request bodies ──────────────────────────────────────────────────────
+#
+# HOSPITAL ONBOARDING (migration 0024, WP4): STAFF LOGIN NO LONGER NEEDS `org_id` (it is optional, see `StaffLoginRequest`); the paragraph below
+# records why it used to be required and still is for the PATIENT login, the enrolment routes and the legacy path.
 #
 # `org_id` IS EXPLICIT, AND IT IS THE ONE OPEN RULING IN THIS FILE. An email
 # is unique only WITHIN an organisation (`users_org_email_unique`,
@@ -101,16 +116,24 @@ class StaffLoginRequest(BaseModel):
     """
     `totp_code` is passed straight through to `DataAccess.login`, which uses
     it only when the account has a `totp_secret`. THIS IS NOT A CLAIM THAT MFA
-    IS AVAILABLE: nothing in this repository can enrol anybody (there is no
-    `SecretCipher` implementation and `enrol_totp` has no non-test caller).
+    IS AVAILABLE. IDN-21 CORRECTION: this sentence described an earlier state. A `SecretCipher` implementation now
+    exists (`FernetSecretCipher`, `data_access.py`) and `enrol_totp` has an Administrator route
+    (`admin_endpoints.py`, `/users/{user_id}/totp`). Whether a given deployment can enrol anybody still depends on a
+    cipher key being configured.
     The field exists so that an account enrolled by some other means can still
     log in, not to advertise a feature.
     """
 
-    email: str
-    org_id: uuid.UUID
-    password: str
-    totp_code: Optional[str] = None
+    # AUTH-06: bounded. The submitted address is written to the append-only audit log on a failed login (and an unauthenticated
+    # caller can name any organisation), so an unbounded string was an unbounded, undeletable write. 320 = the RFC 5321 maximum.
+    email: str = Field(max_length=320)
+    # HOSPITAL ONBOARDING (migration 0024, docs/review/ONBOARDING_DESIGN.md 2c / WP4). `org_id` is now OPTIONAL. Absent, the organisation is
+    # resolved from the verified account (`DataAccess.login_resolving`); present, it is the legacy path, unchanged. It is the ONE organisation
+    # identifier a client may send to the service, it is never trusted without the password proof, and a person with accounts in two
+    # organisations is told so (409 `organisation_choice_required`) only AFTER the password opened both.
+    org_id: Optional[uuid.UUID] = None
+    password: str = Field(max_length=1024)
+    totp_code: Optional[str] = Field(default=None, max_length=32)
 
 
 class PatientLoginRequest(BaseModel):
@@ -118,9 +141,9 @@ class PatientLoginRequest(BaseModel):
     `data_access.py`'s patient-authentication header explains why patient MFA
     is a ruling and not an omission, and this wave does not make it."""
 
-    email: str
+    email: str = Field(max_length=320)  # AUTH-06
     org_id: uuid.UUID
-    password: str
+    password: str = Field(max_length=1024)
 
 
 # ─── the in-process login throttle ───────────────────────────────────────────
@@ -139,14 +162,16 @@ class _InProcessLoginThrottle:
     ║    NOT hold across workers and it does NOT hold across replicas.      ║
     ║  * IT RESETS ON RESTART. A deploy, a crash or an OOM kill clears      ║
     ║    every window. An attacker who can induce a restart clears it too.  ║
-    ║  * IT TRUSTS THE SOCKET AND ONLY THE SOCKET. `X-Forwarded-For` is     ║
-    ║    deliberately NOT read: nothing in this repository validates it, so ║
-    ║    reading it would let any caller forge the key and become           ║
-    ║    unlimited. The consequence is the other error: behind a reverse    ║
-    ║    proxy every request appears to come from the proxy, so the limit   ║
-    ║    becomes a GLOBAL cap on login attempts rather than a per-client    ║
-    ║    one. Whoever puts a proxy in front of this service must decide     ║
-    ║    which of the two is wanted; the choice is not made here.           ║
+    ║  * IT TRUSTS THE SOCKET, AND `X-Forwarded-For` ONLY FROM PROXIES THE  ║
+    ║    OPERATOR HAS NAMED (founder decision, AUTH-02). Out of the box     ║
+    ║    nothing is trusted: the header is ignored and the key is the       ║
+    ║    socket peer, so behind a reverse proxy the limit is a GLOBAL cap.  ║
+    ║    Set CLINICAL_TRUSTED_PROXIES (comma-separated addresses or CIDR    ║
+    ║    networks) and, for a request whose peer is one of them, the key    ║
+    ║    is the rightmost `X-Forwarded-For` hop that is NOT itself a        ║
+    ║    trusted proxy. A request from any other peer, or with a header     ║
+    ║    that is missing or malformed, is keyed on the peer as before: a    ║
+    ║    caller cannot choose its own key.                                  ║
     ║  * IT IS NOT A RATE LIMITER FOR THE SERVICE. It guards the two login  ║
     ║    routes. Nothing else is throttled.                                 ║
     ║  * IPv6 IS KEYED PER ADDRESS, not per /64, so a caller with a routed  ║
@@ -236,12 +261,23 @@ class _InProcessLoginThrottle:
 
 
 def _int_env(name: str, default: int) -> int:
+    """
+    OPS-N11. Unset or empty -> the default. A value that is SET but is not a positive integer used to fall back to the default
+    silently, so an operator who typed `CLINICAL_LOGIN_MAX_ATTEMPTS_PER_WINDOW=5O` (or 0, or -1) believed a tighter login limit
+    was in force while the default ran. It now refuses to start, naming the variable (never echoing a secret: these are limits).
+    """
     raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
     try:
         value = int(raw)
     except ValueError:
-        return default
-    return value if value > 0 else default
+        raise ValueError(
+            f"{name}={raw!r} is not a whole number; set a positive integer or unset it to use {default}."
+        ) from None
+    if value <= 0:
+        raise ValueError(f"{name}={value} must be a positive integer; set one or unset it to use {default}.")
+    return value
 
 
 # Ten attempts per source per minute. Chosen against the lockout policy rather
@@ -255,10 +291,71 @@ _LOGIN_THROTTLE = _InProcessLoginThrottle(
 )
 
 
-def _throttle_source(request: Request) -> str:
-    """The socket peer, or a constant when there is none. NOT a header."""
+_TRUSTED_PROXIES_ENV = "CLINICAL_TRUSTED_PROXIES"
+
+
+@functools.lru_cache(maxsize=16)
+def _parse_trusted_proxies(raw: str) -> tuple:
+    """The networks named by a comma-separated list. An entry that is not an address or network is DROPPED (trusting fewer
+    proxies is the safe direction), never guessed at."""
+    networks = []
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            network = ipaddress.ip_network(part, strict=False)
+        except ValueError:
+            continue
+        if network.prefixlen == 0 or network.network_address.is_unspecified:
+            # VF-07 / B8: "every peer is a proxy" is never believed here, whatever the configuration says (start-up and /readyz
+            # also refuse it by name: clinical/trusted_proxies.py).
+            continue
+        networks.append(network)
+    return tuple(networks)
+
+
+def _trusted_proxy_networks() -> tuple:
+    return _parse_trusted_proxies(os.environ.get(_TRUSTED_PROXIES_ENV, ""))
+
+
+def _effective_client_host(request: Request) -> Optional[str]:
+    """
+    The address attributed to the caller (founder decision, AUTH-02: trust only explicitly configured proxies).
+
+    With no `CLINICAL_TRUSTED_PROXIES` configured, or when the socket peer is NOT one of them, this is the socket peer and
+    `X-Forwarded-For` is not read at all. When the peer IS a configured proxy, the header is read from the right: each hop
+    that is itself a trusted proxy is skipped, and the first hop that is not is the client. A missing or malformed header
+    (or one whose hops are all trusted proxies) falls back to the peer, never to a guess, so a caller cannot choose the
+    address it is attributed to by writing to the header.
+    """
     client = request.client
-    return client.host if client and client.host else "unknown"
+    peer = client.host if client and client.host else None
+    networks = _trusted_proxy_networks()
+    if not networks or peer is None:
+        return peer
+    try:
+        peer_ip = ipaddress.ip_address(peer)
+    except ValueError:
+        return peer
+    if not any(peer_ip in network for network in networks):
+        return peer
+    header = request.headers.get("x-forwarded-for")
+    if not header:
+        return peer
+    for hop in reversed([h.strip() for h in header.split(",")]):
+        try:
+            hop_ip = ipaddress.ip_address(hop)
+        except ValueError:
+            return peer
+        if not any(hop_ip in network for network in networks):
+            return str(hop_ip)
+    return peer
+
+
+def _throttle_source(request: Request) -> str:
+    """The attributed client address (see `_effective_client_host`), or a constant when there is none."""
+    return _effective_client_host(request) or "unknown"
 
 
 def _rate_limit_login(request: Request) -> None:
@@ -289,7 +386,7 @@ def _rate_limit_login(request: Request) -> None:
 # ─── the cookie ──────────────────────────────────────────────────────────────
 
 
-def _set_session_cookie(response: Response, name: str, session_id: uuid.UUID, path: str) -> None:
+def _set_session_cookie(response: Response, name: str, session_id: object, path: str) -> None:
     """
     THE ONLY PLACE IN THIS REPOSITORY THAT SETS A COOKIE, and before w132
     there was none at all — `set_cookie` occurred zero times in the whole
@@ -339,20 +436,21 @@ def _set_session_cookie(response: Response, name: str, session_id: uuid.UUID, pa
 
 def _client_ip(request: Request) -> Optional[str]:
     """
-    The socket peer, if it is an IP address; otherwise None.
+    The attributed client address (`_effective_client_host`: the socket peer, or the forwarded client when the peer is a
+    configured trusted proxy), if it is an IP address; otherwise None.
 
     `sessions.ip_address` and `patient_sessions.ip_address` are INET, so a
     non-address peer name (a unix socket, a test client) must not be handed
-    to the INSERT. NOT read from `X-Forwarded-For`: nothing validates that
-    header here, so trusting it would let any caller write a chosen address
-    into the session and audit records — poisoning exactly the attribution
-    those columns exist to provide.
+    to the INSERT. `X-Forwarded-For` is read ONLY from a configured trusted
+    proxy (founder decision, AUTH-02): from anybody else it would let any
+    caller write a chosen address into the session and audit records,
+    poisoning exactly the attribution those columns exist to provide.
     """
-    client = request.client
-    if client is None or not client.host:
+    host = _effective_client_host(request)
+    if not host:
         return None
     try:
-        return str(ipaddress.ip_address(client.host))
+        return str(ipaddress.ip_address(host))
     except ValueError:
         return None
 
@@ -396,6 +494,18 @@ def _refuse_uniformly(call):
     """
     try:
         return call()
+    except SecondFactorEnrolmentRequiredError:
+        # AUTH-15: raised only after the password (and every earlier refusal) passed, so this answer tells nothing to anyone who
+        # does not hold the password. No session, no cookie; the person is told to enrol.
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="second_factor_enrolment_required",
+        )
+    except OrganisationChoiceRequiredError:
+        # HOSPITAL ONBOARDING (2c). Raised by `login_resolving` ONLY after the password was proven for accounts in more than one active
+        # organisation, so (like the two answers above) it discloses nothing to anyone who does not hold the password. The staff-login handler
+        # turns it into the 409 body; it must not be flattened into the generic refusal here.
+        raise
     except (AuthenticationError, ConfigurationError):
         raise _anonymous_refusal()
     except HTTPException:
@@ -407,18 +517,23 @@ def _refuse_uniformly(call):
 @router.post(
     "/auth/login",
     status_code=status.HTTP_204_NO_CONTENT,
-    summary="Authenticate a STAFF user and open a session",
+    summary="Authenticate a STAFF user and open a session (the organisation is optional)",
     responses={
         204: {"description": "Authenticated; the session cookie is set"},
-        401: {"description": "Authentication failed"},
+        401: {"description": "Authentication failed (any reason: one generic answer)"},
+        403: {"description": "`second_factor_enrolment_required`: the password was right but the account has no second factor"},
+        409: {
+            "description": "`organisation_choice_required` (body also carries `organisations`): the SAME password opened accounts in "
+            "several organisations; send `org_id` of one of them. Raised only after the password was proven"
+        },
         429: {"description": "Too many login attempts from this source"},
     },
 )
-async def staff_login(
+def staff_login(
     payload: StaffLoginRequest,
     request: Request,
     _throttle: None = Depends(_rate_limit_login),
-    dao: DataAccess = Depends(_get_data_access),
+    dao: DataAccess = Depends(_get_auth_data_access),
 ) -> Response:
     """
     Authenticate against `users` and mint a `sessions` row.
@@ -428,21 +543,127 @@ async def staff_login(
     accounts, because anything that did would be a classification oracle on a
     route anybody can call. A 204 and a `Set-Cookie` is the whole answer.
 
-    This handler calls `DataAccess.login` and nothing else. It does not, and
-    must not, consult `patient_logins`.
+    This handler calls `DataAccess.login_resolving` and nothing else (WP4: with an `org_id` that method IS `login`, with the same errors, audit row
+    and timing; without one it resolves the organisation from the verified account, always spending exactly three bcrypt verifications). It does
+    not, and must not, consult `patient_logins`.
+
+    THE ONE DIFFERENTIATED ANSWER BESIDES 403 `second_factor_enrolment_required` is 409 `organisation_choice_required`, and both are produced
+    only AFTER the password verified: unknown address, wrong password, locked or disabled account, system account and a pending / suspended
+    organisation are the one generic 401, byte for byte. No cookie is set on a 409.
     """
+    try:
+        session = _refuse_uniformly(
+            lambda: dao.login_resolving(
+                payload.email,
+                payload.password,
+                payload.org_id,
+                payload.totp_code,
+                ip_address=_client_ip(request),
+                user_agent=request.headers.get("user-agent"),
+            )
+        )
+    except OrganisationChoiceRequiredError as choice:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "detail": "organisation_choice_required",
+                "organisations": [{"org_id": str(o["org_id"]), "name": o["name"]} for o in choice.organisations],
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    _set_session_cookie(response, _SESSION_COOKIE, session.token or session.session_id, path="/")
+    return response
+
+
+class EnrolBeginRequest(BaseModel):
+    """AUTH-15 step 1 of the first enrolment: the same three identifiers as login plus the Administrator-issued one-time code."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(max_length=320)
+    org_id: uuid.UUID
+    password: str = Field(max_length=1024)
+    enrolment_code: str = Field(max_length=256)
+
+
+class EnrolBeginResponse(BaseModel):
+    """The secret and backup codes are returned ONCE (never stored in readable form); `ticket` is sent back unchanged to complete."""
+
+    secret: str
+    provisioning_uri: str
+    backup_codes: list[str]
+    ticket: str
+
+
+class EnrolCompleteRequest(EnrolBeginRequest):
+    ticket: str = Field(max_length=4096)
+    totp_code: str = Field(max_length=64)
+    new_password: Optional[str] = Field(default=None, max_length=1024)
+
+
+@router.post(
+    "/auth/enrol-second-factor/begin",
+    response_model=EnrolBeginResponse,
+    summary="Begin the secure first enrolment of a staff member's second factor (password + one-time enrolment code)",
+    responses={
+        200: {"description": "The secret, backup codes and ticket; nothing is stored and no session is opened"},
+        401: {"description": "Authentication failed (any reason: one generic answer)"},
+        429: {"description": "Too many attempts from this source"},
+    },
+)
+def begin_second_factor_enrolment(
+    payload: EnrolBeginRequest,
+    request: Request,
+    _throttle: None = Depends(_rate_limit_login),
+    dao: DataAccess = Depends(_get_auth_data_access),
+) -> EnrolBeginResponse:
+    """AUTH-15. Every refusal is the one generic 401 (the same discipline as login), counted toward the account's lockout."""
+    begun = _refuse_uniformly(
+        lambda: dao.begin_second_factor_enrolment(
+            payload.email, payload.org_id, payload.password, payload.enrolment_code, ip_address=_client_ip(request)
+        )
+    )
+    return EnrolBeginResponse(
+        secret=begun.secret,
+        provisioning_uri=begun.provisioning_uri,
+        backup_codes=begun.backup_codes,
+        ticket=begun.ticket,
+    )
+
+
+@router.post(
+    "/auth/enrol-second-factor/complete",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Complete the first enrolment with the first authenticator code; opens the session",
+    responses={
+        204: {"description": "Enrolled; the session cookie is set (this session has proved the second factor)"},
+        401: {"description": "Authentication failed (any reason: one generic answer)"},
+        429: {"description": "Too many attempts from this source"},
+    },
+)
+def complete_second_factor_enrolment(
+    payload: EnrolCompleteRequest,
+    request: Request,
+    _throttle: None = Depends(_rate_limit_login),
+    dao: DataAccess = Depends(_get_auth_data_access),
+) -> Response:
+    """AUTH-15. The ONLY way a first factor becomes active and the only session this flow opens."""
     session = _refuse_uniformly(
-        lambda: dao.login(
+        lambda: dao.complete_second_factor_enrolment(
             payload.email,
             payload.org_id,
             payload.password,
+            payload.enrolment_code,
+            payload.ticket,
             payload.totp_code,
+            new_password=payload.new_password,
             ip_address=_client_ip(request),
             user_agent=request.headers.get("user-agent"),
         )
     )
     response = Response(status_code=status.HTTP_204_NO_CONTENT)
-    _set_session_cookie(response, _SESSION_COOKIE, session.session_id, path="/")
+    _set_session_cookie(response, _SESSION_COOKIE, session.token or session.session_id, path="/")
     return response
 
 
@@ -456,11 +677,11 @@ async def staff_login(
         429: {"description": "Too many login attempts from this source"},
     },
 )
-async def patient_login(
+def patient_login(
     payload: PatientLoginRequest,
     request: Request,
     _throttle: None = Depends(_rate_limit_login),
-    dao: DataAccess = Depends(_get_data_access),
+    dao: DataAccess = Depends(_get_auth_data_access),
 ) -> Response:
     """
     Authenticate against `patient_logins` and mint a `patient_sessions` row.
@@ -488,5 +709,273 @@ async def patient_login(
         )
     )
     response = Response(status_code=status.HTTP_204_NO_CONTENT)
-    _set_session_cookie(response, _PATIENT_SESSION_COOKIE, session.session_id, path="/portal")
+    _set_session_cookie(response, _PATIENT_SESSION_COOKIE, session.token or session.session_id, path="/portal")
     return response
+
+
+# ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+# HOSPITAL ONBOARDING (migration 0024, design docs/review/ONBOARDING_DESIGN.md 2d / 2g / 9, work package WP4): THE UNAUTHENTICATED TOKEN ROUTES
+#
+#   POST /auth/activate/inspect         the one-time invitation token  -> who is inviting you, to what          (read-only)
+#   POST /auth/activate/begin           token + the password the person CHOSE -> authenticator secret, backup codes, ticket (writes NOTHING)
+#   POST /auth/activate/complete        token + password + ticket + the FIRST authenticator code -> account, factor, roles, session (204 + cookie)
+#   POST /auth/password-reset/complete  the one-time reset token + the new password the person chose -> 204 (every session of the user ends)
+#
+# THE TOKEN IS THE CREDENTIAL, so these four routes are the unauthenticated surface of the onboarding feature and follow the login discipline:
+#   * ONE ANSWER for every refusal about a token or ticket: 400 `invalid_or_expired_invitation` (unknown, used, revoked, expired, malformed,
+#     wrong purpose, suspended organisation, bad ticket, wrong first code). The data layer already collapses them and audits the stage;
+#     this module adds no second answer. The body never carries the token, the address, the organisation or a reason.
+#   * THROTTLED per source, like login (own window, same limits and variables), BEFORE any database connection is opened.
+#   * NO ORGANISATION, ROLE OR ACTOR IN THE REQUEST. The organisation, the roles and the inviter are read from the invitation ROW; a body that
+#     names one is a 422 (`extra="forbid"`). So an invitee cannot choose their role and a token cannot be used to reach another organisation.
+#   * THE PASSWORD IS THE PERSON'S OWN (AUTH-14 policy, with the address and organisation name as context) and nobody else ever knows it;
+#     `password_reset_required` is never needed. The second factor is MANDATORY: no account exists until the first authenticator code
+#     verified, so there is no session without a factor.
+#   * ONE-TIME SECRETS ARE NEVER CACHED: every response here carries `Cache-Control: no-store`. The token appears in no URL (it travels in the
+#     JSON body; a UI should keep it in the URL FRAGMENT, which no log or Referer sees) and in no log line, audit row or error body: the 422
+#     of a malformed request is built WITHOUT the pydantic `input` echo (`clinical.route_classes.NoEchoRoute`), because that echo includes the whole body.
+# ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+
+_MAX_TOKEN_CHARS = 256  # a token is 43 characters; the bound only keeps a hostile body from being a large write or a large echo
+_MAX_TICKET_CHARS = 8192  # the data layer's own ceiling for a sealed ticket
+_NO_STORE = {"Cache-Control": "no-store"}
+
+# The activation window is its OWN counter (an activation is three calls from one source, and a clinic behind one address activates several
+# people), with the SAME limits and the SAME variables as login (no new operator setting): ten attempts per source per minute by default.
+_ACTIVATION_THROTTLE = _InProcessLoginThrottle(
+    max_attempts=_int_env("CLINICAL_LOGIN_MAX_ATTEMPTS_PER_WINDOW", 10),
+    window_seconds=_int_env("CLINICAL_LOGIN_WINDOW_SECONDS", 60),
+    max_tracked_sources=_int_env("CLINICAL_LOGIN_MAX_TRACKED_SOURCES", 4096),
+)
+
+
+def _rate_limit_activation(request: Request) -> None:
+    """FastAPI dependency, declared FIRST on the four token routes (like `_rate_limit_login`): a refused request opens no connection."""
+    retry_after = _ACTIVATION_THROTTLE.check(_throttle_source(request))
+    if retry_after is None:
+        return
+    raise HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail="Too many attempts. Try again shortly.",
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
+def onboarding_refusal(exc: Exception) -> Optional[JSONResponse]:
+    """
+    The ONE mapping of the data layer's onboarding vocabulary to HTTP (design 9.1), shared by the token routes and the Administrator routes. By
+    CLASS first, then by `reason` (a stable token, never database text): 400 `invalid_or_expired_invitation`; 422 for input the layer refused; 409
+    for a conflict with the state of the organisation (429 when the database said rate-limited); `LastAdministratorError` is a conflict too
+    (`last_administrator`) and is tested BEFORE `ValueError` by every caller. None for anything else, which the caller handles (or lets be a 500).
+    """
+    if isinstance(exc, InvalidInvitationError):
+        return JSONResponse(status_code=400, content={"detail": "invalid_or_expired_invitation"}, headers=_NO_STORE)
+    if isinstance(exc, OnboardingConflictError):
+        code = 429 if exc.sqlstate == "54000" else 409
+        return JSONResponse(status_code=code, content={"detail": exc.reason}, headers=_NO_STORE)
+    if isinstance(exc, OnboardingInputError):
+        return JSONResponse(status_code=422, content={"detail": exc.reason}, headers=_NO_STORE)
+    return None
+
+
+def _activation_refusal(exc: Exception) -> JSONResponse:
+    """The answer to a refused token route. Every token / ticket / first-code cause is the SAME 400 (the data layer collapsed them already)."""
+    mapped = onboarding_refusal(exc)
+    if mapped is not None:
+        return mapped
+    if isinstance(exc, InvalidPasswordError):
+        # The text names the AUTH-14 rule that was broken ("at least 12 characters", "too common", "contains your address"); it never contains
+        # the password. Reached only AFTER the token was found valid, so it tells nobody without a live token anything.
+        return JSONResponse(
+            status_code=422, content={"detail": "password_policy_refused", "message": str(exc)}, headers=_NO_STORE
+        )
+    if isinstance(exc, ConfigurationError):
+        # No cipher / verifier: a deployment problem, answered the same for every token (the data layer checks it before the token), and
+        # reported precisely by /readyz. NOT a 500 with a stack and NOT the "invalid invitation" that would send a person with a good token away.
+        return JSONResponse(status_code=503, content={"detail": "service_unavailable"}, headers={"Retry-After": "30", **_NO_STORE})
+    if isinstance(exc, ValueError):
+        return JSONResponse(status_code=422, content={"detail": "invalid_input"}, headers=_NO_STORE)
+    raise exc
+
+
+# A router of its own so that the route class applies to these four routes and to no other; it is merged into `router` at the bottom, so the
+# application mounts it through the one `auth_router` it already mounts.
+_token_router = APIRouter(tags=["activation"], route_class=NoEchoRoute)
+
+
+class ActivationInspectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(max_length=_MAX_TOKEN_CHARS)
+
+
+class ActivationInspection(BaseModel):
+    """What the activation page may show BEFORE the person has chosen anything: no organisation id, no invitation id, no hash."""
+
+    org_name: str
+    email: str
+    purpose: str
+    roles: list[str]
+    expires_at: str
+
+
+class ActivationBeginRequest(ActivationInspectRequest):
+    password: str = Field(max_length=1024)
+    full_name: Optional[str] = Field(default=None, max_length=200)
+
+
+class ActivationBeginResponse(BaseModel):
+    """The secret and the eight backup codes appear HERE ONLY (nothing is stored until `complete`); `ticket` is sent back unchanged."""
+
+    secret: str
+    provisioning_uri: str
+    backup_codes: list[str]
+    ticket: str
+    email: str
+    org_name: str
+    purpose: str
+    expires_at: Optional[str] = None
+
+
+class ActivationCompleteRequest(ActivationBeginRequest):
+    ticket: str = Field(max_length=_MAX_TICKET_CHARS)
+    totp_code: str = Field(max_length=64)
+
+
+class PasswordResetCompleteRequest(ActivationInspectRequest):
+    new_password: str = Field(max_length=1024)
+
+
+@_token_router.post(
+    "/auth/activate/inspect",
+    response_model=ActivationInspection,
+    summary="Look at an invitation before activating it (the token is the credential)",
+    responses={
+        200: {"description": "Organisation name, address, purpose, proposed roles and expiry of a live invitation"},
+        400: {"description": "`invalid_or_expired_invitation`: unknown, used, revoked, expired, malformed or unusable (one answer)"},
+        422: {"description": "The request body is malformed (no value is echoed)"},
+        429: {"description": "Too many attempts from this source"},
+    },
+)
+def inspect_activation(
+    payload: ActivationInspectRequest,
+    _throttle: None = Depends(_rate_limit_activation),
+    dao: DataAccess = Depends(_get_auth_data_access),
+) -> Response:
+    """`DataAccess.inspect_invitation`, and nothing else. Read-only; a SHA-256 lookup, so every refusal costs the same."""
+    try:
+        seen = dao.inspect_invitation(payload.token)
+    except (InvalidInvitationError, ConfigurationError, ValueError) as exc:
+        return _activation_refusal(exc)
+    body = ActivationInspection(
+        org_name=seen.org_name,
+        email=seen.email,
+        purpose=seen.purpose,
+        roles=list(seen.roles),
+        expires_at=seen.expires_at.isoformat(),
+    )
+    return JSONResponse(status_code=200, content=body.model_dump(), headers=_NO_STORE)
+
+
+@_token_router.post(
+    "/auth/activate/begin",
+    response_model=ActivationBeginResponse,
+    summary="Activation step 1: the person's chosen password is checked and the authenticator secret is generated (nothing is stored)",
+    responses={
+        200: {"description": "Secret, provisioning URI, eight backup codes and a sealed ticket; shown once; `Cache-Control: no-store`"},
+        400: {"description": "`invalid_or_expired_invitation` (one answer for every token cause)"},
+        422: {"description": "`password_policy_refused` (with the rule that was broken) or a malformed request"},
+        429: {"description": "Too many attempts from this source"},
+    },
+)
+def begin_activation(
+    payload: ActivationBeginRequest,
+    request: Request,
+    _throttle: None = Depends(_rate_limit_activation),
+    dao: DataAccess = Depends(_get_auth_data_access),
+) -> Response:
+    """`DataAccess.begin_invitation_activation`, and nothing else. The roles are not an input: they are read from the invitation row later."""
+    try:
+        begun = dao.begin_invitation_activation(
+            payload.token, payload.password, payload.full_name, ip_address=_client_ip(request)
+        )
+    except (InvalidInvitationError, InvalidPasswordError, ConfigurationError, ValueError) as exc:
+        return _activation_refusal(exc)
+    body = ActivationBeginResponse(
+        secret=begun.secret,
+        provisioning_uri=begun.provisioning_uri,
+        backup_codes=list(begun.backup_codes),
+        ticket=begun.ticket,
+        email=begun.email,
+        org_name=begun.org_name,
+        purpose=begun.purpose,
+        expires_at=begun.expires_at.isoformat() if begun.expires_at is not None else None,
+    )
+    return JSONResponse(status_code=200, content=body.model_dump(), headers=_NO_STORE)
+
+
+@_token_router.post(
+    "/auth/activate/complete",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Activation step 2: the first authenticator code is verified, the account is created and a session is opened",
+    responses={
+        204: {"description": "Account, second factor and roles exist, the invitation is consumed; the session cookie is set"},
+        400: {"description": "`invalid_or_expired_invitation` (unknown, used, revoked, expired, bad ticket, wrong first code: one answer)"},
+        409: {"description": "`user_email_in_use`: the address became an account of this organisation meanwhile"},
+        422: {"description": "`password_policy_refused` or a malformed request"},
+        429: {"description": "Too many attempts from this source"},
+    },
+)
+def complete_activation(
+    payload: ActivationCompleteRequest,
+    request: Request,
+    _throttle: None = Depends(_rate_limit_activation),
+    dao: DataAccess = Depends(_get_auth_data_access),
+) -> Response:
+    """
+    `DataAccess.complete_invitation_activation`, and nothing else. THE ONLY ROUTE THAT TURNS AN INVITATION INTO AN ACCOUNT, and it opens the session
+    exactly as login does (`Set-Cookie`, empty body). The organisation of the session is the invitation's, never the request's.
+    """
+    try:
+        result = dao.complete_invitation_activation(
+            payload.token,
+            payload.password,
+            payload.ticket,
+            payload.totp_code,
+            payload.full_name,
+            ip_address=_client_ip(request),
+            user_agent=request.headers.get("user-agent"),
+        )
+    except (InvalidInvitationError, OnboardingConflictError, InvalidPasswordError, ConfigurationError, ValueError) as exc:
+        return _activation_refusal(exc)
+    response = Response(status_code=status.HTTP_204_NO_CONTENT, headers=_NO_STORE)
+    _set_session_cookie(response, _SESSION_COOKIE, result.session.token or result.session.session_id, path="/")
+    return response
+
+
+@_token_router.post(
+    "/auth/password-reset/complete",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Set a new password with the one-time reset token an Administrator issued (every session of the person ends)",
+    responses={
+        204: {"description": "The password is set and the reset token is consumed; no session is opened (sign in with the new password)"},
+        400: {"description": "`invalid_or_expired_invitation` (one answer for every token cause)"},
+        422: {"description": "`password_policy_refused` or a malformed request"},
+        429: {"description": "Too many attempts from this source"},
+    },
+)
+def complete_password_reset(
+    payload: PasswordResetCompleteRequest,
+    request: Request,
+    _throttle: None = Depends(_rate_limit_activation),
+    dao: DataAccess = Depends(_get_auth_data_access),
+) -> Response:
+    """`DataAccess.complete_password_reset`, and nothing else. The second factor is untouched; the person signs in afterwards."""
+    try:
+        dao.complete_password_reset(payload.token, payload.new_password, ip_address=_client_ip(request))
+    except (InvalidInvitationError, InvalidPasswordError, ConfigurationError, ValueError) as exc:
+        return _activation_refusal(exc)
+    return Response(status_code=status.HTTP_204_NO_CONTENT, headers=_NO_STORE)
+
+
+router.include_router(_token_router)

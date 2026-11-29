@@ -1711,6 +1711,40 @@ def report_revision_banners(document: Optional[Dict[str, Any]]) -> List[str]:
 # ---------------------------------------------------------------------------
 
 
+_UNANALYSED_REASON_TEXT = {
+    "symbolic_structural_allele": "structural / symbolic ALT (for example <DEL>)",
+    "spanning_deletion_star": "spanning-deletion '*' ALT",
+    "missing_ref_alt": "missing REF or ALT",
+    "invalid_allele_sequence": "breakend, ambiguity code or malformed allele",
+    "invalid_position": "invalid POS",
+}
+
+
+def unanalysed_records_caveat_text(document: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """
+    PIPE-04: records in the input VCF that the parser could NOT analyse (structural/symbolic ALT, '*', breakends, malformed
+    alleles). They used to be logged and then vanish: the report said nothing, so "no structural call" and "structural call
+    present but not analysable" read identically. Returns the sentence every renderer shows beside the other reviewer-attention
+    items, or None when nothing was skipped.
+    """
+    summary = (document or {}).get("vcf_records_not_analysed")
+    if not isinstance(summary, dict) or not summary.get("total"):
+        return None
+    parts = [
+        f"{count} {_UNANALYSED_REASON_TEXT.get(reason, reason)}"
+        for reason, count in sorted((summary.get("by_reason") or {}).items())
+    ]
+    scope = (
+        " (counted only over the records read before --max-variants stopped the run)" if summary.get("partial") else ""
+    )
+    return (
+        f"{summary['total']} record(s) in the input VCF could not be analysed and are NOT in this report: "
+        + "; ".join(parts)
+        + scope
+        + ". The absence of a finding for them is not evidence that they are benign or absent."
+    )
+
+
 def _offline_sources_caveat_text(document: Optional[Dict[str, Any]] = None) -> Optional[str]:
     """
     Run-level, not per-finding: which external evidence sources (see

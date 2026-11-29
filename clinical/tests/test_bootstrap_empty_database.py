@@ -208,9 +208,38 @@ class TestTheRolesCanActuallyBeConnectedAs:
             with as_app.cursor() as cur:
                 cur.execute("SELECT current_user")
                 assert cur.fetchone()[0] == APP_ROLE
-                # Not just a login: the grants schema.sql makes to this role
-                # are usable by it. SELECT on audit_log is granted.
-                cur.execute("SELECT count(*) FROM audit_log")
-                assert cur.fetchone()[0] == 0
+                # DATA-11 cutover (0023): the legacy role is retired to operator provisioning -- it can INSERT, and nothing else.
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    cur.execute("SELECT count(*) FROM audit_log")
         finally:
             as_app.close()
+
+    def test_bootstrapped_application_roles_can_actually_connect_and_use_their_grants(self, empty_database):
+        """The roles the running application connects as: LOGIN with the given passwords, and their grants are usable by them."""
+        import psycopg
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+        from clinical.bootstrap import BOUND_ROLES, apply_schema, ensure_roles
+
+        bound = {role: f"{role}-pw-1" for role in BOUND_ROLES}
+        ensure_roles(
+            empty_database,
+            app_password=APP_PASSWORD,
+            retention_password=RETENTION_PASSWORD,
+            bound_passwords=bound,
+        )
+        apply_schema(empty_database)
+        empty_database.commit()
+        for role, password in bound.items():
+            params = conninfo_to_dict(DSN)
+            params["user"], params["password"] = role, password
+            connection = psycopg.connect(make_conninfo(**params), connect_timeout=10)
+            try:
+                assert connection.execute("SELECT current_user").fetchone()[0] == role
+                if role in ("clinical_web", "clinical_worker"):
+                    assert connection.execute("SELECT count(*) FROM audit_log").fetchone()[0] == 0  # unbound: no rows, but readable
+                    assert connection.execute("SELECT to_regclass('schema_migrations') IS NOT NULL").fetchone()[0]
+                    assert connection.execute("SELECT count(*) FROM schema_migrations").fetchone()[0] >= 1  # /readyz needs it
+            finally:
+                connection.close()
+

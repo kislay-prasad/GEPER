@@ -27,8 +27,6 @@ def _initialize_root_logger() -> None:
     if _initialized:
         return
 
-    os.makedirs(_LOG_DIR, exist_ok=True)
-
     root = logging.getLogger("geper")
     root.setLevel(_LOG_LEVEL)
     root.propagate = False
@@ -40,6 +38,10 @@ def _initialize_root_logger() -> None:
     console_handler.setLevel(_LOG_LEVEL)
 
     try:
+        # VF-16: creating the directory is part of the file-logging attempt. It used to sit above this block, so a read-only root
+        # filesystem (the processing containers, whose log directory is an explicit volume) crashed the import with OSError instead of
+        # degrading to console-only logging as the comment below promises.
+        os.makedirs(_LOG_DIR, exist_ok=True)
         file_handler = RotatingFileHandler(_LOG_FILE, maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8")
         file_handler.setFormatter(formatter)
         file_handler.setLevel(_LOG_LEVEL)

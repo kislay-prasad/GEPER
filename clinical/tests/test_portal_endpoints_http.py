@@ -353,8 +353,11 @@ class TestTheStaffDependencyWasNotWidened:
         `session_valid` and must not have grown a patient branch.
         """
         source = (pathlib.Path(__file__).resolve().parent.parent / "endpoints.py").read_text(encoding="utf-8")
-        body = source[source.index("def _get_session(") :]
+        # AUTH-14 (enforced password reset): the validating half of the old `_get_session` is now `_get_session_password_change_allowed`
+        # and `_get_session` wraps it with the forced-change gate; this guard covers both (from the first to the end of the second).
+        body = source[source.index("def _get_session_password_change_allowed(") :]
         body = body[: body.index("\n@router.")]
+        assert "def _get_session(" in body
         assert "dao.session_valid(" in body
         assert "patient_session_valid" not in body, "_get_session was widened to accept a patient session"
         assert "PatientSession" not in body

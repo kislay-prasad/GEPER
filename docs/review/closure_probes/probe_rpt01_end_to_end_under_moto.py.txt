@@ -1,0 +1,106 @@
+# ruff: noqa
+# (evidence script: pytest fixtures are imported from the modules that define them, as elsewhere in this repository)
+"""Closure-review probe (RPT-01): finalise -> release -> read-back through the PRODUCTION environment-settings path against the moto
+EMULATOR, both lock modes. Needs a disposable PostgreSQL and `moto[s3]`. Copy into clinical/tests/ to use that directory's conftest, run it, then remove it."""
+
+import os
+
+os.environ.update(
+    AWS_ACCESS_KEY_ID="testing",
+    AWS_SECRET_ACCESS_KEY="testing",
+    AWS_DEFAULT_REGION="us-east-1",
+    AWS_SESSION_TOKEN="testing",
+)
+import boto3
+import pytest
+from moto import mock_aws
+from clinical import artifact_store as astore
+from clinical.tests.test_stab_d07_final_artifact_gate import (
+    _the_fixture_report_has_the_retention_period_a_dao_created_report_always_has,
+    _approved,
+    _refs,
+    _released_count,
+    _state,
+    FinalArtifactNotReadyError,
+)  # noqa
+from clinical.tests.test_stab_rpt01_final_report import FakeRenderer, conn, dao, interp_a, org_a, session_a, world  # noqa
+from clinical import final_report
+
+pytestmark = pytest.mark.final_artifact_gate
+
+
+@pytest.fixture(params=["GOVERNANCE", "COMPLIANCE"])
+def s3env(request, monkeypatch):  # noqa
+    with mock_aws():
+        s3 = boto3.client("s3", region_name="us-east-1")
+        s3.create_bucket(Bucket="gate-bucket", ObjectLockEnabledForBucket=True)
+        monkeypatch.setenv("CLINICAL_ARTIFACT_STORE", "s3")
+        monkeypatch.setenv("CLINICAL_ARTIFACT_S3_BUCKET", "gate-bucket")
+        monkeypatch.setenv("CLINICAL_ARTIFACT_S3_REGION", "us-east-1")
+        monkeypatch.setenv("CLINICAL_ARTIFACT_LOCK_MODE", request.param)
+        monkeypatch.setenv("CLINICAL_ARTIFACT_STAGING_RETENTION_DAYS", "7")
+        astore._settings_cache.clear()
+        renderer = FakeRenderer()
+        monkeypatch.setattr(final_report, "render_final_report", renderer)
+        monkeypatch.setattr(final_report, "renderer_available", lambda: True)
+        yield s3, request.param
+        astore._settings_cache.clear()
+
+
+def test_production_env_path_end_to_end_against_s3_emulator(dao, conn, world, s3env):
+    s3, mode = s3env
+    report = _approved(dao, world)
+    with pytest.raises(FinalArtifactNotReadyError):
+        dao.release_report(world["approver"], report)  # fail closed before finalise
+    rec = dao.finalise_report(world["approver"], report)
+    assert rec["lock_mode"] == mode and rec["store_id"].startswith("s3:")
+    refs = _refs(conn, report)
+    versions = s3.list_object_versions(Bucket="gate-bucket")["Versions"]
+    assert len(versions) == 3
+    for key, version in refs.values():
+        head = s3.head_object(Bucket="gate-bucket", Key=key, VersionId=version)
+        assert head["ObjectLockMode"] == mode and head.get("ObjectLockLegalHoldStatus", "OFF") == "OFF"
+    dao.release_report(world["approver"], report)
+    assert _released_count(conn, report) == 1 and _state(conn, report) == "released"
+    after = {
+        k: s3.head_object(Bucket="gate-bucket", Key=k, VersionId=v)["ObjectLockRetainUntilDate"]
+        for k, v in refs.values()
+    }
+    assert all(d.year >= 2026 for d in after.values())
+    # the application identity cannot delete: the store object has no delete method at all
+    assert not hasattr(astore.S3ObjectStore, "delete") and not hasattr(astore.S3ObjectStore, "delete_object")
+    # the finalised artefact reads back through the same path the API uses
+    got = dao.get_final_report_artifact(world["approver"], report, "full-pdf")
+    assert got is not None
+    print(
+        "read-back:",
+        type(got).__name__,
+        [type(x).__name__ for x in got]
+        if isinstance(got, tuple)
+        else (list(got) if isinstance(got, dict) else len(got)),
+    )
+
+
+def test_removing_an_object_version_blocks_release_through_the_env_path(dao, conn, world, s3env):
+    s3, mode = s3env
+    if mode == "COMPLIANCE":
+        return  # a COMPLIANCE-locked version cannot be removed by anyone (asserted in the next test)
+    report = _approved(dao, world)
+    dao.finalise_report(world["approver"], report)
+    key, version = _refs(conn, report)["full"]
+    s3.delete_object(Bucket="gate-bucket", Key=key, VersionId=version, BypassGovernanceRetention=True)
+    with pytest.raises(FinalArtifactNotReadyError):
+        dao.release_report(world["approver"], report)
+    assert _released_count(conn, report) == 0 and _state(conn, report) == "approved"
+
+
+def test_compliance_version_cannot_be_deleted_even_by_an_administrator(dao, conn, world, s3env):
+    s3, mode = s3env
+    if mode != "COMPLIANCE":
+        return
+    report = _approved(dao, world)
+    dao.finalise_report(world["approver"], report)
+    key, version = _refs(conn, report)["full"]
+    with pytest.raises(Exception) as e:
+        s3.delete_object(Bucket="gate-bucket", Key=key, VersionId=version, BypassGovernanceRetention=True)
+    print("compliance delete refused:", type(e.value).__name__)

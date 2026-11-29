@@ -353,7 +353,7 @@ def _grant(connection, user_id, org_id, roles):
 
 
 @pytest.fixture()
-def seeded(clinical_dsn):
+def seeded(clinical_dsn, monkeypatch):
     """
     TWO ORGANISATIONS, AND THE SECOND ONE HOLDS A REAL LIVE ROLE.
 
@@ -410,6 +410,18 @@ def seeded(clinical_dsn):
     target_a_session = dao.login("target@a.example", org_a, STAFF_PASSWORD)
 
     connection.commit()
+    # HOSPITAL ONBOARDING (migration 0024, WP4, D5): over HTTP, revoking the ADMINISTRATOR role needs the caller's own fresh authenticator code. The three
+    # Administrators get a real factor now that every session this fixture needs exists (an enrolled account cannot `login` without a code), and
+    # `_revoke` below sends a fresh code when an Administrator is the acting session and the role is Administrator.
+    from clinical.tests.onb_stepup_support import enable_step_up
+
+    _STEP_UP.clear()
+    for sid, user in (
+        (admin_a_session.session_id, admin_a),
+        (admin2_a_session.session_id, admin2_a),
+        (admin_b_session.session_id, admin_b),
+    ):
+        _STEP_UP[str(sid)] = (user, enable_step_up(monkeypatch, connection, user))
     connection.close()
 
     return {
@@ -489,7 +501,32 @@ def _roles_of(reader, session_id, user_id):
     return sorted(a.role for a in reader.get_user_roles(session, user_id))
 
 
+#: session id -> (user id, authenticator secret) of the Administrators of the current `seeded` world (HOSPITAL ONBOARDING, D5)
+_STEP_UP: dict = {}
+
+
+def _fresh_for(sid):
+    """WP9 (founder decision 2026-11-29): EVERY grant of the Administrator role needs the caller's own fresh authenticator code, so a test that grants it over HTTP
+    sends one, from the same registry `_revoke` uses (the Administrator of session `sid`, who has a real factor in this fixture)."""
+    from clinical.tests.onb_stepup_support import fresh_code
+
+    user, secret = _STEP_UP[str(sid)]
+    return fresh_code(user, secret)
+
+
 def _revoke(client, sid, user_id, role):
+    """The revocation request. When an Administrator of the seeded world revokes the ADMINISTRATOR role, the request carries that Administrator's own
+    FRESH authenticator code (migration 0024, D5: `revoke_role_confirmed` refuses without one); every other call is exactly the bodyless DELETE it was."""
+    if role == "Administrator" and sid in _STEP_UP:
+        from clinical.tests.onb_stepup_support import fresh_code
+
+        user, secret = _STEP_UP[sid]
+        return client.request(
+            "DELETE",
+            f"/admin/users/{user_id}/roles/{role}",
+            json={"totp_code": fresh_code(user, secret)},
+            cookies={STAFF_COOKIE: sid},
+        )
     return client.delete(f"/admin/users/{user_id}/roles/{role}", cookies={STAFF_COOKIE: sid})
 
 
@@ -516,10 +553,18 @@ class TestTheProductionWriterExists:
         # staff directory shows a user's CURRENT roles (`_staff_directory_roles`) and filters on a currently held
         # role (`list_staff_users`). Neither enforces anything -- the two sites that ENFORCE on this state are
         # still the two that always did, both per-request reads -- so the census grows by exactly those two.
+        # B11 (bound-role run): the role read moved from `get_user_roles` into `_user_roles_rows`, which `get_user_roles` delegates to.
+        # The internal role gates now call the helper so they no longer COMMIT (and so no longer drop the tenant binding) in the middle of
+        # a composed call. Same predicate, same one reader; only its name changed.
+        # MIGRATION 0024 / hospital onboarding, decision D6 (docs/review/ONBOARDING_DESIGN.md 2d, WP3): `_guard_last_administrator` is a third DISPLAY-
+        # LIKE reader of the same predicate -- it COUNTS the organisation's active Administrators before `revoke_role` / `set_user_disabled` may remove one.
+        # It enforces nothing on the request path (it only refuses an act that would leave the organisation with none), so the two sites that ENFORCE
+        # authorisation on this state are still the two that always did. Re-authored, not loosened: the census still names every reader.
         assert _revocation_readers() == [
             ("data_access.py", "_get_actor_role"),
+            ("data_access.py", "_guard_last_administrator"),
             ("data_access.py", "_staff_directory_roles"),
-            ("data_access.py", "get_user_roles"),
+            ("data_access.py", "_user_roles_rows"),
             ("data_access.py", "list_staff_users"),
         ], _revocation_readers()
 
@@ -705,7 +750,7 @@ class TestRolesAreResolvedPerRequest:
         assert (
             client.post(
                 f"/admin/users/{seeded['target_a']}/roles",
-                json={"role": "Administrator"},
+                json={"role": "Administrator", "totp_code": _fresh_for(seeded["admin_a_sid"])},
                 cookies={STAFF_COOKIE: seeded["admin_a_sid"]},
             ).status_code
             == 201
@@ -728,7 +773,7 @@ class TestRolesAreResolvedPerRequest:
         assert (
             client.post(
                 f"/admin/users/{seeded['target_a']}/roles",
-                json={"role": "Administrator"},
+                json={"role": "Administrator", "totp_code": _fresh_for(seeded["admin_a_sid"])},
                 cookies={STAFF_COOKIE: seeded["admin_a_sid"]},
             ).status_code
             == 201
@@ -840,7 +885,8 @@ class TestNoSecondMechanismWasBuilt:
             and isinstance(n.func.value, ast.Name)
             and n.func.value.id == "dao"
         ]
-        assert dao_calls == ["revoke_role"], dao_calls
+        # WP4 / migration 0024: the handler calls the D5 variant, which delegates to `revoke_role`: still exactly ONE call on `dao`.
+        assert dao_calls == ["revoke_role_confirmed"], dao_calls
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -990,7 +1036,9 @@ class TestTheCrossOrganisationRevocationIsRefused:
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "revoke_role"
         )
         named = [a.arg for a in handler.args.args + handler.args.kwonlyargs]
-        assert named == ["user_id", "role", "session", "dao"], named
+        # WP4 / migration 0024: the optional body carries only the D5 step-up code (`RoleRevocationRequest`: `extra="forbid"`, no organisation anywhere),
+        # and `open_authenticator` is the lazy authenticator-connection dependency; neither is an identifier of any kind.
+        assert named == ["user_id", "role", "body", "session", "dao", "open_authenticator"], named
 
         response = client.delete(
             f"/admin/users/{seeded['target_a']}/roles/Approver?org_id={seeded['org_b']}",
@@ -1200,10 +1248,21 @@ class TestTheExistingRulesArePreserved:
        principal who may, and there is none.
 
     2. THERE IS NO SELF-TARGETING RULE ANYWHERE. `set_user_disabled` lets an
-       Administrator disable their own account; nothing guards a "last
-       Administrator"; `_approve_report`'s actor check is about a RECORDED
-       AUTHORITY CLAIM, not about self-targeting. The preserved behaviour is
-       therefore that self-revocation SUCCEEDS.
+       Administrator disable their own account; `_approve_report`'s actor check
+       is about a RECORDED AUTHORITY CLAIM, not about self-targeting. The
+       preserved behaviour is therefore that self-revocation SUCCEEDS.
+
+       RE-AUTHORED for MIGRATION 0024 (hospital onboarding, founder decision
+       D6, docs/review/ONBOARDING_DESIGN.md 2d): until then this paragraph also
+       said "nothing guards a last Administrator", and a test pinned the
+       absence. The absence is gone ON PURPOSE: `revoke_role` of the
+       Administrator role and `set_user_disabled(..., True)` now refuse
+       (`LastAdministratorError`) when the target is the organisation's LAST
+       ACTIVE Administrator; self-targeting is still not a rule of its own, and
+       an Administrator may still revoke their own role while ANOTHER active
+       Administrator exists, which is what the two rows below do (both seeded
+       organisations here have two). The refusal itself, its concurrency and
+       its negative controls are in test_onb_dao_roles.py.
 
     NEITHER IS RE-DERIVED AND NEITHER IS WIDENED. Rule 1 is extended to the
     revoking end of the SAME lifecycle, on the SAME constant — asserted below
@@ -1251,8 +1310,9 @@ class TestTheExistingRulesArePreserved:
 
     def test_an_administrator_may_revoke_their_own_role_and_is_refused_immediately_after(self, client, seeded, reader):
         """
-        WRONG VERSION E. The existing rules do NOT speak to self-targeting, so
-        the preserved behaviour is that this SUCCEEDS — and, because roles are
+        WRONG VERSION E. The existing rules do NOT speak to self-targeting (D6,
+        migration 0024, only protects the LAST active Administrator, and this
+        organisation has two), so the preserved behaviour is that this SUCCEEDS — and, because roles are
         resolved per request, the caller is refused on their very next
         administrative request using the SAME live session.
 

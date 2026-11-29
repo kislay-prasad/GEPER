@@ -26,7 +26,6 @@ is nothing to process without it.
 
 import itertools
 import dataclasses
-import json
 import os
 from contextlib import nullcontext
 from typing import Any, Dict, List, Optional, Tuple
@@ -40,7 +39,9 @@ from database.clinvar_client import ClinVarClient
 from database.dbsnp_client import DbSNPClient
 from models import MODEL_REGISTRY as _BASE_MODEL_REGISTRY
 from models.alphamissense import catalogue_cache_path as alphamissense_catalogue_cache_path
-from pipeline.assembly_validator import mito_only_exemption_reason, validate_assembly
+from models.alphamissense import resolve_genome_label as alphamissense_resolve_genome_label
+from pipeline.assembly_validator import canonical_assembly, mito_only_exemption_reason, validate_assembly
+from pipeline import resume_guard
 from pipeline.acmg_rules import (
     mtdna_alphamissense_skip_result,
     mtdna_ensemble_skip_result,
@@ -65,6 +66,7 @@ from annotation.indigenomes import IndiGenomesLookup
 from annotation.thousand_genomes_sas import ThousandGenomesSASLookup
 from pipeline.gnomad.lookup import GnomadLookup
 from pipeline.gnomad.provider import dataset_id_for_build as gnomad_dataset_id_for_build
+from pipeline.gnomad.utils import normalize_build as gnomad_normalize_build
 from pipeline.interpretation import InterpretationEngine
 from pipeline.case_prioritization import rank_case
 from pipeline.hpo.ontology import get_shared_ontology
@@ -96,6 +98,7 @@ from pipeline.provenance import (
     get_geper_code_version,
     get_model_checkpoint_identifiers,
     local_file_provenance,
+    local_file_stamp,
     read_dataset_provenance_sidecar,
     reset_loaded_model_artifacts,
     verify_loaded_model_artifacts,
@@ -114,6 +117,7 @@ from pipeline.variant_peptides import (
     build_variant_peptides,
 )
 from pipeline.rna_generator import RNAGenerator
+from pipeline.run_status import EXIT_DEGRADED, assess_run_status, record_run_status_on_disk
 from pipeline.router import HYENADNA, SequenceRouter
 from pipeline.sequence_context import SequenceContextGenerator
 from pipeline.uniprot.lookup import UniProtLookup
@@ -272,7 +276,11 @@ class GeperPipeline:
             CONFIG.mmsplice.ENABLE_PREFETCH if mmsplice_enable_prefetch is None else mmsplice_enable_prefetch
         )
 
-        self.sequence_context_gen = SequenceContextGenerator(species=species, assembly=assembly)
+        # A recognised spelling is canonicalised here so every stage that reads `sequence_context_gen.assembly`
+        # sees 'GRCh37'/'GRCh38'; an unrecognised one is kept as given and refused by `validate_assembly` in `run()`.
+        self.sequence_context_gen = SequenceContextGenerator(
+            species=species, assembly=canonical_assembly(assembly) or assembly
+        )
         self.router = SequenceRouter()
         self.rna_generator = RNAGenerator()
         self.protein_translator = ProteinTranslator()
@@ -500,6 +508,7 @@ class GeperPipeline:
         # first time each stage returns real data -- see
         # `_capture_stage_provenance`.
         self.provenance = RunProvenanceCollector()
+        self._gnomad_serving_counts: Dict[str, int] = {}  # EVD-07: gnomAD lookups per serving source this run
         self._capture_startup_provenance()
 
     def _capture_startup_provenance(self) -> None:
@@ -737,7 +746,7 @@ class GeperPipeline:
         # otherwise this stays NOT_CONSULTED, correctly, rather than
         # reporting on a catalogue this run will never touch.
         if CONFIG.alphamissense.ENABLED:
-            genome_label = "hg38" if (self.sequence_context_gen.assembly or "GRCh38") != "GRCh37" else "hg19"
+            genome_label = alphamissense_resolve_genome_label(self.sequence_context_gen.assembly)
             configured_local = (
                 CONFIG.alphamissense.LOCAL_HG38_PATH if genome_label == "hg38" else CONFIG.alphamissense.LOCAL_HG19_PATH
             )
@@ -868,7 +877,9 @@ class GeperPipeline:
             resolved_assembly = validate_assembly(parser.header_lines, self._cli_assembly, record_chroms=record_chroms)
         except AssemblyMismatchError as exc:
             raise PipelineError(str(exc)) from exc
-        if resolved_assembly and not self._cli_assembly:
+        if resolved_assembly:
+            # Always the canonical spelling: before this, an explicit `--assembly 37` / `GRCh37.p13` stayed raw here
+            # and downstream lookups fell back to GRCh38 (EVD-06).
             self.sequence_context_gen.assembly = resolved_assembly
         # Set ONLY when the exception actually fired -- `validate_assembly`
         # returns None on the no-build path for no other reason now -- so the
@@ -953,7 +964,15 @@ class GeperPipeline:
         patient_consent = _parse_patient_meta(self.patient_meta_path).get("consent")
 
         # --- Resume-from-checkpoint (issue #8) ------------------------------
+        # PIPE-01/02/03: what an existing checkpoint may be reused for is decided by pipeline/resume_guard.py. The input's
+        # identity (VCF bytes, build, sample columns) is stamped on every document this run writes.
+        run_fingerprint = resume_guard.build_fingerprint(vcf_path, self.sequence_context_gen.assembly, parser.samples)
+        unanalysed = parser.unanalysed_summary()
+        if unanalysed is not None and max_variants is not None:
+            unanalysed["partial"] = True  # counted only over the records read before --max-variants stopped the parse
         result_builder = JSONResultBuilder(
+            vcf_records_not_analysed=unanalysed,
+            run_fingerprint=run_fingerprint,
             input_vcf_path=vcf_path,
             assembly=self.sequence_context_gen.assembly,
             assembly_note=assembly_note,
@@ -978,39 +997,50 @@ class GeperPipeline:
         completed_keys = set()
         stats = {"processed": 0, "success": 0, "skipped": 0, "out_of_scope": 0, "failed": 0}
 
-        if resume and os.path.exists(json_path):
-            try:
-                with open(json_path, "r", encoding="utf-8") as fh:
-                    prior_document = json.load(fh)
-                for prior_result in prior_document.get("variants", []):
+        if os.path.exists(json_path):
+            prior_document, unreadable = resume_guard.load_prior(json_path)
+            if unreadable is not None:
+                verdict, reason = "supersede", f"the existing file could not be read ({unreadable})"
+            elif not resume:
+                # --no-resume asks for a fresh run, not for the old document to be destroyed.
+                verdict, reason = (
+                    resume_guard.checkpoint_verdict(prior_document, run_fingerprint)[0],
+                    "resume was not requested",
+                )
+                if verdict == "reuse":
+                    verdict = "supersede"
+            else:
+                verdict, reason = resume_guard.checkpoint_verdict(prior_document, run_fingerprint)
+            if verdict == "refuse_reviewed":
+                raise PipelineError(
+                    f"'{json_path}' already holds a document that has been reviewed ({reason}). The pipeline will not replace a "
+                    "reviewed record. Run into a different --output-dir, or move the reviewed document away deliberately."
+                )
+            if verdict == "reuse":
+                reused, left_behind = resume_guard.reusable_results(
+                    prior_document, {self._variant_key(v) for v in variants}
+                )
+                for prior_result in reused:
                     result_builder.add_variant_result(prior_result)
-                    prior_variant = prior_result.get("variant", {})
-                    completed_keys.add(self._variant_key_from_dict(prior_variant))
+                    completed_keys.add(resume_guard.original_key_of_result(prior_result))
                     stats["processed"] += 1
                     stats[self._classify_variant_result(prior_result)] += 1
+                if left_behind:
+                    logger.warning(
+                        f"Resume: {left_behind} prior result(s) in '{json_path}' are not in this run's VCF selection and were "
+                        "NOT carried into the new document."
+                    )
                 if completed_keys:
                     self._carry_forward_prior_provenance(result_builder, prior_document, completed_keys)
                     logger.info(
                         f"Resuming previous run: {len(completed_keys)} variant(s) already completed in '{json_path}'."
                     )
-            except (OSError, ValueError) as exc:
+            else:
+                moved = resume_guard.supersede(json_path)
                 logger.warning(
-                    f"Could not read existing checkpoint '{json_path}' for "
-                    f"resume ({exc}); starting this run fresh instead."
+                    f"Not resuming from '{json_path}': {reason}. The file was moved to '{moved}' (nothing was deleted) and "
+                    "this run starts fresh."
                 )
-                result_builder = JSONResultBuilder(
-                    input_vcf_path=vcf_path,
-                    assembly=self.sequence_context_gen.assembly,
-                    assembly_note=assembly_note,
-                    vcf_samples=parser.samples,
-                    provenance_collector=self.provenance,
-                    code_version=self.geper_code_version,
-                    model_checkpoints=self.model_checkpoints,
-                    patient_consent=patient_consent,
-                    service_health_registry=HEALTH,
-                )
-                completed_keys = set()
-                stats = {"processed": 0, "success": 0, "skipped": 0, "out_of_scope": 0, "failed": 0}
 
         total = len(variants)
         for i, variant in enumerate(variants, start=1):
@@ -1068,6 +1098,10 @@ class GeperPipeline:
         # status attached. See `report/json_builder.py::
         # JSONResultBuilder.__init__`'s `self.run_complete` comment.
         result_builder.run_complete = True
+
+        # PIPE-13: complete or degraded, decided from what actually happened (failed variants, required sources offline),
+        # recorded in the document and turned into the process exit code by main(). The report artefacts are added below.
+        result_builder.run_status = assess_run_status(stats=stats, offline_services=HEALTH.offline_services())
 
         json_document = result_builder.build()
 
@@ -1152,6 +1186,28 @@ class GeperPipeline:
             )
         )
         self._log_run_summary(stats)
+
+        # PIPE-13: a report artefact that could not be rendered makes the run degraded. The JSON was written before the PDFs
+        # (so a rendering fault can never invalidate it); it is written once more only when something failed.
+        report_failures = []
+        if pdf_path is None:
+            report_failures.append("report_pdf_failed")
+        if short_pdf_path is None:
+            report_failures.append("report_short_pdf_failed")
+        if report_failures:
+            final_status = assess_run_status(
+                stats=stats, offline_services=HEALTH.offline_services(), report_failures=report_failures
+            )
+            result_builder.run_status = final_status
+            json_document["run_status"] = final_status
+            try:
+                record_run_status_on_disk(json_path, final_status)
+            except Exception:  # noqa: BLE001 - the run_status in memory still reaches main() through the document
+                logger.exception("Could not rewrite the results JSON with the degraded run_status.")
+        if json_document.get("run_status", {}).get("status") == "degraded":
+            logger.error(
+                f"{SHORT_NAME} run is DEGRADED (exit code {EXIT_DEGRADED}): {', '.join(json_document['run_status']['reasons'])}."
+            )
 
         if self.enable_profiling:
             self.profiler.mark_run_end()
@@ -1391,7 +1447,6 @@ class GeperPipeline:
         return (variant.chrom, variant.pos, variant.ref, variant.alt)
 
     @staticmethod
-    @staticmethod
     def _carry_forward_prior_provenance(result_builder, prior_document, completed_keys) -> None:
         """
         Keep the prior run's provenance alongside the variants this run
@@ -1431,6 +1486,7 @@ class GeperPipeline:
         """
         result_builder.note_carried_forward_provenance(prior_document, len(completed_keys))
 
+    @staticmethod
     def _variant_key_from_dict(variant_dict: Dict[str, Any]) -> Tuple[str, int, str, str]:
         return (
             variant_dict.get("chrom"),
@@ -1619,6 +1675,7 @@ class GeperPipeline:
             flank_size = self.router.recommended_flank_size(variant)
             with self._timer("sequence_context"):
                 sequence_context = self.sequence_context_gen.build_context(variant, flank_size)
+            self._note_sequence_context_reference_check(sequence_context, variant, errors)
         except (SequenceGenerationError, ExternalAPIError) as exc:
             # `str(exc)` is "" for any exception raised without a message
             # (see d1128ee) -- one variable feeds both the log line and
@@ -1858,6 +1915,60 @@ class GeperPipeline:
             ai_model_status=ai_model_status,
         )
 
+    def _capture_gnomad_provenance(self, gnomad_result: Dict[str, Any]) -> None:
+        """
+        EVD-07: gnomAD provenance describes what actually served the lookup, not what the build's GraphQL
+        dataset id says. Before, every non-skipped result recorded `VERSION_KNOWN` with the static GraphQL
+        `datasetId` -- including a result that was an error, one served by a locally-provisioned VCF (whose release
+        GEPER cannot know), and one replayed from the cache. Now:
+
+          * an error is `UNKNOWN` and never a version;
+          * a GraphQL answer is `VERSION_KNOWN` with the dataset id, as before;
+          * a local-VCF answer is `TIMESTAMP_ONLY` with the file's identity stamp (path, size, modification times of
+            the VCF and its index) -- no release and no content hash is claimed, because none was computed;
+          * a cache replay is `TIMESTAMP_ONLY`; the release it was stored under is not recorded.
+
+        The per-run counts by serving source are carried in the notes, so a run that mixed sources says so even
+        though the collector keeps one record per source (the most informative status wins).
+        """
+        build = gnomad_normalize_build(self.sequence_context_gen.assembly)
+        error = gnomad_result.get("error")
+        source = gnomad_result.get("source")
+        outcome = "error" if error is not None else str(source or "unknown")
+        serving = self.__dict__.setdefault("_gnomad_serving_counts", {})
+        serving[outcome] = serving.get(outcome, 0) + 1
+        counts = ", ".join(f"{name}={count}" for name, count in sorted(serving.items()))
+        mix = f" Lookups by serving source this run so far: {counts}."
+
+        if error is not None:
+            self.provenance.record("gnomAD", VersionStatus.UNKNOWN, notes=f"Most recent query failed: {error}.{mix}")
+        elif source == "graphql":
+            dataset_id = gnomad_dataset_id_for_build(build)
+            if dataset_id:
+                self.provenance.record("gnomAD", VersionStatus.VERSION_KNOWN, version=dataset_id, notes=mix.strip())
+            else:
+                self.provenance.record(
+                    "gnomAD",
+                    VersionStatus.UNKNOWN,
+                    notes=f"Served by the gnomAD GraphQL API, but no dataset id is known for build {build}.{mix}",
+                )
+        elif source == "local_index":
+            path = (CONFIG.gnomad.GRCH37_LOCAL_VCF if build == "GRCh37" else CONFIG.gnomad.GRCH38_LOCAL_VCF) or None
+            self.provenance.record(
+                "gnomAD",
+                VersionStatus.TIMESTAMP_ONLY,
+                endpoint=path,
+                notes=f"Served from a locally-provisioned gnomAD VCF; {local_file_stamp(path)}. "
+                f"No release version or content hash is known to GEPER.{mix}",
+            )
+        else:
+            self.provenance.record(
+                "gnomAD",
+                VersionStatus.TIMESTAMP_ONLY,
+                notes=f"Served from the gnomAD result cache (source: {source or 'unspecified'}); the release the cached "
+                f"answer was fetched from is not recorded.{mix}",
+            )
+
     def _capture_stage_provenance(
         self,
         *,
@@ -1911,13 +2022,8 @@ class GeperPipeline:
 
         try:
             if gnomad_result and not gnomad_result.get("skipped"):
-                dataset_id = gnomad_dataset_id_for_build(self.sequence_context_gen.assembly or "GRCh38")
-                if dataset_id:
-                    self.provenance.record("gnomAD", VersionStatus.VERSION_KNOWN, version=dataset_id)
-                elif gnomad_result.get("error") is not None:
-                    self.provenance.record(
-                        "gnomAD", VersionStatus.UNKNOWN, notes=f"Query failed: {gnomad_result['error']}"
-                    )
+                # Called through the class so a duck-typed `self` (as the provenance unit tests use) works too.
+                GeperPipeline._capture_gnomad_provenance(self, gnomad_result)
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"gnomAD provenance capture failed: {exc}")
 
@@ -3062,6 +3168,22 @@ class GeperPipeline:
             errors.append(f"Variant normalization stage failed: {detail}")
             logger.error(errors[-1])
             return {"skipped": False, "normalized": None, "hgvs_g": None, "hgvs_c": None, "error": detail}
+
+    def _note_sequence_context_reference_check(
+        self, sequence_context: Any, variant: Variant, errors: List[str]
+    ) -> None:
+        """
+        PIPE-14. The sequence-context stage always compares the VCF's REF with the genome, but only LOGGED a mismatch; the result
+        document got it only if the optional normalization stage also ran. A wrong genome build or a wrong REF now always shows
+        in the variant's errors (once: not repeated if normalization already reported it). The variant is still analysed as given.
+        """
+        mismatch = getattr(sequence_context, "reference_mismatch", None)
+        if mismatch and not any("Reference allele mismatch" in e for e in errors):
+            errors.append(
+                f"Reference allele mismatch at {variant.chrom}:{variant.pos}: {mismatch}. The variant was analysed exactly as "
+                f"given; check that the VCF's genome build matches the assembly used "
+                f"({self.sequence_context_gen.assembly or 'the default (GRCh38) assembly'})."
+            )
 
     def _note_reference_check(self, normalized: Any, variant: Variant, errors: List[str]) -> None:
         """

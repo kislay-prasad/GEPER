@@ -1,0 +1,37 @@
+# geper/requirements.constraints.txt
+# ───────────────────────────────────
+# OPS-N04. A CONSTRAINTS file (`pip install -c`): it fixes the VERSION of the web / report / utility libraries that
+# geper/requirements.txt and kim_pipeline/requirements.txt leave as open-ended ranges (`fastapi>=0.111.0`, `requests>=2.31.0`,
+# `reportlab>=5.0.0`, `Pillow>=9.0`, bare `psycopg[binary]`, ...), so two builds of one commit install the same copy of them. It
+# adds NOTHING to the install (a constraint on a package nothing requires installs nothing) and it never touches the validated ML
+# stack, which geper/requirements.txt already pins exactly (torch, transformers, einops, rna-fm, evo2, torchvision, torchaudio,
+# omegaconf).
+#
+# WHERE THE VERSIONS COME FROM. Not from today's PyPI: they are the versions clinical/requirements.lock pins, which the clinical
+# image was built and its suite run with, on the same base image (python:3.12-slim-bookworm@sha256:782412e8...), CPython 3.12,
+# linux/amd64. reportlab renders the clinical PDF, so it is the one that matters most. Where the clinical lock does not name a
+# package, THIS FILE DOES NOT EITHER (numpy, pandas, tensorflow, biopython, safetensors, accelerate, tqdm, httpx, pytest, pypdf,
+# psutil, python-multipart ...): their versions still float, inside the ranges the requirements files state. A complete, hashed
+# lock of the whole processing image needs a real build on the pinned base and a decision on which day's resolution is the
+# validated baseline (register OPS-N04); this file is the part that does not need either.
+#
+# CHANGING A VERSION: change clinical/requirements.txt and regenerate its lock first (its header says how), rerun the clinical
+# suite, then copy the version here. geper/tests/test_ops_n04_processing_image_pins.py fails if the two files disagree.
+#
+# Constraints cannot carry extras: `uvicorn[standard]` and `psycopg[binary]` are constrained as `uvicorn` and `psycopg` +
+# `psycopg-binary`.
+fastapi==0.141.1
+starlette==1.8.0
+uvicorn==0.52.4
+pydantic==2.14.1
+pydantic_core==2.50.1
+requests==2.34.2
+certifi==2026.10.18
+charset-normalizer==3.5.3
+idna==3.20
+urllib3==2.8.0
+Pillow==13.0.0
+reportlab==5.1.2
+PyYAML==6.0.3
+psycopg==3.3.5
+psycopg-binary==3.3.5

@@ -31,6 +31,7 @@ from clinical.data_access import (
 from clinical.genome_analysis import CALLSET_PARSER_VERSION, verify_document
 from clinical.genome_endpoints import DaoCallSetSource
 from clinical.retention import RetentionPrincipal
+from clinical.tests import precutover
 from clinical.tests.migration_db import require_dsn
 
 pytest.importorskip("psycopg", reason="psycopg not installed")
@@ -65,6 +66,7 @@ def su():
         for role in ("clinical_app", "clinical_retention"):
             cur.execute(f"DO $$ BEGIN CREATE ROLE {role}; EXCEPTION WHEN duplicate_object THEN NULL; END $$;")
         cur.execute(schema)
+        precutover.apply(connection)  # DATA-11: this module runs the DAO as clinical_app under its real grants (see precutover.py)
     connection.commit()
     yield connection
     connection.close()
@@ -259,10 +261,19 @@ def system_principal(dao, org):
     dao._DataAccess__connection.commit()
 
 
+# Migration 0017 (DATA-09 / DATA-11) added a SECOND guard to orders and consents (`trg_orders_transitions`,
+# `trg_consents_history`: identity columns immutable, no backwards state, no un-withdrawal). These tests are about the CALL-SET
+# guard, so an owner-level tamper lifts the new guard as well, for the same one statement; the new guards have their own tests
+# (test_stab_migrations_0014_0017.py).
+_ALSO_LIFTED = {"orders": ("trg_orders_transitions",), "consents": ("trg_consents_history",)}
+
+
 def tamper(su, sql, params=(), table="call_sets", trigger="trg_call_sets_immutable"):
     """Change a stored row the way only a table owner could: trigger off, update, trigger back on, each committed."""
+    triggers = (trigger, *_ALSO_LIFTED.get(table, ()))
     with su.cursor() as cur:
-        cur.execute(f"ALTER TABLE {table} DISABLE TRIGGER {trigger}")
+        for name in triggers:
+            cur.execute(f"ALTER TABLE {table} DISABLE TRIGGER {name}")
     su.commit()
     try:
         with su.cursor() as cur:
@@ -273,7 +284,8 @@ def tamper(su, sql, params=(), table="call_sets", trigger="trg_call_sets_immutab
         raise
     finally:
         with su.cursor() as cur:
-            cur.execute(f"ALTER TABLE {table} ENABLE TRIGGER {trigger}")
+            for name in triggers:
+                cur.execute(f"ALTER TABLE {table} ENABLE TRIGGER {name}")
         su.commit()
 
 
@@ -997,6 +1009,9 @@ class TestRetention:
         cs = submit(dao, world, world.run)
         assert row(su, "SELECT retention_days FROM call_sets WHERE id = %s", (cs,)) == [(1825,)]
         with su.cursor() as cur:
+            # Simulates a LATER policy value on the VCF. Migration 0017 (DATA-09) makes retention_days write-once for every
+            # role, so the simulation lifts user triggers for this one transaction (superuser only).
+            cur.execute("SET LOCAL session_replication_role = replica")
             cur.execute("UPDATE vcfs SET retention_days = 30 WHERE id = %s", (world.run.vcf,))
         su.commit()
         assert row(su, "SELECT retention_days FROM call_sets WHERE id = %s", (cs,)) == [(1825,)]
@@ -1012,7 +1027,7 @@ class TestRetention:
             "SELECT source_content_hash, sequencing_run_id, caller_name, parser_version, created_by FROM call_sets WHERE id = %s",
             (cs,),
         )
-        principal = RetentionPrincipal(ret_conn)
+        principal = RetentionPrincipal(ret_conn, tenant_mode="legacy")
         early = principal.purge_expired(world.org, "call_set", now=datetime(2034, 12, 30, tzinfo=timezone.utc))
         ret_conn.commit()
         assert early.tombstoned_ids == [] and row(
@@ -1052,7 +1067,7 @@ class TestRetention:
 
     def test_a_redacted_call_set_takes_no_further_act_and_leaves_the_map(self, su, dao, world, ret_conn):
         cs = self._setup_purgeable(su, dao, world)
-        RetentionPrincipal(ret_conn).purge_expired(world.org, "call_set", now=FAR)
+        RetentionPrincipal(ret_conn, tenant_mode="legacy").purge_expired(world.org, "call_set", now=FAR)
         ret_conn.commit()
         assert dao.list_patient_validated_call_sets(world.reader, world.run.patient) == []
         with pytest.raises(CallSetConflictError):
@@ -1069,12 +1084,12 @@ class TestRetention:
         release(su, world, world.run, datetime(2030, 1, 1, tzinfo=timezone.utc))
         system_principal(dao, world.org)
         su.commit()
-        result = RetentionPrincipal(ret_conn).purge_expired(world.org, "call_set", now=FAR)
+        result = RetentionPrincipal(ret_conn, tenant_mode="legacy").purge_expired(world.org, "call_set", now=FAR)
         ret_conn.commit()
         assert result.tombstoned_ids == [second], (
             "the successor (no live successor of its own) goes; the predecessor was blocked while it lived"
         )
-        again = RetentionPrincipal(ret_conn).purge_expired(world.org, "call_set", now=FAR)
+        again = RetentionPrincipal(ret_conn, tenant_mode="legacy").purge_expired(world.org, "call_set", now=FAR)
         ret_conn.commit()
         assert again.tombstoned_ids == [first], (
             "once the successor is tombstoned the predecessor is released from the block"
@@ -1089,7 +1104,7 @@ class TestRetention:
         waiting = submit(dao, world, no_release)
         system_principal(dao, world.org)
         su.commit()
-        principal = RetentionPrincipal(ret_conn)
+        principal = RetentionPrincipal(ret_conn, tenant_mode="legacy")
         result = principal.purge_expired(world.org, "call_set", now=FAR)
         ret_conn.commit()
         assert result.tombstoned_ids == []
@@ -1105,7 +1120,7 @@ class TestRetention:
 
     def test_a_failure_after_the_redaction_rolls_everything_back(self, su, dao, world, ret_conn, monkeypatch):
         cs = self._setup_purgeable(su, dao, world)
-        principal = RetentionPrincipal(ret_conn)
+        principal = RetentionPrincipal(ret_conn, tenant_mode="legacy")
 
         def boom(*args, **kwargs):
             raise RuntimeError("injected failure writing the purge audit row")
@@ -1126,7 +1141,7 @@ class TestRetention:
     def test_a_redaction_without_its_audit_row_is_refused_at_commit(self, su, dao, world, ret_conn, monkeypatch):
         cs = self._setup_purgeable(su, dao, world)
         monkeypatch.setattr(RetentionPrincipal, "_write_purge_audit_entry", lambda *a, **k: None)
-        principal = RetentionPrincipal(ret_conn)
+        principal = RetentionPrincipal(ret_conn, tenant_mode="legacy")
         principal.purge_expired(world.org, "call_set", now=FAR)
         with pytest.raises(psycopg.Error, match="no retention_purge audit row"):
             ret_conn.commit()

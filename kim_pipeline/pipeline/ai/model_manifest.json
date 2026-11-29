@@ -1,0 +1,487 @@
+{
+  "schema_version": 1,
+  "description": "KIM-pipeline copy of the GEPER pinned-reference manifest (VF-20): SHA-256 of every HuggingFace file the KIM AI engine (pipeline/ai/engine.py) loads, DNABERT-2 (with the python files transformers EXECUTES under trust_remote_code) and ESM-2 35M. Verified by pipeline/ai/model_integrity.py (a copy of geper/pipeline/models/checkpoint_integrity.py) on every load, before from_pretrained. Same schema as geper/pipeline/models/checkpoint_manifest.json.",
+  "trust_statement": "Every digest below was computed by GEPER from a download on the recorded date (trust-on-first-use) and equals the identifier the hosting platform (HuggingFace) publishes for the same file at the same commit. The model authors publish no signature. A match proves 'these are the bytes GEPER pinned', not 'these are the bytes the authors released' and not publisher authentication.",
+  "snapshot_policy": {
+    "zhihan1996/DNABERT-2-117M": {
+      "revision": "7bce263b15377fc15361f52cfab88f8b586abda0",
+      "ignorable_snapshot_files": [
+        "README.md",
+        "LICENSE",
+        ".gitattributes"
+      ],
+      "note": "Files of the revision that from_pretrained never reads. Any OTHER file in the snapshot directory is refused."
+    },
+    "facebook/esm2_t12_35M_UR50D": {
+      "revision": "6fbf070e65b0b7291e7bbcd451118c216cff79d8",
+      "ignorable_snapshot_files": [
+        "README.md",
+        ".gitattributes"
+      ],
+      "note": "Files of the revision that from_pretrained never reads. Any OTHER file in the snapshot directory is refused."
+    }
+  },
+  "artifacts": {
+    "hf:zhihan1996/DNABERT-2-117M:bert_layers.py": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/zhihan1996/DNABERT-2-117M/resolve/7bce263b15377fc15361f52cfab88f8b586abda0/bert_layers.py",
+      "sha256": "317ad7e9667980ac724c07f0174ba265c8446ca5230f6b473068ff1b911edcf9",
+      "size_bytes": 40690,
+      "covers": "bert_layers.py at HF revision 7bce263b1537: EXECUTED CODE (trust_remote_code): the MosaicBERT model implementation `auto_map` points AutoModel at; imported and run by transformers.",
+      "executed_code": true,
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER VF-20 closure worker W8 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "2 retrievals compared: an HTTPS download from /resolve/<revision>/ and `git show <revision>:<file>` from a git clone of the repository (git protocol); SHA-256 with Python hashlib over the bytes; both gave the same digest; the git blob SHA-1 of the bytes equals the host's blobId",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing at the pinned revision (blobId = git blob SHA-1)",
+          "algorithm": "git-blob-sha1",
+          "value": "611b73d92807d1a22ad5790cda9e234db35827e8",
+          "matches_our_download": true,
+          "note": "For a non-LFS file the host publishes the git blob object id (SHA-1 of 'blob <n>\\0' + bytes); it equals the SHA-1 computed over the downloaded bytes, and the same bytes (same SHA-256) were read from a git clone of the repository over the git protocol. Published by HuggingFace for the stored file, not by the model authors."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/zhihan1996/DNABERT-2-117M/resolve/7bce263b15377fc15361f52cfab88f8b586abda0/",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "7bce263b15377fc15361f52cfab88f8b586abda0",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Immutable HuggingFace commit: `git ls-remote https://huggingface.co/zhihan1996/DNABERT-2-117M` lists it (tip of main on 2026-11-29) and the API /revision/<sha> returns it. The digest equals the host-published identifier of this file at that commit. The host is both the source and the publisher of that identifier.",
+          "evidence_class": "same_origin_checksum"
+        }
+      }
+    },
+    "hf:zhihan1996/DNABERT-2-117M:bert_padding.py": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/zhihan1996/DNABERT-2-117M/resolve/7bce263b15377fc15361f52cfab88f8b586abda0/bert_padding.py",
+      "sha256": "44d1c68afb1f585fdc66c150d4c60f1ed44a89c006abc57d50531d71940d7421",
+      "size_bytes": 6099,
+      "covers": "bert_padding.py at HF revision 7bce263b1537: EXECUTED CODE (trust_remote_code): imported by bert_layers.py.",
+      "executed_code": true,
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER VF-20 closure worker W8 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "2 retrievals compared: an HTTPS download from /resolve/<revision>/ and `git show <revision>:<file>` from a git clone of the repository (git protocol); SHA-256 with Python hashlib over the bytes; both gave the same digest; the git blob SHA-1 of the bytes equals the host's blobId",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing at the pinned revision (blobId = git blob SHA-1)",
+          "algorithm": "git-blob-sha1",
+          "value": "4da59be166036b2df98589a0e0b5d01a7044747d",
+          "matches_our_download": true,
+          "note": "For a non-LFS file the host publishes the git blob object id (SHA-1 of 'blob <n>\\0' + bytes); it equals the SHA-1 computed over the downloaded bytes, and the same bytes (same SHA-256) were read from a git clone of the repository over the git protocol. Published by HuggingFace for the stored file, not by the model authors."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/zhihan1996/DNABERT-2-117M/resolve/7bce263b15377fc15361f52cfab88f8b586abda0/",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "7bce263b15377fc15361f52cfab88f8b586abda0",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Immutable HuggingFace commit: `git ls-remote https://huggingface.co/zhihan1996/DNABERT-2-117M` lists it (tip of main on 2026-11-29) and the API /revision/<sha> returns it. The digest equals the host-published identifier of this file at that commit. The host is both the source and the publisher of that identifier.",
+          "evidence_class": "same_origin_checksum"
+        }
+      }
+    },
+    "hf:zhihan1996/DNABERT-2-117M:configuration_bert.py": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/zhihan1996/DNABERT-2-117M/resolve/7bce263b15377fc15361f52cfab88f8b586abda0/configuration_bert.py",
+      "sha256": "95fc868641b87bbcd7a32d2cd7b9f4769c27592e129daf167d14b5b8c74ec4c5",
+      "size_bytes": 1011,
+      "covers": "configuration_bert.py at HF revision 7bce263b1537: EXECUTED CODE (trust_remote_code): the config class `auto_map` points AutoConfig at.",
+      "executed_code": true,
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER VF-20 closure worker W8 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "2 retrievals compared: an HTTPS download from /resolve/<revision>/ and `git show <revision>:<file>` from a git clone of the repository (git protocol); SHA-256 with Python hashlib over the bytes; both gave the same digest; the git blob SHA-1 of the bytes equals the host's blobId",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing at the pinned revision (blobId = git blob SHA-1)",
+          "algorithm": "git-blob-sha1",
+          "value": "b27bed3d8ae09cd13fe64f8805bc2aef24e1ffec",
+          "matches_our_download": true,
+          "note": "For a non-LFS file the host publishes the git blob object id (SHA-1 of 'blob <n>\\0' + bytes); it equals the SHA-1 computed over the downloaded bytes, and the same bytes (same SHA-256) were read from a git clone of the repository over the git protocol. Published by HuggingFace for the stored file, not by the model authors."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/zhihan1996/DNABERT-2-117M/resolve/7bce263b15377fc15361f52cfab88f8b586abda0/",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "7bce263b15377fc15361f52cfab88f8b586abda0",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Immutable HuggingFace commit: `git ls-remote https://huggingface.co/zhihan1996/DNABERT-2-117M` lists it (tip of main on 2026-11-29) and the API /revision/<sha> returns it. The digest equals the host-published identifier of this file at that commit. The host is both the source and the publisher of that identifier.",
+          "evidence_class": "same_origin_checksum"
+        }
+      }
+    },
+    "hf:zhihan1996/DNABERT-2-117M:flash_attn_triton.py": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/zhihan1996/DNABERT-2-117M/resolve/7bce263b15377fc15361f52cfab88f8b586abda0/flash_attn_triton.py",
+      "sha256": "568d1ac3beca0b5e1df528a1f136aa19b6489a616fcf3784f33336a50bb1de81",
+      "size_bytes": 42737,
+      "covers": "flash_attn_triton.py at HF revision 7bce263b1537: EXECUTED CODE (trust_remote_code): the Triton attention kernels module bert_layers.py attempts to import.",
+      "executed_code": true,
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER VF-20 closure worker W8 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "2 retrievals compared: an HTTPS download from /resolve/<revision>/ and `git show <revision>:<file>` from a git clone of the repository (git protocol); SHA-256 with Python hashlib over the bytes; both gave the same digest; the git blob SHA-1 of the bytes equals the host's blobId",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing at the pinned revision (blobId = git blob SHA-1)",
+          "algorithm": "git-blob-sha1",
+          "value": "b2b946c06f8430153de15227b232d070e0fd62c9",
+          "matches_our_download": true,
+          "note": "For a non-LFS file the host publishes the git blob object id (SHA-1 of 'blob <n>\\0' + bytes); it equals the SHA-1 computed over the downloaded bytes, and the same bytes (same SHA-256) were read from a git clone of the repository over the git protocol. Published by HuggingFace for the stored file, not by the model authors."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/zhihan1996/DNABERT-2-117M/resolve/7bce263b15377fc15361f52cfab88f8b586abda0/",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "7bce263b15377fc15361f52cfab88f8b586abda0",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Immutable HuggingFace commit: `git ls-remote https://huggingface.co/zhihan1996/DNABERT-2-117M` lists it (tip of main on 2026-11-29) and the API /revision/<sha> returns it. The digest equals the host-published identifier of this file at that commit. The host is both the source and the publisher of that identifier.",
+          "evidence_class": "same_origin_checksum"
+        }
+      }
+    },
+    "hf:zhihan1996/DNABERT-2-117M:config.json": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/zhihan1996/DNABERT-2-117M/resolve/7bce263b15377fc15361f52cfab88f8b586abda0/config.json",
+      "sha256": "ba9bdafaff0cc3e30556927474d4a179519a9864012bed2628e9f1bc23c84bfd",
+      "size_bytes": 904,
+      "covers": "config.json at HF revision 7bce263b1537: model configuration; carries the `auto_map` that selects which python files are executed.",
+      "executed_code": false,
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER VF-20 closure worker W8 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "2 retrievals compared: an HTTPS download from /resolve/<revision>/ and `git show <revision>:<file>` from a git clone of the repository (git protocol); SHA-256 with Python hashlib over the bytes; both gave the same digest; the git blob SHA-1 of the bytes equals the host's blobId",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing at the pinned revision (blobId = git blob SHA-1)",
+          "algorithm": "git-blob-sha1",
+          "value": "8a18497de4d4a3f1cd183e90766f4a06fa25c8d4",
+          "matches_our_download": true,
+          "note": "For a non-LFS file the host publishes the git blob object id (SHA-1 of 'blob <n>\\0' + bytes); it equals the SHA-1 computed over the downloaded bytes, and the same bytes (same SHA-256) were read from a git clone of the repository over the git protocol. Published by HuggingFace for the stored file, not by the model authors."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/zhihan1996/DNABERT-2-117M/resolve/7bce263b15377fc15361f52cfab88f8b586abda0/",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "7bce263b15377fc15361f52cfab88f8b586abda0",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Immutable HuggingFace commit: `git ls-remote https://huggingface.co/zhihan1996/DNABERT-2-117M` lists it (tip of main on 2026-11-29) and the API /revision/<sha> returns it. The digest equals the host-published identifier of this file at that commit. The host is both the source and the publisher of that identifier.",
+          "evidence_class": "same_origin_checksum"
+        }
+      }
+    },
+    "hf:zhihan1996/DNABERT-2-117M:generation_config.json": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/zhihan1996/DNABERT-2-117M/resolve/7bce263b15377fc15361f52cfab88f8b586abda0/generation_config.json",
+      "sha256": "c993e393c12525ea015019130f83c90502efaa6de8d019e94856555614d9fae3",
+      "size_bytes": 90,
+      "covers": "generation_config.json at HF revision 7bce263b1537: generation configuration (read by from_pretrained when present).",
+      "executed_code": false,
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER VF-20 closure worker W8 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "2 retrievals compared: an HTTPS download from /resolve/<revision>/ and `git show <revision>:<file>` from a git clone of the repository (git protocol); SHA-256 with Python hashlib over the bytes; both gave the same digest; the git blob SHA-1 of the bytes equals the host's blobId",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing at the pinned revision (blobId = git blob SHA-1)",
+          "algorithm": "git-blob-sha1",
+          "value": "426f45119f533966a103be6217eea279e963b5d4",
+          "matches_our_download": true,
+          "note": "For a non-LFS file the host publishes the git blob object id (SHA-1 of 'blob <n>\\0' + bytes); it equals the SHA-1 computed over the downloaded bytes, and the same bytes (same SHA-256) were read from a git clone of the repository over the git protocol. Published by HuggingFace for the stored file, not by the model authors."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/zhihan1996/DNABERT-2-117M/resolve/7bce263b15377fc15361f52cfab88f8b586abda0/",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "7bce263b15377fc15361f52cfab88f8b586abda0",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Immutable HuggingFace commit: `git ls-remote https://huggingface.co/zhihan1996/DNABERT-2-117M` lists it (tip of main on 2026-11-29) and the API /revision/<sha> returns it. The digest equals the host-published identifier of this file at that commit. The host is both the source and the publisher of that identifier.",
+          "evidence_class": "same_origin_checksum"
+        }
+      }
+    },
+    "hf:zhihan1996/DNABERT-2-117M:tokenizer.json": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/zhihan1996/DNABERT-2-117M/resolve/7bce263b15377fc15361f52cfab88f8b586abda0/tokenizer.json",
+      "sha256": "5d178e8ce2ba55df97fff197f4b30f40133b95d7096be398c2df6b526c5d8cd3",
+      "size_bytes": 167908,
+      "covers": "tokenizer.json at HF revision 7bce263b1537: fast-tokenizer definition (BPE vocabulary and merges).",
+      "executed_code": false,
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER VF-20 closure worker W8 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "2 retrievals compared: an HTTPS download from /resolve/<revision>/ and `git show <revision>:<file>` from a git clone of the repository (git protocol); SHA-256 with Python hashlib over the bytes; both gave the same digest; the git blob SHA-1 of the bytes equals the host's blobId",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing at the pinned revision (blobId = git blob SHA-1)",
+          "algorithm": "git-blob-sha1",
+          "value": "3b3ab6d7aaf96050dbb992924867043e98bc4332",
+          "matches_our_download": true,
+          "note": "For a non-LFS file the host publishes the git blob object id (SHA-1 of 'blob <n>\\0' + bytes); it equals the SHA-1 computed over the downloaded bytes, and the same bytes (same SHA-256) were read from a git clone of the repository over the git protocol. Published by HuggingFace for the stored file, not by the model authors."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/zhihan1996/DNABERT-2-117M/resolve/7bce263b15377fc15361f52cfab88f8b586abda0/",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "7bce263b15377fc15361f52cfab88f8b586abda0",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Immutable HuggingFace commit: `git ls-remote https://huggingface.co/zhihan1996/DNABERT-2-117M` lists it (tip of main on 2026-11-29) and the API /revision/<sha> returns it. The digest equals the host-published identifier of this file at that commit. The host is both the source and the publisher of that identifier.",
+          "evidence_class": "same_origin_checksum"
+        }
+      }
+    },
+    "hf:zhihan1996/DNABERT-2-117M:tokenizer_config.json": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/zhihan1996/DNABERT-2-117M/resolve/7bce263b15377fc15361f52cfab88f8b586abda0/tokenizer_config.json",
+      "sha256": "f9d18c81f4dd9dd7db02e9f27cc1203228147d890bfce9167c3af6465ff5b769",
+      "size_bytes": 158,
+      "covers": "tokenizer_config.json at HF revision 7bce263b1537: tokenizer configuration.",
+      "executed_code": false,
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER VF-20 closure worker W8 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "2 retrievals compared: an HTTPS download from /resolve/<revision>/ and `git show <revision>:<file>` from a git clone of the repository (git protocol); SHA-256 with Python hashlib over the bytes; both gave the same digest; the git blob SHA-1 of the bytes equals the host's blobId",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing at the pinned revision (blobId = git blob SHA-1)",
+          "algorithm": "git-blob-sha1",
+          "value": "6623217350bd5b1eff2dd4830e6872699d3dc5cd",
+          "matches_our_download": true,
+          "note": "For a non-LFS file the host publishes the git blob object id (SHA-1 of 'blob <n>\\0' + bytes); it equals the SHA-1 computed over the downloaded bytes, and the same bytes (same SHA-256) were read from a git clone of the repository over the git protocol. Published by HuggingFace for the stored file, not by the model authors."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/zhihan1996/DNABERT-2-117M/resolve/7bce263b15377fc15361f52cfab88f8b586abda0/",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "7bce263b15377fc15361f52cfab88f8b586abda0",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Immutable HuggingFace commit: `git ls-remote https://huggingface.co/zhihan1996/DNABERT-2-117M` lists it (tip of main on 2026-11-29) and the API /revision/<sha> returns it. The digest equals the host-published identifier of this file at that commit. The host is both the source and the publisher of that identifier.",
+          "evidence_class": "same_origin_checksum"
+        }
+      }
+    },
+    "hf:zhihan1996/DNABERT-2-117M:pytorch_model.bin": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/zhihan1996/DNABERT-2-117M/resolve/7bce263b15377fc15361f52cfab88f8b586abda0/pytorch_model.bin",
+      "sha256": "7ff39ec77a484dd01070a41bfd6e95cdd7247bec80fe357ab43a4be33687aeba",
+      "size_bytes": 468354983,
+      "covers": "pytorch_model.bin at HF revision 7bce263b1537: model weights (a torch pickle archive; the repository has no safetensors file).",
+      "executed_code": false,
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER VF-20 closure worker W8 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "1 full download with Python urllib (468,354,983 bytes) from /resolve/<revision>/, SHA-256 with hashlib over the stream (not stored); compared with the host's LFS oid (API ?blobs=true) and with the oid inside the git-lfs pointer obtained over the git protocol: all equal",
+        "downloads_compared": 1,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing (lfs.sha256) at the pinned revision, and the git-lfs pointer in the repository's git object database (git clone, GIT_LFS_SKIP_SMUDGE=1)",
+          "algorithm": "sha256",
+          "value": "7ff39ec77a484dd01070a41bfd6e95cdd7247bec80fe357ab43a4be33687aeba",
+          "matches_our_download": true,
+          "note": "Published by HuggingFace as the LFS object id of the stored file, not by the model authors."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/zhihan1996/DNABERT-2-117M/resolve/7bce263b15377fc15361f52cfab88f8b586abda0/",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "7bce263b15377fc15361f52cfab88f8b586abda0",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Immutable HuggingFace commit: `git ls-remote https://huggingface.co/zhihan1996/DNABERT-2-117M` lists it (tip of main on 2026-11-29) and the API /revision/<sha> returns it. The digest equals the host-published identifier of this file at that commit. The host is both the source and the publisher of that identifier.",
+          "evidence_class": "same_origin_checksum"
+        }
+      }
+    },
+    "hf:facebook/esm2_t12_35M_UR50D:config.json": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/facebook/esm2_t12_35M_UR50D/resolve/6fbf070e65b0b7291e7bbcd451118c216cff79d8/config.json",
+      "sha256": "ae07364efa51e0fa1d81da3fe608f6d948abdbbb69785ba6e1df379a458e58ee",
+      "size_bytes": 778,
+      "covers": "config.json at HF revision 6fbf070e65b0: model configuration.",
+      "executed_code": false,
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER VF-20 closure worker W8 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "2 retrievals compared: an HTTPS download from /resolve/<revision>/ and `git show <revision>:<file>` from a git clone of the repository (git protocol); SHA-256 with Python hashlib over the bytes; both gave the same digest; the git blob SHA-1 of the bytes equals the host's blobId",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing at the pinned revision (blobId = git blob SHA-1)",
+          "algorithm": "git-blob-sha1",
+          "value": "3f64131bb610ed1ce482c4b5421fc358c785278f",
+          "matches_our_download": true,
+          "note": "For a non-LFS file the host publishes the git blob object id (SHA-1 of 'blob <n>\\0' + bytes); it equals the SHA-1 computed over the downloaded bytes, and the same bytes (same SHA-256) were read from a git clone of the repository over the git protocol. Published by HuggingFace for the stored file, not by the model authors."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/facebook/esm2_t12_35M_UR50D/resolve/6fbf070e65b0b7291e7bbcd451118c216cff79d8/",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "6fbf070e65b0b7291e7bbcd451118c216cff79d8",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Immutable HuggingFace commit: `git ls-remote https://huggingface.co/facebook/esm2_t12_35M_UR50D` lists it (tip of main on 2026-11-29) and the API /revision/<sha> returns it. The digest equals the host-published identifier of this file at that commit. The host is both the source and the publisher of that identifier.",
+          "evidence_class": "same_origin_checksum",
+          "repo_names_observed": [
+            "facebook/esm2_t12_35M_UR50D",
+            "biohub/esm2_t12_35M_UR50D"
+          ],
+          "repo_rename_note": "The repository `facebook/esm2_t12_35M_UR50D` answers 307 to `biohub/esm2_t12_35M_UR50D` (observed 2026-11-29); the host's API returns the same commit, file sizes, blob ids and LFS oid under both names. The loader keeps the name `facebook/esm2_t12_35M_UR50D`, which the hub client follows; the immutable revision is what is pinned."
+        }
+      }
+    },
+    "hf:facebook/esm2_t12_35M_UR50D:model.safetensors": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/facebook/esm2_t12_35M_UR50D/resolve/6fbf070e65b0b7291e7bbcd451118c216cff79d8/model.safetensors",
+      "sha256": "e35647818e0e064351d4531ed480d225a002567b4b2b93ad3a9246d753150fc0",
+      "size_bytes": 136008798,
+      "covers": "model.safetensors at HF revision 6fbf070e65b0: model weights (safetensors; the revision also holds pytorch_model.bin and tf_model.h5, which from_pretrained does not read when model.safetensors exists).",
+      "executed_code": false,
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER VF-20 closure worker W8 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "1 full download with Python urllib (136,008,798 bytes) from /resolve/<revision>/, SHA-256 with hashlib over the stream (not stored); compared with the host's LFS oid (API ?blobs=true) and with the oid inside the git-lfs pointer obtained over the git protocol: all equal",
+        "downloads_compared": 1,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing (lfs.sha256) at the pinned revision, and the git-lfs pointer in the repository's git object database (git clone, GIT_LFS_SKIP_SMUDGE=1)",
+          "algorithm": "sha256",
+          "value": "e35647818e0e064351d4531ed480d225a002567b4b2b93ad3a9246d753150fc0",
+          "matches_our_download": true,
+          "note": "Published by HuggingFace as the LFS object id of the stored file, not by the model authors."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/facebook/esm2_t12_35M_UR50D/resolve/6fbf070e65b0b7291e7bbcd451118c216cff79d8/",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "6fbf070e65b0b7291e7bbcd451118c216cff79d8",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Immutable HuggingFace commit: `git ls-remote https://huggingface.co/facebook/esm2_t12_35M_UR50D` lists it (tip of main on 2026-11-29) and the API /revision/<sha> returns it. The digest equals the host-published identifier of this file at that commit. The host is both the source and the publisher of that identifier.",
+          "evidence_class": "same_origin_checksum",
+          "repo_names_observed": [
+            "facebook/esm2_t12_35M_UR50D",
+            "biohub/esm2_t12_35M_UR50D"
+          ],
+          "repo_rename_note": "The repository `facebook/esm2_t12_35M_UR50D` answers 307 to `biohub/esm2_t12_35M_UR50D` (observed 2026-11-29); the host's API returns the same commit, file sizes, blob ids and LFS oid under both names. The loader keeps the name `facebook/esm2_t12_35M_UR50D`, which the hub client follows; the immutable revision is what is pinned."
+        }
+      }
+    },
+    "hf:facebook/esm2_t12_35M_UR50D:special_tokens_map.json": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/facebook/esm2_t12_35M_UR50D/resolve/6fbf070e65b0b7291e7bbcd451118c216cff79d8/special_tokens_map.json",
+      "sha256": "3aedcd4211c0d43aec4e607ff60a63255f3174ead795e997350f09a5f8cd9ee1",
+      "size_bytes": 125,
+      "covers": "special_tokens_map.json at HF revision 6fbf070e65b0: tokenizer special tokens.",
+      "executed_code": false,
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER VF-20 closure worker W8 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "2 retrievals compared: an HTTPS download from /resolve/<revision>/ and `git show <revision>:<file>` from a git clone of the repository (git protocol); SHA-256 with Python hashlib over the bytes; both gave the same digest; the git blob SHA-1 of the bytes equals the host's blobId",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing at the pinned revision (blobId = git blob SHA-1)",
+          "algorithm": "git-blob-sha1",
+          "value": "ba0f9b53dbbf27934f7555e5d31e37bdea9317f1",
+          "matches_our_download": true,
+          "note": "For a non-LFS file the host publishes the git blob object id (SHA-1 of 'blob <n>\\0' + bytes); it equals the SHA-1 computed over the downloaded bytes, and the same bytes (same SHA-256) were read from a git clone of the repository over the git protocol. Published by HuggingFace for the stored file, not by the model authors."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/facebook/esm2_t12_35M_UR50D/resolve/6fbf070e65b0b7291e7bbcd451118c216cff79d8/",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "6fbf070e65b0b7291e7bbcd451118c216cff79d8",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Immutable HuggingFace commit: `git ls-remote https://huggingface.co/facebook/esm2_t12_35M_UR50D` lists it (tip of main on 2026-11-29) and the API /revision/<sha> returns it. The digest equals the host-published identifier of this file at that commit. The host is both the source and the publisher of that identifier.",
+          "evidence_class": "same_origin_checksum",
+          "repo_names_observed": [
+            "facebook/esm2_t12_35M_UR50D",
+            "biohub/esm2_t12_35M_UR50D"
+          ],
+          "repo_rename_note": "The repository `facebook/esm2_t12_35M_UR50D` answers 307 to `biohub/esm2_t12_35M_UR50D` (observed 2026-11-29); the host's API returns the same commit, file sizes, blob ids and LFS oid under both names. The loader keeps the name `facebook/esm2_t12_35M_UR50D`, which the hub client follows; the immutable revision is what is pinned."
+        }
+      }
+    },
+    "hf:facebook/esm2_t12_35M_UR50D:tokenizer_config.json": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/facebook/esm2_t12_35M_UR50D/resolve/6fbf070e65b0b7291e7bbcd451118c216cff79d8/tokenizer_config.json",
+      "sha256": "7e9161ecdb548ec45a41cbc6b24aa4476fdd418461f491c4207baa99419a29ad",
+      "size_bytes": 95,
+      "covers": "tokenizer_config.json at HF revision 6fbf070e65b0: tokenizer configuration.",
+      "executed_code": false,
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER VF-20 closure worker W8 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "2 retrievals compared: an HTTPS download from /resolve/<revision>/ and `git show <revision>:<file>` from a git clone of the repository (git protocol); SHA-256 with Python hashlib over the bytes; both gave the same digest; the git blob SHA-1 of the bytes equals the host's blobId",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing at the pinned revision (blobId = git blob SHA-1)",
+          "algorithm": "git-blob-sha1",
+          "value": "3f0d47e841e1cb75257aeaf76d156802899a217e",
+          "matches_our_download": true,
+          "note": "For a non-LFS file the host publishes the git blob object id (SHA-1 of 'blob <n>\\0' + bytes); it equals the SHA-1 computed over the downloaded bytes, and the same bytes (same SHA-256) were read from a git clone of the repository over the git protocol. Published by HuggingFace for the stored file, not by the model authors."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/facebook/esm2_t12_35M_UR50D/resolve/6fbf070e65b0b7291e7bbcd451118c216cff79d8/",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "6fbf070e65b0b7291e7bbcd451118c216cff79d8",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Immutable HuggingFace commit: `git ls-remote https://huggingface.co/facebook/esm2_t12_35M_UR50D` lists it (tip of main on 2026-11-29) and the API /revision/<sha> returns it. The digest equals the host-published identifier of this file at that commit. The host is both the source and the publisher of that identifier.",
+          "evidence_class": "same_origin_checksum",
+          "repo_names_observed": [
+            "facebook/esm2_t12_35M_UR50D",
+            "biohub/esm2_t12_35M_UR50D"
+          ],
+          "repo_rename_note": "The repository `facebook/esm2_t12_35M_UR50D` answers 307 to `biohub/esm2_t12_35M_UR50D` (observed 2026-11-29); the host's API returns the same commit, file sizes, blob ids and LFS oid under both names. The loader keeps the name `facebook/esm2_t12_35M_UR50D`, which the hub client follows; the immutable revision is what is pinned."
+        }
+      }
+    },
+    "hf:facebook/esm2_t12_35M_UR50D:vocab.txt": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/facebook/esm2_t12_35M_UR50D/resolve/6fbf070e65b0b7291e7bbcd451118c216cff79d8/vocab.txt",
+      "sha256": "0b82cc0a7c7cf9e567b1e5892d793285b9fbae822c964ca48696f7db44598e03",
+      "size_bytes": 93,
+      "covers": "vocab.txt at HF revision 6fbf070e65b0: tokenizer vocabulary.",
+      "executed_code": false,
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER VF-20 closure worker W8 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "2 retrievals compared: an HTTPS download from /resolve/<revision>/ and `git show <revision>:<file>` from a git clone of the repository (git protocol); SHA-256 with Python hashlib over the bytes; both gave the same digest; the git blob SHA-1 of the bytes equals the host's blobId",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing at the pinned revision (blobId = git blob SHA-1)",
+          "algorithm": "git-blob-sha1",
+          "value": "6b946952cc35537226f07fd70957ee2f848880d2",
+          "matches_our_download": true,
+          "note": "For a non-LFS file the host publishes the git blob object id (SHA-1 of 'blob <n>\\0' + bytes); it equals the SHA-1 computed over the downloaded bytes, and the same bytes (same SHA-256) were read from a git clone of the repository over the git protocol. Published by HuggingFace for the stored file, not by the model authors."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/facebook/esm2_t12_35M_UR50D/resolve/6fbf070e65b0b7291e7bbcd451118c216cff79d8/",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "6fbf070e65b0b7291e7bbcd451118c216cff79d8",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Immutable HuggingFace commit: `git ls-remote https://huggingface.co/facebook/esm2_t12_35M_UR50D` lists it (tip of main on 2026-11-29) and the API /revision/<sha> returns it. The digest equals the host-published identifier of this file at that commit. The host is both the source and the publisher of that identifier.",
+          "evidence_class": "same_origin_checksum",
+          "repo_names_observed": [
+            "facebook/esm2_t12_35M_UR50D",
+            "biohub/esm2_t12_35M_UR50D"
+          ],
+          "repo_rename_note": "The repository `facebook/esm2_t12_35M_UR50D` answers 307 to `biohub/esm2_t12_35M_UR50D` (observed 2026-11-29); the host's API returns the same commit, file sizes, blob ids and LFS oid under both names. The loader keeps the name `facebook/esm2_t12_35M_UR50D`, which the hub client follows; the immutable revision is what is pinned."
+        }
+      }
+    }
+  },
+  "bundles": {},
+  "not_yet_pinned": {}
+}

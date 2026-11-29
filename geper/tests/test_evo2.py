@@ -8,6 +8,8 @@ and its wrapper object are mocked, mirroring the "pure function,
 independently testable" approach used elsewhere in this project.
 """
 
+import _fake_heavy_deps
+import pytest
 import sys
 import types
 import unittest
@@ -18,6 +20,16 @@ import torch
 from models.evo2 import Evo2Model
 from utils.exceptions import ModelLoadError
 from utils.auto_install import PackageCheckStatus
+
+
+# TST-N12 (founder decision): the tests marked with this decorator need REAL torch tensor computation. When the fake torch
+# stub is active (the heavy dependencies are not installed, as in a bare local environment) they cannot exercise anything
+# real, so they are SKIPPED with a visible reason instead of failing. With real torch installed (CI) the condition is False and
+# every one of them runs. Only tests that fail under the stub carry it; the rest of each file runs in both environments.
+requires_real_torch = pytest.mark.skipif(
+    "torch" in _fake_heavy_deps.active_stubs(),
+    reason="needs real torch; the fake torch stub is active in this environment (TST-N12)",
+)
 
 
 class TestEvo2Availability(unittest.TestCase):
@@ -155,10 +167,14 @@ class TestEvo2LoadImpl(unittest.TestCase):
             mock.patch("models.evo2.get_cuda_compute_capability", return_value=(8, 0)),
             mock.patch("models.evo2.check_pip_package_availability", return_value=PackageCheckStatus.PRESENT),
             mock.patch.dict(sys.modules, {"evo2": fake_evo2_module}),
+            # PIPE-12 (W4 closure: Evo 2 is now pinned, and the weights are fetched and verified by GEPER before the package gets a
+            # `local_path`; see test_pipe12_checkpoint_integrity_wiring.py). This test is about construction with the configured
+            # variant, so the 13 GB fetch+verify is stood aside for it alone (NEVER let a unit test reach the network here).
+            mock.patch("models.evo2.Evo2Model._verified_weights_path", return_value="/verified/evo2_7b_base.pt"),
         ):
             model._load_impl()
 
-        fake_evo2_cls.assert_called_once()
+        fake_evo2_cls.assert_called_once_with(mock.ANY, local_path="/verified/evo2_7b_base.pt")
         self.assertIs(model._evo2, fake_evo2_instance)
         self.assertIs(model.model, fake_evo2_instance)
         self.assertIs(model.tokenizer, fake_evo2_instance.tokenizer)
@@ -192,6 +208,7 @@ class TestEvo2Infer(unittest.TestCase):
         model._evo2 = mock.MagicMock(side_effect=fake_forward)
         return model, embedding_tensor
 
+    @requires_real_torch
     def test_infer_impl_pools_embeddings(self):
         model, embedding_tensor = self._make_model_with_fake_evo2()
         result = model._infer_impl("ACG")
@@ -203,6 +220,7 @@ class TestEvo2Infer(unittest.TestCase):
         self.assertEqual(result["embedding_layer"], "blocks.28.mlp.l3")
         self.assertEqual(result["dtype"], str(torch.bfloat16))
 
+    @requires_real_torch
     def test_infer_impl_truncates_oversized_sequence(self):
         model, _ = self._make_model_with_fake_evo2()
         from config import CONFIG

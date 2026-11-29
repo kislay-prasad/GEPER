@@ -27,13 +27,14 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tests.fixtures.generate_synthetic_reads import build_fixture_set
+from pipeline.alignment import bwa_runner
 from pipeline.alignment.stage import AlignmentStage
 from pipeline.variant_calling import freebayes_runner
 from pipeline.variant_calling.filtering import apply_pass_filter, FilterThresholds
 from pipeline.variant_calling.stage import VariantCallingStage
 from geper.pipeline.fastq.pipeline import FastqPipelineError
 
-HAVE_BWA = shutil.which("bwa") is not None
+HAVE_BWA = bwa_runner.is_available()  # the runner's own probe (bwa OR bwa-mem2), the same gate as test_pipeline_alignment (TST-N05)
 HAVE_SAMTOOLS = shutil.which("samtools") is not None
 HAVE_BCFTOOLS = shutil.which("bcftools") is not None
 HAVE_FREEBAYES = freebayes_runner.is_available()

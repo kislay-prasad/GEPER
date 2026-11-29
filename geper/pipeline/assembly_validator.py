@@ -79,22 +79,29 @@ _CONTIG_LENGTH_RE = re.compile(r"length=(\d+)", re.IGNORECASE)
 _CONTIG_ID_RE = re.compile(r"ID=(chr)?1,", re.IGNORECASE)
 
 
-def detect_vcf_assembly(header_lines: List[str]) -> Optional[str]:
-    """
-    Best-effort detection of the genome build a VCF's header declares.
-    Returns 'GRCh37', 'GRCh38', or None if undeterminable.
-    """
-    joined = "\n".join(header_lines).lower()
+def _marker_re(markers) -> "re.Pattern[str]":
+    """A build marker counts only as a WHOLE TOKEN (optionally followed by a patch suffix such as p13). A bare substring
+    test matched `b38` inside the hex md5 of a `##contig` line and `hg38` inside an unrelated note, so a GRCh37 VCF could
+    be classified GRCh38 (PIPE-05)."""
+    return re.compile(r"(?<![a-z0-9])(?:" + "|".join(markers) + r")(?:p\d+)?(?![a-z0-9])")
 
-    for marker in _GRCH38_MARKERS:
-        if marker in joined:
-            return "GRCh38"
-    for marker in _GRCH37_MARKERS:
-        if marker in joined:
-            return "GRCh37"
 
-    # No explicit build tag anywhere in the header -- fingerprint via
-    # the chr1 contig length, which differs between GRCh37 and GRCh38.
+_GRCH37_RE = _marker_re(_GRCH37_MARKERS)
+_GRCH38_RE = _marker_re(_GRCH38_MARKERS)
+_CONTIG_ASSEMBLY_RE = re.compile(r"[<,]assembly=([^,>]+)", re.IGNORECASE)
+
+
+def _builds_named_in(text: str) -> set:
+    found = set()
+    lowered = text.lower()
+    if _GRCH37_RE.search(lowered):
+        found.add("GRCh37")
+    if _GRCH38_RE.search(lowered):
+        found.add("GRCh38")
+    return found
+
+
+def _chr1_length_build(header_lines: List[str]) -> Optional[str]:
     for line in header_lines:
         if not line.startswith("##contig"):
             continue
@@ -103,8 +110,48 @@ def detect_vcf_assembly(header_lines: List[str]) -> Optional[str]:
         length_match = _CONTIG_LENGTH_RE.search(line)
         if length_match:
             return _CHR1_LENGTH_BY_BUILD.get(int(length_match.group(1)))
-
     return None
+
+
+def detect_vcf_assembly(header_lines: List[str]) -> Optional[str]:
+    """
+    Best-effort detection of the genome build a VCF's header declares.
+    Returns 'GRCh37', 'GRCh38', or None if undeterminable OR CONTRADICTORY.
+
+    Evidence is read in tiers, and every marker must be a whole token (PIPE-05):
+      1. the places that DECLARE a build: `##reference=` and the `assembly=` attribute of `##contig` lines;
+      2. only if tier 1 names nothing, any other header text;
+      3. the chr1 contig length, as the fallback fingerprint and as a cross-check.
+    A header whose evidence names BOTH builds, or whose declared build contradicts the chr1 length, returns None, which
+    `validate_assembly` already refuses without an explicit --assembly: a contradictory header must never silently pick one.
+    """
+    declared: set = set()
+    for line in header_lines:
+        lowered = line.lower()
+        if lowered.startswith("##reference="):
+            declared |= _builds_named_in(line.split("=", 1)[1])
+        elif lowered.startswith("##contig"):
+            for value in _CONTIG_ASSEMBLY_RE.findall(line):
+                declared |= _builds_named_in(value)
+    if not declared:
+        declared = _builds_named_in("\n".join(header_lines))
+
+    if len(declared) > 1:
+        logger.warning(
+            "VCF header names BOTH GRCh37 and GRCh38; the build is contradictory, so it is treated as undeterminable."
+        )
+        return None
+    length_build = _chr1_length_build(header_lines)
+    if declared:
+        (named,) = declared
+        if length_build is not None and length_build != named:
+            logger.warning(
+                f"VCF header names {named} but its chr1 contig length is that of {length_build}; contradictory, so "
+                "the build is treated as undeterminable."
+            )
+            return None
+        return named
+    return length_build
 
 
 #: What the report shows in place of a build for an exempt run. Deliberately
@@ -165,6 +212,22 @@ def _normalize_build(build: str) -> str:
     return token
 
 
+_CANONICAL_ASSEMBLIES = {"grch37": "GRCh37", "grch38": "GRCh38"}
+
+
+def canonical_assembly(build: Optional[str]) -> Optional[str]:
+    """
+    "GRCh37" or "GRCh38" for any spelling this module already treats as that build ('37', 'hg19', 'b37',
+    'GRCh37.p13', 'hg38', 'b38', 'GRCh38.p14', ...), else None (unsupported or unrecognised: 'hg18', 'GRCh36',
+    'T2T-CHM13', '', None). The one place that decides what a user-supplied `--assembly` means, so every consumer
+    (ClinVar, dbSNP, gnomAD, AlphaMissense, ClinGen, PS1/PM5) receives one of exactly two spellings and none of them
+    can silently treat an unrecognised string as GRCh38 (EVD-06).
+    """
+    if not isinstance(build, str) or not build.strip():
+        return None
+    return _CANONICAL_ASSEMBLIES.get(_normalize_build(build.strip()))
+
+
 def validate_assembly(
     header_lines: List[str], cli_assembly: Optional[str], record_chroms: Optional[List[str]] = None
 ) -> Optional[str]:
@@ -184,6 +247,17 @@ def validate_assembly(
     exception cannot be established and the refusal below stands.
     """
     detected = detect_vcf_assembly(header_lines)
+
+    if cli_assembly is not None and cli_assembly != "":
+        requested = canonical_assembly(cli_assembly)
+        if requested is None:
+            # An unrecognised spelling used to pass through untouched and every downstream normaliser fell back
+            # to GRCh38 (EVD-06): refuse it instead of guessing.
+            raise AssemblyMismatchError(
+                f"Unsupported --assembly value '{cli_assembly}'. Supported builds: GRCh37 (also hg19, b37) and "
+                "GRCh38 (also hg38, b38). Any other value would be silently treated as GRCh38 by some lookups."
+            )
+        cli_assembly = requested  # one canonical spelling from here on
 
     if detected is None:
         if cli_assembly is None and mito_only_exemption_reason(header_lines, record_chroms):
@@ -244,4 +318,4 @@ def validate_assembly(
             "detection is itself wrong."
         )
 
-    return cli_assembly or detected
+    return cli_assembly or canonical_assembly(detected) or detected

@@ -31,6 +31,7 @@ from clinical.admin_endpoints import ADMIN_FORBIDDEN, ADMIN_NOT_FOUND
 from clinical.tests import test_w162_registration_and_consent as _w162
 from clinical.tests.test_w162_registration_and_consent import MALFORMED, NOWHERE
 from clinical.tests.test_w168_review_workflow import (
+    approval_body,
     ALL,
     _cookie,
     _disagree,
@@ -213,12 +214,27 @@ class TestWhatItDoesNotReveal:
     def test_no_reason_variant_classification_hash_or_content_is_returned(self, client, world, reader, tmp_path):
         flow = draft_report(client, world, reader, tmp_path)
         assert concur(client, world, flow, reason=REASON).status_code == 201
-        assert _disagree(client, _cookie(client, world, "interpreter"), flow).status_code == 201
+        disagreement = _disagree(client, _cookie(client, world, "interpreter"), flow)
+        assert disagreement.status_code == 201
         done = _post(client, _cookie(client, world, "interpreter"), f"/review/reports/{flow['report_id']}/submission")
         assert done.status_code == 204
+        # RPT-06: an open disagreement blocks approval until an Approver acknowledges and resolves it.
+        claim = disagreement.json()["claim_id"]
+        approver_cookie = _cookie(client, world, "approver")
+        assert (
+            _post(client, approver_cookie, f"/review/claims/{claim}/acknowledgement", {"note": "read"}).status_code
+            == 201
+        )
+        resolved = _post(
+            client, approver_cookie, f"/review/claims/{claim}/resolution", {"outcome": "claim_rejected", "note": "x"}
+        )
+        assert resolved.status_code == 201
         assert (
             _post(
-                client, _cookie(client, world, "approver"), f"/review/reports/{flow['report_id']}/approval"
+                client,
+                _cookie(client, world, "approver"),
+                f"/review/reports/{flow['report_id']}/approval",
+                approval_body(flow["report_id"]),
             ).status_code
             == 204
         )

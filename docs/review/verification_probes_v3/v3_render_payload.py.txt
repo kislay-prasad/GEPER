@@ -1,0 +1,7 @@
+import json, sys
+sys.path.insert(0,'/home/user/GEPER/geper')
+from tests.test_signoff import _make_document
+ident = len(sys.argv)>2 and sys.argv[2]=="on"
+p={"document":_make_document(),"overrides":[],"signer":{"full_name":"Dr. A. Sharma, MD","registration_number":"MCI-12345","hospital":"ABC Diagnostics","user_id":"u1"},"reviewed_at":"2026-11-28T22:00:00+00:00","revision":{}}
+if ident: p["identity"]={"platform_sample_id":"00000000-1111-2222-3333-444444444444"}
+json.dump(p,open(sys.argv[1],"w"))

@@ -1,0 +1,25 @@
+# =============================================================================
+# Input of geper/requirements-model-stack.lock (OPS-N04 / PIPE-12 closure, W4): the model-stack Python dependencies of the
+# processing/engine image, resolved ONCE to exact versions with SHA-256 hashes for every file.
+#
+# This file lists what the image installs today, in the same places the Dockerfile installs it:
+#   * torch / torchvision / torchaudio: the CPU wheels from https://download.pytorch.org/whl/cpu (Dockerfile "pip install ... --index-url cpu"),
+#   * everything in geper/requirements.txt and kim_pipeline/requirements.txt (tensorflow, transformers, rna-fm, evo2, ...),
+#   * enformer-pytorch (Dockerfile: `pip install "enformer-pytorch==0.8.12"`) and intervaltree~=3.1.0 (borzoi-pytorch's own undeclared-by-
+#     omission runtime dependency, Dockerfile comment),
+#   * transformers==4.56.2 (the Dockerfile's final, authoritative pin; geper/tests/test_transformers_pin_matches_image.py).
+# NOT resolved here, but present in the lock because they are installed `--no-deps` by the Dockerfile and would otherwise make the resolver
+# fail: borzoi-pytorch==0.5.1 (declares transformers>=4.57.6, the known and accepted conflict with transformers==4.56.2) and mmsplice==2.4.0
+# (pins cyvcf2<=0.30.15, which cannot be built on Python 3.12; GEPER only needs its bundled .h5 weights). Their wheel hashes are appended to
+# the lock by hand from the PyPI JSON API (see the lock's header).
+#
+# Regenerate (see the lock's header for the exact command and what to verify afterwards).
+# =============================================================================
+torch==2.7.1+cpu
+torchvision==0.22.1+cpu
+torchaudio==2.7.1+cpu
+-r requirements.txt
+-r ../kim_pipeline/requirements.txt
+enformer-pytorch==0.8.12
+transformers==4.56.2
+intervaltree~=3.1.0

@@ -49,6 +49,8 @@ dao = _base.dao
 clinical = _base.clinical
 run_dir = _base.run_dir
 linked_run_dir = _base.linked_run_dir
+draft_linked_run_dir = _base.draft_linked_run_dir
+preparer_creds = _base.preparer_creds
 creds = _base.creds
 signed = _r.signed
 
@@ -60,7 +62,7 @@ def service(dao):
     """The real clinical app, answering from the test database through the test's DataAccess."""
     from clinical.app import app
     from clinical.auth_endpoints import _LOGIN_THROTTLE
-    from clinical.endpoints import _get_data_access
+    from clinical.endpoints import _get_auth_data_access, _get_data_access
 
     _LOGIN_THROTTLE.reset()
 
@@ -68,11 +70,13 @@ def service(dao):
         yield dao
 
     app.dependency_overrides[_get_data_access] = _shared
+    app.dependency_overrides[_get_auth_data_access] = _shared  # DATA-11 cutover: the login routes have their own dependency
     http = TestClient(app, base_url=URL, raise_server_exceptions=False)
     try:
         yield http
     finally:
         app.dependency_overrides.pop(_get_data_access, None)
+        app.dependency_overrides.pop(_get_auth_data_access, None)
         _LOGIN_THROTTLE.reset()
 
 
@@ -473,10 +477,14 @@ class TestSignoffStateReadOnly:
         self._same(under_review, direct)
         assert under_review["state"] == "under_review" and under_review["approver_id"] is None
 
-        dao.approve_report(signatory, clinical["report_id"])
+        # Mandatory two-person approval: the claimant (the signatory) cannot approve; a separate Approver does.
+        second = _base._login_with_roles(
+            dao, None, clinical["org_id"], clinical["admin"], "second-approver@org-a.test", ("Approver",)
+        )
+        dao.approve_report(second, clinical["report_id"])
         approved, direct = self._both(service, clinical, creds, dao)
         self._same(approved, direct)
-        assert approved["state"] == "approved" and approved["approver_id"] == signatory.user_id
+        assert approved["state"] == "approved" and approved["approver_id"] == second.user_id
         assert approved["approved_at"] is not None and approved["has_content_hash"] is True
 
     def test_a_retraction_is_flagged_and_the_state_is_unchanged(self, signed, service, clinical, creds, dao):
@@ -970,13 +978,22 @@ class TestLimsExportStatusThroughTheService:
         lims._main()
         return out
 
-    def test_a_retracted_report_exports_with_its_status_read_over_the_service(
+    def test_a_retracted_report_status_is_read_over_the_service_and_the_export_is_refused(
         self, signed, service, clinical, creds, dao, monkeypatch, tmp_path
     ):
+        # FOUNDER DECISION (RPT-12): the status is still read over the service -- and a retracted report is then REFUSED
+        # (this row used to assert it was exported with `is_retracted: true`). Nothing is written.
         _r._retract(clinical, dao)
+        with pytest.raises(LIMSExportBlockedError, match="retracted"):
+            self._run(signed, service, creds, monkeypatch, tmp_path)
+        assert not (tmp_path / "export.json").exists()
+
+    def test_an_unretracted_report_exports_with_its_status_read_over_the_service(
+        self, signed, service, creds, monkeypatch, tmp_path
+    ):
         out = self._run(signed, service, creds, monkeypatch, tmp_path)
         data = json.loads(open(out, encoding="utf-8").read())
-        assert data["export_format_version"] == "1.1.0" and data["report_status"]["is_retracted"] is True
+        assert data["export_format_version"] == "1.1.0" and data["report_status"]["is_retracted"] is False
 
     def test_without_a_service_address_a_linked_export_is_refused(self, signed, service, creds, monkeypatch, tmp_path):
         monkeypatch.delenv(s.CLINICAL_URL_ENV, raising=False)

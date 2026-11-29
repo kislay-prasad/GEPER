@@ -535,6 +535,8 @@ class CompositeConservationProvider:
         merged.source = "+".join(answered_by) if answered_by else "none"
         if error_messages and not merged.found:
             merged.error = "; ".join(error_messages)
+        elif error_messages:
+            merged.partial_error = "; ".join(error_messages)
         return merged
 
     def batch_query(self, variants: List[tuple]) -> List[ConservationAnnotation]:

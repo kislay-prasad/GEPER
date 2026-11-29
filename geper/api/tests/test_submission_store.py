@@ -50,14 +50,17 @@ class TestSubmissionStore:
         assert sub1.id is not None
         assert sub1.status == "queued"
 
-        # Create second submission with same org+key — should return existing
+        # Create second submission with same org+key AND THE SAME WORK -- should return existing.
+        # (JOB-05: this call used to send DIFFERENT work -- another VCF, sample and consent -- under the same key and assert it
+        # was treated as a replay of the first. That is the defect, not the contract: see
+        # test_job05_job09_submission_key_idempotency.py for the different-work case, which is now refused.)
         sub2 = store.create_submission(
             org_id="org-1",
             submission_key="key-1",
-            vcf_path="/path/to/vcf2",
+            vcf_path="/path/to/vcf",
             assembly="hg38",
-            sample_ref="sample-2",
-            consent_ref="consent-2",
+            sample_ref="sample-1",
+            consent_ref="consent-1",
         )
         assert sub2.id == sub1.id
         assert sub2.status == "queued"
@@ -284,7 +287,14 @@ class TestSubmissionStore:
         assert store.get_submission(sub.id).sample_id == sub.sample_id
         assert store.get_queued_submissions()[0].sample_id == sub.sample_id
         again = store.create_submission(
-            org_id=sub.org_id, submission_key="k", vcf_path="/v", assembly="hg38", sample_ref="s", consent_ref="c"
+            org_id=sub.org_id,
+            submission_key="k",
+            vcf_path="/v",
+            assembly="hg38",
+            sample_ref="s",
+            consent_ref="c",
+            order_id="0d0d0d0d-0000-4000-8000-000000000003",  # JOB-05: a replay is the same request, order/sample included
+            sample_id="5a5a5a5a-0000-4000-8000-000000000004",
         )
         assert again.id == sub.id and again.sample_id == sub.sample_id
 

@@ -10,6 +10,8 @@ loads real model registries -- out of scope for a unit test on an 8GB
 machine).
 """
 
+import _fake_heavy_deps
+import pytest
 import os
 import tempfile
 import unittest
@@ -31,6 +33,15 @@ from pipeline.provenance import (
     local_file_provenance,
     read_dataset_provenance_sidecar,
     write_dataset_provenance_sidecar,
+)
+
+
+# TST-N12 (founder decision, applied to the one further test of the same kind found after the 54): needs REAL torch. Under the
+# fake torch stub `import torch` succeeds but `get_num_threads` does not exist, so the honest-capture path cannot be exercised.
+# Skipped (visibly) only while the stub is active; with real torch (CI) it runs.
+requires_real_torch = pytest.mark.skipif(
+    "torch" in _fake_heavy_deps.active_stubs(),
+    reason="needs real torch; the fake torch stub is active in this environment (TST-N12)",
 )
 
 
@@ -265,6 +276,7 @@ class TestRuntimeEnvironmentProvenance(unittest.TestCase):
         self.assertIsInstance(result["logical_cpu_count"], int)
         self.assertGreater(result["logical_cpu_count"], 0)
 
+    @requires_real_torch
     def test_torch_thread_count_present_when_torch_importable(self):
         # This process has real torch installed (see VENV_BUILD_RECIPE.md) --
         # asserts the honest-capture path, not the fallback.
@@ -359,7 +371,8 @@ class TestOrchestratorStageProvenanceCapture(unittest.TestCase):
 
     def test_gnomad_dataset_id_is_the_version(self):
         fake_self = self._fake_self()
-        self._capture(fake_self, gnomad_result={"found": True, "skipped": False})
+        # EVD-07: the dataset id is the version only for an answer the GraphQL API actually served.
+        self._capture(fake_self, gnomad_result={"found": True, "skipped": False, "source": "graphql"})
         record = fake_self.provenance.get("gnomAD")
         self.assertEqual(record.status, VersionStatus.VERSION_KNOWN)
         self.assertEqual(record.version, "gnomad_r4")

@@ -1,0 +1,38 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AccountRootKeepsPolicyControl",
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::REPLACE_ACCOUNT_ID:root" },
+      "Action": "kms:*",
+      "Resource": "*"
+    },
+    {
+      "Sid": "KeyAdministratorsCannotUseTheKey",
+      "Effect": "Allow",
+      "Principal": { "AWS": "REPLACE_KEY_ADMIN_ROLE_ARN" },
+      "Action": [
+        "kms:Create*", "kms:Describe*", "kms:Enable*", "kms:List*", "kms:Put*", "kms:Update*", "kms:Revoke*",
+        "kms:Disable*", "kms:Get*", "kms:TagResource", "kms:UntagResource", "kms:ScheduleKeyDeletion", "kms:CancelKeyDeletion"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ApplicationUsesTheKeyOnlyThroughS3",
+      "Effect": "Allow",
+      "Principal": { "AWS": "REPLACE_APPLICATION_ROLE_ARN" },
+      "Action": ["kms:GenerateDataKey", "kms:Decrypt", "kms:DescribeKey"],
+      "Resource": "*",
+      "Condition": { "StringEquals": { "kms:ViaService": "s3.REPLACE_REGION.amazonaws.com" } }
+    },
+    {
+      "Sid": "DisasterRecoveryAndReconciliationReadersDecryptOnly",
+      "Effect": "Allow",
+      "Principal": { "AWS": "REPLACE_DR_READER_ROLE_ARN" },
+      "Action": ["kms:Decrypt", "kms:DescribeKey"],
+      "Resource": "*",
+      "Condition": { "StringEquals": { "kms:ViaService": "s3.REPLACE_REGION.amazonaws.com" } }
+    }
+  ]
+}

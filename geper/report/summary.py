@@ -78,6 +78,7 @@ from report.clinical_report_builder import (
     _consent_timestamp,
     _consent_value_label,
     _offline_sources_caveat_text,
+    unanalysed_records_caveat_text,
     _variant_hgvs_or_locus,
     _variant_reviewer_flags,
     # Relocated 2026-08-21 (A7): the QC vocabulary, thresholds and
@@ -1021,6 +1022,8 @@ def _build_patient_header_table(
     rows.extend(_consent_rows(patient, lbl, val))
 
     rows.append([Paragraph("Sample ID", lbl), Paragraph(esc(sample_id), val)])
+    if patient.get("platform_sample_id"):  # RPT-02: the platform's own sample id, shown only when the server supplied it
+        rows.append([Paragraph("Platform Sample ID", lbl), Paragraph(esc(patient["platform_sample_id"]), val)])
     rows.append([Paragraph("Run ID", lbl), Paragraph(esc(run_id), val)])
     rows.append([Paragraph("Genome Reference Build", lbl), Paragraph(assembly or "Not specified", val)])
     # Two different facts, not alternatives (#17): the document's own
@@ -1092,7 +1095,9 @@ def _build_provenance_flowables(document: Dict[str, Any], styles: Dict[str, Para
             styles["Footnote"],
         ),
         Spacer(1, 2 * mm),
-        Paragraph(f"<b>{SHORT_NAME} code version:</b> {document.get('code_version') or 'unknown'}", styles["BodyText"]),
+        # fmt: off  (test_geper_component_naming pins this exact source line, so the formatter must not wrap it)
+        Paragraph(f"<b>{SHORT_NAME} code version:</b> {esc(document.get('code_version') or 'unknown')}", styles["BodyText"]),
+        # fmt: on
         Spacer(1, 2 * mm),
     ]
 
@@ -1472,7 +1477,7 @@ def _build_clinician_summary_table(variants: List[Dict[str, Any]], styles: Dict[
         gene_line = f"{locus}<br/><b>{esc(gene)}</b>" if gene else locus
 
         acmg = (clinical or {}).get("acmg_classification") or {}
-        classification = acmg.get("classification") or "Not classified"
+        classification = esc(acmg.get("classification") or "Not classified")  # RPT-18
         # Report review round 10: net Tavtigian points inline, right on
         # the front-page dashboard row -- a reviewer skimming this table
         # can see why without opening the detailed finding section.
@@ -1525,7 +1530,7 @@ def _build_clinician_summary_table(variants: List[Dict[str, Any]], styles: Dict[
             Paragraph(str(idx), val),
             Paragraph(gene_line, small),
             Paragraph(classification, small),
-            Paragraph(confidence_text, small),
+            Paragraph(esc(confidence_text), small),
         ]
         if has_case_ranking:
             cp = variant_result.get("case_prioritization") or {}
@@ -1756,6 +1761,9 @@ def _build_clinician_summary_flowables(
     offline_caveat = _offline_sources_caveat_text(document)
     if offline_caveat:
         attention_lines.append(offline_caveat)
+    unanalysed_caveat = unanalysed_records_caveat_text(document)
+    if unanalysed_caveat:
+        attention_lines.append(unanalysed_caveat)
 
     # Heading + its first line of content are wrapped in `KeepTogether` so
     # the heading can never be stranded alone at the bottom of a page with
@@ -2041,7 +2049,7 @@ def _build_variant_section(idx: int, variant_result: Dict[str, Any], styles: Dic
     if acmg.get("classification"):
         flow.append(
             Paragraph(
-                f"<b>ACMG/AMP Classification (Tavtigian 2018 point system):</b> {acmg['classification']}",
+                f"<b>ACMG/AMP Classification (Tavtigian 2018 point system):</b> {esc(acmg['classification'])}",
                 styles["BodyText"],
             )
         )
@@ -2078,7 +2086,9 @@ def _build_variant_section(idx: int, variant_result: Dict[str, Any], styles: Dic
     if not confidence.get("pending") and confidence.get("label"):
         score = confidence.get("score")
         score_text = f" ({score:.0f}%)" if isinstance(score, (int, float)) else ""
-        flow.append(Paragraph(f"<b>Evidence Completeness:</b> {confidence['label']}{score_text}", styles["BodyText"]))
+        flow.append(
+            Paragraph(f"<b>Evidence Completeness:</b> {esc(confidence['label'])}{score_text}", styles["BodyText"])
+        )
         flow.append(
             Paragraph(
                 f"{EVIDENCE_COMPLETENESS_CAPTION} It is computed across seven independent categories "
@@ -2963,6 +2973,7 @@ def generate_pdf(
 
     patient = _parse_patient_meta(patient_meta)
     patient["consent"] = _document_consent(document)
+    patient["platform_sample_id"] = document.get("platform_sample_id")  # RPT-02: absent unless the server supplied it
     parsed_qc_metrics = _parse_qc_metrics(_document_qc_metrics(document))
     sample_id = _derive_sample_id(document)
     resolved_run_id = _derive_run_id(document, run_id)

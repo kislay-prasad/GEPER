@@ -300,7 +300,7 @@ class TestTheRoleTokenIsTheClinicianAndTheTreeSaysSo:
     diagram. These rows are the derivation, pinned.
     """
 
-    def test_the_vocabulary_is_the_seven_the_schema_enumerates(self):
+    def test_the_vocabulary_is_the_eight_the_schema_enumerates(self):
         from clinical.data_access import ROLES
 
         assert set(ROLES) == {
@@ -311,6 +311,7 @@ class TestTheRoleTokenIsTheClinicianAndTheTreeSaysSo:
             "Administrator",
             "Auditor",
             "System",
+            "Legal and Privacy",  # D-07 (migration 0020): the person who places and releases legal holds on final artefacts
         }, ROLES
 
     def test_the_schema_check_constraint_enumerates_the_same_seven(self):
@@ -413,9 +414,14 @@ class TestTheSourceGatesAllThreeOnTheOrdererAndDoesItFirst:
         w157 measured that and it is unchanged — so the instrument must say
         None for them.
         """
+        # OVERNIGHT SPRINT (founder decision DATA-02): `create_report`, `create_interpretation` and `create_reanalysis` now
+        # carry the Interpreter gate as their first statement, so they are the POSITIVE case here and the negative control
+        # moves to two methods that are ungated by design (session plumbing, not a clinical act).
         methods = _data_access_methods()
-        assert _first_role_gate(methods["create_report"]) is None
-        assert _first_role_gate(methods["create_interpretation"]) is None
+        assert _first_role_gate(methods["ping"]) is None
+        assert _first_role_gate(methods["session_valid"]) is None
+        for gated in ("create_report", "create_interpretation", "create_reanalysis"):
+            assert _first_role_gate(methods[gated]) == "Interpreter", gated
 
     def test_the_twin_the_analyser_answers_none_for_a_gate_that_is_second(self, tmp_path):
         """The other half of the same twin: "first" is the property, so an
@@ -1138,7 +1144,9 @@ class TestTheOtherOrganisationIsNotAddressable:
         response = _consent_over_http(
             client, cookie, world["a"]["patient"], scope="testing", supersedes=world["b"]["consent"]
         )
-        assert response.status_code == 201, response.text
+        # FOUNDER DECISION (DATA-12): a supersedes_id that names nothing of this patient/organisation is refused with 404 (this
+        # test used to assert 201, the behaviour the decision removes). The foreign consent is still untouched.
+        assert response.status_code == 404, response.text
         assert reader.get_consent(world["b"]["orderer"], world["b"]["consent"])["superseded_by"] is None
 
     def test_the_twin_the_same_identifiers_work_inside_their_own_organisation(self, client, world):
@@ -1249,18 +1257,21 @@ class TestTheAuditNamesTheClinicianAndTheOrganisation:
 
     def test_registration_is_audited_to_the_registering_clinician(self, client, world, reader):
         cookie = _staff_cookie(client, world["a"]["org_id"], world["a"]["orderer_email"])
+        before = self._rows(reader, world["a"]["auditor"], "patient_created")
         response = _register_over_http(client, cookie, name="Audited", dob="1970-02-03", sex="O")
         assert response.status_code == 201, response.text
 
-        rows = self._rows(reader, world["a"]["auditor"], "patient_created")
-        mine = [r for r in rows if r[2] == world["a"]["orderer_id"] and r[4].get("name") == "Audited"]
-        assert len(mine) == 1, rows
+        after = self._rows(reader, world["a"]["auditor"], "patient_created")
+        known = {r[0] for r in before}
+        mine = [r for r in after if r[0] not in known]
+        assert len(mine) == 1, after
         assert mine[0][1] == world["a"]["org_id"]
-        # THE DETAILS CARRY WHAT WAS SUBMITTED, and `dob` is the string this
-        # surface accepts -- which is also the evidence that the parse
-        # happened inside the domain method rather than in the handler.
-        assert mine[0][4]["dob"] == "1970-02-03"
-        assert mine[0][4]["sex"] == "O"
+        assert mine[0][2] == world["a"]["orderer_id"]
+        # FOUNDER DECISION (AUTH-07): this row used to pin that the details CARRY the submitted name and date of birth.
+        # They no longer do: a new entry names the registering clinician and the organisation, and the patient by
+        # identifier (`resource_id`, read through the audit surface elsewhere); the details hold neither name nor date.
+        assert mine[0][4] == {"sex": "O"}, mine[0][4]
+        assert "Audited" not in str(mine[0][4]) and "1970" not in str(mine[0][4])
 
     def test_consent_is_audited_to_the_recording_clinician(self, client, world, reader):
         cookie = _staff_cookie(client, world["a"]["org_id"], world["a"]["orderer_email"])

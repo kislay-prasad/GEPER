@@ -19,6 +19,7 @@ from typing import Dict, List, Optional, Tuple
 import requests
 
 from config import CONFIG
+from pipeline.ensembl_build import EnsemblBuildMismatchError, require_sequence_build
 from pipeline.vcf_parser import Variant
 from utils.exceptions import ExternalAPIError, SequenceGenerationError
 from utils.logger import get_logger
@@ -47,6 +48,9 @@ class SequenceContext:
     ref_sequence: str
     alt_sequence: str
     variant_offset: int  # 0-based offset of the variant within the window
+    # PIPE-14: set when the VCF's REF does not match the genome at this position (wrong build or wrong REF); None otherwise. A
+    # default, so every existing construction of a SequenceContext is unchanged.
+    reference_mismatch: Optional[str] = None
 
     @property
     def length(self) -> int:
@@ -93,7 +97,9 @@ class SequenceContextGenerator:
         ref_len = len(variant.ref)
 
         window_ref_allele = reference_window[variant_offset : variant_offset + ref_len]
+        reference_mismatch: Optional[str] = None
         if window_ref_allele.upper() != variant.ref.upper():
+            reference_mismatch = f"VCF REF='{variant.ref}', genome='{window_ref_allele}'"
             logger.warning(
                 f"Reference mismatch for {variant.chrom}:{variant.pos} "
                 f"(VCF REF='{variant.ref}', genome='{window_ref_allele}'). "
@@ -111,6 +117,7 @@ class SequenceContextGenerator:
             ref_sequence=reference_window,
             alt_sequence=alt_sequence,
             variant_offset=variant_offset,
+            reference_mismatch=reference_mismatch,
         )
 
     def compute_window(self, variant: Variant, flank: int) -> Tuple[str, int, int]:
@@ -263,6 +270,13 @@ class SequenceContextGenerator:
         for (chrom, start, end), entry in zip(batch, payload):
             expected_length = end - start + 1
             sequence = entry.get("seq") if isinstance(entry, dict) else None
+            try:
+                require_sequence_build(entry, self.assembly, f"{chrom}:{start}-{end}")
+            except EnsemblBuildMismatchError as exc:
+                # PIPE-07: an entry that names another build is never cached; the per-variant fetch (which refuses the same
+                # way) is then the only path left for this window.
+                logger.error(f"Discarding batch entry: {exc}")
+                continue
             if not sequence or len(sequence) != expected_length:
                 # Defensive: if a batch entry doesn't look like a clean
                 # match for the region we asked for (missing, empty,
@@ -302,6 +316,8 @@ class SequenceContextGenerator:
                 sequence = payload.get("seq")
                 if not sequence:
                     raise SequenceGenerationError(f"Ensembl returned no sequence for region '{region}'.")
+                # PIPE-07: refuse (never use) a sequence the service says is for another build than the one requested.
+                require_sequence_build(payload, self.assembly, region)
                 HEALTH.note_success("Ensembl")
                 return sequence.upper()
             except (requests.RequestException, ValueError) as exc:

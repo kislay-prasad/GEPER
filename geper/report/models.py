@@ -12,7 +12,7 @@ Clinical content excludes: timestamps, file paths, review status (workflow state
 
 Hash versions (ClinVar audit C2 follow-up). The digest is always 64 hex characters; WHICH content it covers is
 recorded next to it, as `content_hash_version` in the document (the sign-off manifest binds the document, version
-included, through `results_json_sha256`; its own key set is unchanged):
+included, through `results_json_sha256`; from version 3 the manifest also carries `patient_meta_sha256`):
 
 * version 1 (LEGACY, and what a document with no `content_hash_version` means): the content exactly as it was
   before the ClinVar record-type policy. Unchanged byte for byte, so every report approved before the policy
@@ -22,6 +22,12 @@ included, through `results_json_sha256`; its own key set is unchanged):
   conflict between them, the context-only records, the non-matching co-located records and the record-type
   warnings -- plus the context-only data sources. Context records still never affect ACMG scoring; they are
   attested so that reviewer-visible ClinVar information cannot change after approval without invalidating it.
+
+* version 3 (written by every new approval from RPT-20 on): version 2's content PLUS `patient_meta_sha256`, the digest of the patient
+  block the report prints (name, date of birth, gender, referring physician; see `report/patient_binding.py`), which the sign-off also
+  records in the manifest. Editing the patient metadata after sign-off therefore no longer leaves the signed hash valid for a report
+  that prints something different, and a legitimate change needs a NEW report version. Versions 1 and 2 are untouched: every report
+  signed before this is verified exactly as it always was, and nothing is rewritten.
 
 An unknown version never verifies.
 """
@@ -72,8 +78,9 @@ def _serialize_clinical_content(obj: Any) -> str:
 
 
 LEGACY_CONTENT_HASH_VERSION = 1
-CONTENT_HASH_VERSION = 2  # written by every new approval
-SUPPORTED_CONTENT_HASH_VERSIONS = (LEGACY_CONTENT_HASH_VERSION, CONTENT_HASH_VERSION)
+PATIENT_BINDING_HASH_VERSION = 3  # the first version that binds the printed patient block (RPT-20)
+CONTENT_HASH_VERSION = 3  # written by every new approval
+SUPPORTED_CONTENT_HASH_VERSIONS = (LEGACY_CONTENT_HASH_VERSION, 2, CONTENT_HASH_VERSION)
 
 # Fields of a ClinVar record that a report shows or that identify the evidence behind it.
 _ATTESTED_CLINVAR_RECORD_FIELDS = (
@@ -170,6 +177,8 @@ def _extract_clinical_content(document: Dict[str, Any], version: int = LEGACY_CO
     - Evidence and recommendations
     - conflict_resolution
     - overrides (clinician classification changes)
+    - assembly (RPT-20: the docstring used to list this under EXCLUDES; the code has always INCLUDED it, so a document
+      re-labelled with another genome build hashes differently -- see the `"assembly" in document` branch below)
     - version 2 only: the per-variant ClinVar attestation and the context-only data sources (see module docstring)
 
     EXCLUDES:
@@ -178,13 +187,16 @@ def _extract_clinical_content(document: Dict[str, Any], version: int = LEGACY_CO
     - review_status (workflow state, not clinical content)
     - vcf_samples (patient identifier, not clinical classification)
     - variant_count (redundant, computed from variants array length)
-    - assembly (could include, but excluded from hash to allow re-exports with different builds)
     - Any audit/administrative fields
     """
     clinical_content: Dict[str, Any] = {"variants": []}
     if version >= 2:
         # Domain separation: a version-2 digest can never equal a version-1 digest of the same document.
         clinical_content["content_hash_schema"] = f"geper-content-v{version}"
+    if version >= PATIENT_BINDING_HASH_VERSION:
+        # RPT-20: what the report prints about the patient. A version-3 document that carries no digest binds "none", so a digest
+        # added afterwards changes the hash too.
+        clinical_content["patient_meta_sha256"] = document.get("patient_meta_sha256")
 
     # Extract variants - only clinical interpretation, not metadata about the processing
     for variant_result in document.get("variants", []):

@@ -7,7 +7,30 @@ released one, over HTTP, and the FOURTH prefix this service serves.
     POST /review/reports/{report_id}/concurrence    Interpreter  record_sole_signatory_claim
     POST /review/reports/{report_id}/disagreement   Interpreter  record_disagreement_claim
     POST /review/reports/{report_id}/submission     Interpreter  submit_for_review
-    POST /review/reports/{report_id}/approval       Approver     approve_report
+    POST /review/reports/{report_id}/approval       Approver     approve_report   (body: document_sha256, RPT-01)
+    POST /review/reports/{report_id}/return         Approver     return_report    (RPT-21: reason + required corrections)
+    GET  /review/reports/{report_id}/disagreements  Interpreter, Approver, Auditor, Administrator   list_open_disagreements (RPT-06)
+    GET  /review/reports/{report_id}/review-history (same roles)                                    get_report_review_history
+    POST /review/claims/{claim_id}/acknowledgement  Approver     acknowledge_disagreement (RPT-06)
+    POST /review/claims/{claim_id}/resolution       Approver     resolve_disagreement     (RPT-06)
+    POST /review/reports/{report_id}/presented-artifacts            Approver  record_presented_artifacts (RPT-01)
+    POST /review/reports/{report_id}/presented-artifacts/verification (Interpreter, Approver, Auditor, Administrator)
+    GET  /review/retraction-notifications           Approver, Auditor, Administrator   list_retraction_notifications (RPT-11)
+    POST /review/retraction-notifications/{id}/events  Approver, Administrator  record_retraction_notification_event (RPT-11)
+    GET  /review/final-report/renderer-status       Approver     final_report_renderer_available (RPT-01)
+    POST /review/reports/{report_id}/final-report   the Approver who signed   finalise_report (generates and stores the final signed report)
+    GET  /review/reports/{report_id}/final-report-record   Interpreter, Approver, Auditor, Administrator   get_final_report_record (hashes only)
+    GET  /review/reports/{report_id}/final-report/{kind}   (same roles)   get_final_report_artifact (the stored bytes; kind = results-json | full-pdf | short-pdf)
+    GET  /review/reports/{report_id}/retracted-final-report/{kind}   Auditor, Administrator   get_retracted_final_report_for_audit (RPT-13: AUDIT ONLY, retracted reports only)
+    POST /review/reports/{report_id}/legal-holds     Legal and Privacy   place_legal_hold (D-07)
+    POST /review/legal-holds/{hold_id}/release-request   Legal and Privacy   request_legal_hold_release (D-07)
+    POST /review/legal-holds/{hold_id}/release-review    Legal and Privacy (a DIFFERENT person)   review_legal_hold_release (D-07)
+    GET  /review/legal-holds                         Legal and Privacy, Administrator, Auditor   list_legal_holds (D-07)
+    GET  /review/final-artifacts/reconciliation      Administrator, Auditor   reconcile_final_artifacts (D-07)
+    GET  /review/retraction-reviews                 Approver, Auditor, Administrator   list_retraction_reviews (RPT-04)
+    GET  /review/retractions/{id}/review-history    (same roles)                       get_retraction_review_history
+    POST /review/retractions/{id}/review-assignment Approver, Administrator   assign_retraction_review
+    POST /review/retractions/{id}/review-completion Approver (the assigned reviewer)  complete_retraction_review
     POST /review/reports/{report_id}/release        Approver     release_report  (to the patient portal)
     GET  /review/reports/{report_id}                Interpreter, Approver, Auditor, Administrator   read_report_status
     GET  /review/reports/{report_id}/revision       (same roles)                                    read_report_revision
@@ -69,15 +92,23 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
 from clinical.admin_endpoints import _forbidden, _not_found, _target
+from clinical.artifact_store import ArtifactStoreError
 from clinical.data_access import (
     AuthorizationError,
     BrokenRevisionRecordError,
     DataAccess,
+    FinalArtifactNotReadyError,
+    FinalReportIntegrityError,
+    LegalHoldError,
     IncompleteClinicianIdentityError,
+    NotAssignedReviewerError,
     NotFoundError,
+    ReportRetractedError,
     Session,
+    TwoPersonApprovalError,
 )
 from clinical.endpoints import _get_data_access, _get_session
+from clinical.final_report import FinalReportRendererUnavailable, FinalReportRenderFailed
 
 router = APIRouter(prefix="/review", tags=["review"])
 
@@ -119,6 +150,11 @@ class ReleaseRecorded(BaseModel):
     release_id: str
 
 
+class CodedErrorResponse(BaseModel):
+    detail: str
+    code: str
+
+
 class ErrorResponse(BaseModel):
     detail: str
 
@@ -147,7 +183,7 @@ def _bad_request(exc: ValueError) -> HTTPException:
         400: {"model": ErrorResponse, "description": "Blank reason, or report/interpretation mismatch"},
     },
 )
-async def record_concurrence(
+def record_concurrence(
     report_id: str,
     body: ConcurrenceRequest,
     session: Session = Depends(_get_session),
@@ -175,7 +211,7 @@ async def record_concurrence(
     summary="Record a disagreement with one variant's classification (Interpreter)",
     responses={**_COMMON, 400: {"model": ErrorResponse, "description": "Missing variant, classification or reason"}},
 )
-async def record_disagreement(
+def record_disagreement(
     report_id: str,
     body: DisagreementRequest,
     session: Session = Depends(_get_session),
@@ -204,7 +240,7 @@ async def record_disagreement(
     summary="Submit a draft report for review: draft -> under_review (Interpreter)",
     responses={**_COMMON, 400: {"model": ErrorResponse, "description": "Not a draft, or no reviewer claim of its own"}},
 )
-async def submit_for_review(
+def submit_for_review(
     report_id: str,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -222,22 +258,52 @@ async def submit_for_review(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+class ApprovalRequest(BaseModel):
+    """RPT-01 (founder decision): the SHA-256 of the report document the signer's tool rendered the PDF from, in the canonical
+    form `clinical.report_binding.document_binding_sha256` defines. The server compares it with the document it stores for the
+    report BEFORE it accepts the sign-off. Optional in the SCHEMA only so that a missing body reaches the role gate first (a
+    required body would answer 422 to a caller whose authorisation has not been evaluated, w162); the domain refuses a
+    sign-off that carries none (400, after the gate)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    document_sha256: Optional[str] = None
+
+
 @router.post(
     "/reports/{report_id}/approval",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Approve a report under review: under_review -> approved (Approver)",
-    responses={**_COMMON, 400: {"model": ErrorResponse, "description": "Not under review"}},
+    responses={
+        **_COMMON,
+        400: {
+            "model": ErrorResponse,
+            "description": (
+                "Not under review; an open disagreement blocks approval (RPT-06); the presented document hash is missing or "
+                "is not the stored document (RPT-01)"
+            ),
+        },
+    },
 )
-async def approve_report(
+def approve_report(
     report_id: str,
+    body: Optional[ApprovalRequest] = None,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
 ) -> Response:
     """`DataAccess.approve_report`, and nothing else. The approver recorded on
-    the report, and the content hash sealed with it, are the domain's."""
+    the report, and the content hash sealed with it, are the domain's. The route REQUIRES the presented document hash
+    (RPT-01); the domain verifies it against the stored document before anything is written."""
     target = _target(report_id)
     try:
-        dao.approve_report(session, target)
+        dao.approve_report(
+            session,
+            target,
+            document_sha256=body.document_sha256 if body is not None else None,
+            require_document_sha256=True,
+        )
+    except TwoPersonApprovalError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     except AuthorizationError:
         raise _forbidden()
     except NotFoundError:
@@ -247,14 +313,326 @@ async def approve_report(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+class ReturnRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str
+    required_corrections: str
+
+
+class NoteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    note: str
+
+
+class ResolutionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: str
+    note: str
+
+
+class NotificationEventRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    event: str
+    note: Optional[str] = None
+
+
+class PresentedArtifactsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    document_sha256: str
+    results_json_sha256: str
+    full_pdf_sha256: str
+    short_pdf_sha256: str
+
+
+class ArtifactVerificationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    results_json_sha256: Optional[str] = None
+    full_pdf_sha256: Optional[str] = None
+    short_pdf_sha256: Optional[str] = None
+
+
+class ReviewAssignmentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    assignee_id: str
+    note: Optional[str] = None
+
+
+class ReviewCompletionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: str
+    note: str
+
+
+class RecordedId(BaseModel):
+    id: str
+
+
+@router.post(
+    "/reports/{report_id}/return",
+    status_code=status.HTTP_201_CREATED,
+    response_model=RecordedId,
+    summary="Return a report under review to the Interpreter with the reason and the required corrections (Approver)",
+    responses={**_COMMON, 400: {"model": ErrorResponse, "description": "Not under review, or a reason is missing"}},
+)
+def return_report(
+    report_id: str,
+    body: ReturnRequest,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> RecordedId:
+    """`DataAccess.return_report` (RPT-21), and nothing else. The return is a permanent record; the report is revised by
+    the Interpreter and resubmitted through `/submission`."""
+    target = _target(report_id)
+    try:
+        return_id = dao.return_report(session, target, body.reason, body.required_corrections)
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return RecordedId(id=str(return_id))
+
+
+@router.post(
+    "/claims/{claim_id}/acknowledgement",
+    status_code=status.HTTP_201_CREATED,
+    response_model=RecordedId,
+    summary="Acknowledge an open disagreement (Approver, never its author)",
+    responses={
+        **_COMMON,
+        400: {"model": ErrorResponse, "description": "Already acknowledged, not under review, blank note"},
+    },
+)
+def acknowledge_disagreement(
+    claim_id: str,
+    body: NoteRequest,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> RecordedId:
+    """`DataAccess.acknowledge_disagreement` (RPT-06), and nothing else."""
+    target = _target(claim_id)
+    try:
+        resolution_id = dao.acknowledge_disagreement(session, target, body.note)
+    except TwoPersonApprovalError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return RecordedId(id=str(resolution_id))
+
+
+@router.post(
+    "/claims/{claim_id}/resolution",
+    status_code=status.HTTP_201_CREATED,
+    response_model=RecordedId,
+    summary="Resolve an acknowledged disagreement (Approver, never its author)",
+    responses={
+        **_COMMON,
+        400: {"model": ErrorResponse, "description": "Not acknowledged, already resolved, unknown outcome, blank note"},
+    },
+)
+def resolve_disagreement(
+    claim_id: str,
+    body: ResolutionRequest,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> RecordedId:
+    """`DataAccess.resolve_disagreement` (RPT-06), and nothing else."""
+    target = _target(claim_id)
+    try:
+        resolution_id = dao.resolve_disagreement(session, target, body.outcome, body.note)
+    except TwoPersonApprovalError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return RecordedId(id=str(resolution_id))
+
+
+@router.get(
+    "/reports/{report_id}/disagreements",
+    summary="The disagreements still blocking approval of a report (no reason text)",
+    responses=_COMMON,
+)
+def list_open_disagreements(
+    report_id: str,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    """`DataAccess.list_open_disagreements` (RPT-06), read-only."""
+    target = _target(report_id)
+    try:
+        rows = dao.list_open_disagreements(session, target)
+    except AuthorizationError:
+        raise _forbidden()
+    return JSONResponse(content=jsonable_encoder({"report_id": str(target), "open_disagreements": rows}))
+
+
+@router.get(
+    "/reports/{report_id}/review-history",
+    summary="Every return, acknowledgement and resolution recorded for a report (read-only)",
+    responses=_COMMON,
+)
+def read_review_history(
+    report_id: str,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    """`DataAccess.get_report_review_history` (RPT-21, RPT-06), read-only."""
+    target = _target(report_id)
+    try:
+        history = dao.get_report_review_history(session, target)
+    except AuthorizationError:
+        raise _forbidden()
+    return JSONResponse(content=jsonable_encoder({"report_id": str(target), **history}))
+
+
+@router.post(
+    "/reports/{report_id}/presented-artifacts",
+    status_code=status.HTTP_201_CREATED,
+    response_model=RecordedId,
+    summary="Record the hashes of the artefacts presented at sign-off (the Approver who signed)",
+    responses={
+        **_COMMON,
+        400: {"model": ErrorResponse, "description": "Not approved or released, malformed or mismatching hash"},
+    },
+)
+def record_presented_artifacts(
+    report_id: str,
+    body: PresentedArtifactsRequest,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> RecordedId:
+    """`DataAccess.record_presented_artifacts` (RPT-01), and nothing else."""
+    target = _target(report_id)
+    try:
+        artifact_id = dao.record_presented_artifacts(
+            session,
+            target,
+            document_sha256=body.document_sha256,
+            results_json_sha256=body.results_json_sha256,
+            full_pdf_sha256=body.full_pdf_sha256,
+            short_pdf_sha256=body.short_pdf_sha256,
+        )
+    except TwoPersonApprovalError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return RecordedId(id=str(artifact_id))
+
+
+@router.post(
+    "/reports/{report_id}/presented-artifacts/verification",
+    summary="Compare file hashes a caller holds with those recorded at sign-off (read-only)",
+    responses=_COMMON,
+)
+def verify_presented_artifacts(
+    report_id: str,
+    body: ArtifactVerificationRequest,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    """`DataAccess.verify_presented_artifacts` (RPT-01). A POST only because the hashes travel in a body; it writes nothing."""
+    target = _target(report_id)
+    try:
+        verdict = dao.verify_presented_artifacts(
+            session,
+            target,
+            results_json_sha256=body.results_json_sha256,
+            full_pdf_sha256=body.full_pdf_sha256,
+            short_pdf_sha256=body.short_pdf_sha256,
+        )
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return JSONResponse(content=jsonable_encoder({"report_id": str(target), **verdict}))
+
+
+@router.get(
+    "/retraction-notifications",
+    summary="The tracked worklist of retraction notifications owed to downstream consumers",
+    responses=_COMMON,
+)
+def list_retraction_notifications(
+    state: str = "open",
+    limit: Optional[str] = None,
+    offset: Optional[str] = None,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    """`DataAccess.list_retraction_notifications` (RPT-11), read-only; paging is validated by the domain."""
+    try:
+        rows = dao.list_retraction_notifications(session, state=state, limit=limit, offset=offset)
+    except AuthorizationError:
+        raise _forbidden()
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return JSONResponse(content=jsonable_encoder({"notifications": rows}))
+
+
+@router.post(
+    "/retraction-notifications/{notification_id}/events",
+    status_code=status.HTTP_201_CREATED,
+    response_model=RecordedId,
+    summary="Record that a retraction notification was delivered, acknowledged or completed (Approver, Administrator)",
+    responses={
+        **_COMMON,
+        400: {"model": ErrorResponse, "description": "Unknown event, wrong order, or already recorded"},
+    },
+)
+def record_retraction_notification_event(
+    notification_id: str,
+    body: NotificationEventRequest,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> RecordedId:
+    """`DataAccess.record_retraction_notification_event` (RPT-11), and nothing else."""
+    target = _target(notification_id)
+    try:
+        event_id = dao.record_retraction_notification_event(session, target, body.event, body.note)
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return RecordedId(id=str(event_id))
+
+
 @router.post(
     "/reports/{report_id}/release",
     status_code=status.HTTP_201_CREATED,
     response_model=ReleaseRecorded,
     summary="Release an approved report to the patient portal (Approver)",
-    responses={**_COMMON, 400: {"model": ErrorResponse, "description": "Not approved, or already released"}},
+    responses={
+        **_COMMON,
+        400: {"model": ErrorResponse, "description": "Not approved, or already released"},
+        409: {"model": CodedErrorResponse, "description": "No stored, verified final artefact (code final_artifact_not_ready)"},
+    },
 )
-async def release_report(
+def release_report(
     report_id: str,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -269,6 +647,18 @@ async def release_report(
         raise _forbidden()
     except NotFoundError:
         raise _not_found()
+    except FinalArtifactNotReadyError as exc:
+        # D-07, fail closed: no stored, verified final artefact means no delivery. Nothing was written.
+        return JSONResponse(  # type: ignore[return-value]
+            status_code=status.HTTP_409_CONFLICT,
+            content={"detail": str(exc), "code": "final_artifact_not_ready"},
+        )
+    except ReportRetractedError as exc:
+        # RPT-13: a retracted report is not delivered to any consumer. The fixed, non-clinical sentence; nothing was written.
+        return JSONResponse(  # type: ignore[return-value]
+            status_code=status.HTTP_409_CONFLICT,
+            content={"detail": str(exc), "code": "report_retracted"},
+        )
     except ValueError as exc:
         raise _bad_request(exc)
     return ReleaseRecorded(release_id=str(release_id))
@@ -320,11 +710,6 @@ class SignoffState(BaseModel):
     claims: list[SignoffClaim]
 
 
-class CodedErrorResponse(BaseModel):
-    detail: str
-    code: str
-
-
 REVISION_UNREADABLE = "revision_record_unreadable"
 
 
@@ -334,7 +719,7 @@ REVISION_UNREADABLE = "revision_record_unreadable"
     summary="A report's state, interpretation and retraction flag in the CALLER'S OWN organisation",
     responses=_COMMON,
 )
-async def read_report_status(
+def read_report_status(
     report_id: str,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -369,7 +754,7 @@ async def read_report_status(
         },
     },
 )
-async def read_report_revision(
+def read_report_revision(
     report_id: str,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -403,7 +788,7 @@ async def read_report_revision(
     summary="Where a report's sign-off stands, in the CALLER'S OWN organisation (read-only)",
     responses=_COMMON,
 )
-async def read_signoff_state(
+def read_signoff_state(
     report_id: str,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -436,3 +821,481 @@ async def read_signoff_state(
             for c in sign_off["claims"]
         ],
     )
+
+
+# ─── RPT-04: the formal clinical review AFTER a retraction (a stage of its own) ───────────────────────────────────
+
+
+@router.get(
+    "/retraction-reviews",
+    summary="The worklist of post-retraction clinical reviews",
+    responses=_COMMON,
+)
+def list_retraction_reviews(
+    state: str = "open",
+    limit: Optional[str] = None,
+    offset: Optional[str] = None,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    """`DataAccess.list_retraction_reviews` (RPT-04), read-only; paging is validated by the domain."""
+    try:
+        rows = dao.list_retraction_reviews(session, state=state, limit=limit, offset=offset)
+    except AuthorizationError:
+        raise _forbidden()
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return JSONResponse(content=jsonable_encoder({"reviews": rows}))
+
+
+@router.get(
+    "/retractions/{retraction_id}/review-history",
+    summary="The whole life of one retraction's clinical review (read-only)",
+    responses=_COMMON,
+)
+def read_retraction_review_history(
+    retraction_id: str,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    """`DataAccess.get_retraction_review_history` (RPT-04), read-only."""
+    target = _target(retraction_id)
+    try:
+        history = dao.get_retraction_review_history(session, target)
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    return JSONResponse(content=jsonable_encoder(history))
+
+
+@router.post(
+    "/retractions/{retraction_id}/review-assignment",
+    status_code=status.HTTP_201_CREATED,
+    response_model=RecordedId,
+    summary="Assign the clinical reviewer of a retraction (Approver, Administrator)",
+    responses={
+        **_COMMON,
+        400: {"model": ErrorResponse, "description": "Assignee not an enabled Approver, or already completed"},
+    },
+)
+def assign_retraction_review(
+    retraction_id: str,
+    body: ReviewAssignmentRequest,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> RecordedId:
+    """`DataAccess.assign_retraction_review` (RPT-04), and nothing else."""
+    target = _target(retraction_id)
+    try:
+        event_id = dao.assign_retraction_review(session, target, _target(body.assignee_id), body.note)
+    except TwoPersonApprovalError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return RecordedId(id=str(event_id))
+
+
+@router.post(
+    "/retractions/{retraction_id}/review-completion",
+    status_code=status.HTTP_201_CREATED,
+    response_model=RecordedId,
+    summary="Record the outcome of a retraction's clinical review (the assigned reviewer)",
+    responses={
+        **_COMMON,
+        400: {
+            "model": ErrorResponse,
+            "description": "Unknown outcome, blank notes, not assigned, or already completed",
+        },
+    },
+)
+def complete_retraction_review(
+    retraction_id: str,
+    body: ReviewCompletionRequest,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> RecordedId:
+    """`DataAccess.complete_retraction_review` (RPT-04), and nothing else."""
+    target = _target(retraction_id)
+    try:
+        event_id = dao.complete_retraction_review(session, target, body.outcome, body.note)
+    except TwoPersonApprovalError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except NotAssignedReviewerError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return RecordedId(id=str(event_id))
+
+
+# ─── RPT-01: the FINAL signed report, generated server-side after sign-off and stored byte for byte ──────────────────
+
+_FINAL_MEDIA = {
+    "results-json": ("application/json", "geper_results.json"),
+    "full-pdf": ("application/pdf", "geper_report_full.pdf"),
+    "short-pdf": ("application/pdf", "geper_report_short.pdf"),
+}
+
+
+@router.get(
+    "/final-report/renderer-status",
+    summary="Can this service generate the final signed report? (Approver)",
+    responses=_COMMON,
+)
+def final_report_renderer_status(
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    """`DataAccess.final_report_renderer_available` (RPT-01), read-only. A sign-off tool asks before it approves."""
+    try:
+        available = dao.final_report_renderer_available(session)
+    except AuthorizationError:
+        raise _forbidden()
+    return JSONResponse(content={"available": bool(available)})
+
+
+@router.post(
+    "/reports/{report_id}/final-report",
+    summary="Generate and store the final signed report of an approved report (the Approver who signed)",
+    responses={
+        **_COMMON,
+        400: {"model": ErrorResponse, "description": "Not approved, retracted, or its seal no longer verifies"},
+        502: {"model": CodedErrorResponse, "description": "The renderer failed (code final_report_render_failed)"},
+        503: {"model": CodedErrorResponse, "description": "No renderer here (code final_report_renderer_unavailable)"},
+    },
+)
+def finalise_report(
+    report_id: str,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    """`DataAccess.finalise_report` (RPT-01), and nothing else. Idempotent: a second call returns the stored record."""
+    target = _target(report_id)
+    try:
+        record = dao.finalise_report(session, target)
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except FinalReportRendererUnavailable as exc:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"detail": str(exc), "code": "final_report_renderer_unavailable"},
+        )
+    except FinalReportRenderFailed as exc:
+        return JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            content={"detail": str(exc), "code": "final_report_render_failed"},
+        )
+    except ArtifactStoreError as exc:
+        # D-07: the immutable store is not configured, unreachable, or returned bytes that did not verify. Nothing was recorded.
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"detail": f"the final-artefact store could not store and verify the report ({type(exc).__name__})", "code": "final_artifact_store_unavailable"},
+        )
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return JSONResponse(
+        status_code=status.HTTP_201_CREATED if record.get("created") else status.HTTP_200_OK,
+        content=jsonable_encoder(record),
+    )
+
+
+@router.get(
+    "/reports/{report_id}/final-report-record",
+    summary="The integrity record of a report's stored final artefacts (hashes only)",
+    responses=_COMMON,
+)
+def read_final_report_record(
+    report_id: str,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    """`DataAccess.get_final_report_record` (RPT-01), read-only: the canonical pre-sign-off `document_sha256` and the three
+    final-file hashes, kept as distinct records."""
+    target = _target(report_id)
+    try:
+        record = dao.get_final_report_record(session, target)
+    except AuthorizationError:
+        raise _forbidden()
+    if record is None:
+        raise _not_found()
+    return JSONResponse(content=jsonable_encoder(record))
+
+
+@router.get(
+    "/reports/{report_id}/final-report/{kind}",
+    summary="Download one stored final artefact, byte for byte (results-json, full-pdf, short-pdf)",
+    responses={**_COMMON, 500: {"model": CodedErrorResponse, "description": "Stored bytes no longer match their hash"}},
+)
+def download_final_report(
+    report_id: str,
+    kind: str,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    """`DataAccess.get_final_report_artifact` (RPT-01). The body is exactly the stored bytes; `X-Content-SHA256` carries their
+    hash, which the server re-verified on this read. An unknown `kind` is the same 404 as a missing report."""
+    target = _target(report_id)
+    if kind not in _FINAL_MEDIA:
+        raise _not_found()
+    try:
+        data, digest = dao.get_final_report_artifact(session, target, kind)
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except ReportRetractedError as exc:
+        # RPT-13: a retracted report's artefact is never served by this route again (the original stays in the store; internal
+        # audit reads it through `/retracted-final-report/{kind}`).
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={"detail": str(exc), "code": "report_retracted"},
+            headers={"Cache-Control": "no-store"},
+        )
+    except FinalReportIntegrityError as exc:
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": str(exc), "code": "final_report_integrity_failure"},
+        )
+    except ArtifactStoreError as exc:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"detail": f"the final-artefact store could not be read ({type(exc).__name__})", "code": "final_artifact_store_unavailable"},
+        )
+    media, filename = _FINAL_MEDIA[kind]
+    return Response(
+        content=data,
+        media_type=media,
+        headers={
+            "X-Content-SHA256": digest,
+            "Cache-Control": "no-store",
+            "Content-Disposition": f'attachment; filename="{filename}"',
+        },
+    )
+
+
+@router.get(
+    "/reports/{report_id}/retracted-final-report/{kind}",
+    summary="AUDIT ONLY: read the original signed artefact of a RETRACTED report (Auditor, Administrator)",
+    responses={
+        **_COMMON,
+        400: {"model": ErrorResponse, "description": "The report is not retracted (this path serves retracted reports only)"},
+        500: {"model": CodedErrorResponse, "description": "Stored bytes no longer match their hash"},
+    },
+)
+def read_retracted_final_report_for_audit(
+    report_id: str,
+    kind: str,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    """`DataAccess.get_retracted_final_report_for_audit` (RPT-13 d). NOT a download: the body is a JSON envelope that says RETRACTED /
+    WITHDRAWN, that it is an audit copy and not to be used, the original bytes' SHA-256 and size, and the bytes themselves
+    base64-encoded (decode to get the original signed file, byte for byte, and hash it). Every read is audited."""
+    import base64
+
+    target = _target(report_id)
+    if kind not in _FINAL_MEDIA:
+        raise _not_found()
+    try:
+        record = dao.get_retracted_final_report_for_audit(session, target, kind)
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except FinalReportIntegrityError as exc:
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": str(exc), "code": "final_report_integrity_failure"},
+        )
+    except ArtifactStoreError as exc:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"detail": f"the final-artefact store could not be read ({type(exc).__name__})", "code": "final_artifact_store_unavailable"},
+        )
+    except ValueError as exc:
+        raise _bad_request(exc)
+    data = record.pop("data")
+    body = {**record, "content_base64": base64.b64encode(data).decode("ascii")}
+    return JSONResponse(
+        content=jsonable_encoder(body),
+        headers={
+            "Cache-Control": "no-store",
+            "X-Report-Status": "RETRACTED-WITHDRAWN",
+            "X-Audit-Copy-Only": "true",
+            "X-Content-SHA256": str(record["sha256"]),
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+# ─── D-07: legal holds on final signed artefacts, and the reconciliation check ───────────────────────────────────────────────
+
+
+class LegalHoldPlacementRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str
+    scope: str
+    reference: Optional[str] = None
+
+
+class LegalHoldReleaseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str
+
+
+class LegalHoldReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    authorise: bool
+    reason: str
+
+
+class LegalHoldPlaced(BaseModel):
+    hold_id: str
+
+
+def _hold_conflict(exc: Exception) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc), "code": "legal_hold_state"})
+
+
+@router.post(
+    "/reports/{report_id}/legal-holds",
+    status_code=status.HTTP_201_CREATED,
+    response_model=LegalHoldPlaced,
+    summary="Place a legal hold on a report's final signed artefacts (Legal and Privacy)",
+    responses={**_COMMON, 400: {"model": ErrorResponse, "description": "A reason and a scope are required"}},
+)
+def place_legal_hold(
+    report_id: str,
+    body: LegalHoldPlacementRequest,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    """`DataAccess.place_legal_hold` (D-07), and nothing else: the actor is the session user, fixed by the domain method."""
+    target = _target(report_id)
+    try:
+        hold_id = dao.place_legal_hold(session, target, body.reason, body.scope, body.reference)
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except ArtifactStoreError as exc:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"detail": f"the hold could not be mirrored to the artefact store ({type(exc).__name__}); nothing was recorded", "code": "final_artifact_store_unavailable"},
+        )
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return LegalHoldPlaced(hold_id=str(hold_id))
+
+
+@router.post(
+    "/legal-holds/{hold_id}/release-request",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Request release of a legal hold (Legal and Privacy)",
+    responses={**_COMMON, 409: {"model": CodedErrorResponse, "description": "Not in a state that can be requested (code legal_hold_state)"}},
+)
+def request_legal_hold_release(
+    hold_id: str,
+    body: LegalHoldReleaseRequest,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    target = _target(hold_id)
+    try:
+        dao.request_legal_hold_release(session, target, body.reason)
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except LegalHoldError as exc:
+        return _hold_conflict(exc)
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/legal-holds/{hold_id}/release-review",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Authorise or decline a hold-release request (a different Legal and Privacy person)",
+    responses={**_COMMON, 409: {"model": CodedErrorResponse, "description": "No pending request, or the reviewer is the requester (code legal_hold_state)"}},
+)
+def review_legal_hold_release(
+    hold_id: str,
+    body: LegalHoldReviewRequest,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    target = _target(hold_id)
+    try:
+        dao.review_legal_hold_release(session, target, body.authorise, body.reason)
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except LegalHoldError as exc:
+        return _hold_conflict(exc)
+    except ArtifactStoreError as exc:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"detail": f"the hold could not be cleared in the artefact store ({type(exc).__name__}); it stays in force", "code": "final_artifact_store_unavailable"},
+        )
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/legal-holds",
+    summary="List legal holds with their derived status and full event history",
+    responses=_COMMON,
+)
+def list_legal_holds(
+    report_id: Optional[str] = None,
+    in_force_only: bool = False,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    target = _target(report_id) if report_id else None
+    try:
+        holds = dao.list_legal_holds(session, target, in_force_only)
+    except AuthorizationError:
+        raise _forbidden()
+    return JSONResponse(content=jsonable_encoder(holds))
+
+
+@router.get(
+    "/final-artifacts/reconciliation",
+    summary="Reconcile the recorded final artefacts with the object store (Administrator, Auditor)",
+    responses=_COMMON,
+)
+def reconcile_final_artifacts(
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    """`DataAccess.reconcile_final_artifacts` (D-07): reads back and re-hashes every recorded object, lists orphans, and compares the
+    store's legal-hold flags and lock dates with the database. A clean organisation returns empty lists."""
+    try:
+        findings = dao.reconcile_final_artifacts(session)
+    except AuthorizationError:
+        raise _forbidden()
+    except ArtifactStoreError as exc:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"detail": f"the artefact store could not be examined ({type(exc).__name__})", "code": "final_artifact_store_unavailable"},
+        )
+    return JSONResponse(content=jsonable_encoder(findings))
+

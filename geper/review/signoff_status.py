@@ -21,10 +21,15 @@ WHAT IT NEVER DOES
     a session (`POST /auth/login`, and `POST /auth/logout` when the adapter opened the session). Those create and end a
     server-side session (and are audited by the service like any login); they change no report.
   * It writes no file: no journal, no log, no marker, nothing under the run directory.
-  * It never says report content is verified. Content binding between the signed files and the approved server content
-    does not exist yet (design doc, Decision 1: P-BIND), so every output states "Content binding: NOT VERIFIED". The local
-    self-consistency check it does report (the document still hashes to the hash stored in it) proves only that the JSON was
-    not edited since it was hashed.
+  * It says content is VERIFIED only when it has compared it with something outside the run directory. VF-12: for a LINKED run
+    with credentials, the SHA-256 of the signed results JSON and of both PDFs on disk are compared with the hashes the clinical
+    service recorded for its stored final signed artefacts (`GET /review/reports/{id}/final-report-record`); an agreement is
+    reported as "Content binding: VERIFIED against the server-recorded hashes", a DISAGREEMENT is INVESTIGATE
+    (CONTENT_BINDING_MISMATCH: a forged but self-consistent run lands here), and a report with no server record (signed before
+    the server stored final artefacts, or the record could not be read) is "NOT VERIFIED" with the reason. An UNLINKED run has
+    nothing to compare against: "NOT VERIFIED" (its manifest signature, RPT-22, is reported separately). The local
+    self-consistency check (the document still hashes to the hash stored in it) proves only that the JSON was not edited since it
+    was hashed.
   * It never guesses. A service it cannot reach, an answer that is malformed, a session it cannot authenticate, or a
     server state that changes between the two reads yields UNREADABLE, not a best-effort classification.
 
@@ -57,6 +62,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from report.models import verify_content_hash
+from review import manifest_signing as _signing
+from review import revocation as _revocation
 from review.signoff import (
     AUDIT_LOG_FILENAME,
     FULL_PDF_FILENAME,
@@ -64,9 +71,11 @@ from review.signoff import (
     RESULTS_FILENAME,
     SHORT_PDF_FILENAME,
     ClinicalCredentials,
+    ClinicalLinkMissingError,
     _link_ids,
     _open_clinical,
     _sha256_file,
+    patient_meta_binding_problem,
     read_clinical_link,
 )
 from utils.exceptions import SignoffError
@@ -87,9 +96,20 @@ _EXIT = {
     UNREADABLE: EXIT_UNREADABLE,
 }
 
-BINDING_NOTICE = (
-    "Content binding: NOT VERIFIED. This tool cannot show that the local files are the content the clinical service "
-    "approved (no such mechanism exists yet); 'consistent' means only that what it can compare does not contradict."
+BINDING_NOT_VERIFIED_NOTICE = (
+    "Content binding: NOT VERIFIED. {why} 'Consistent' means only that what this tool could compare does not contradict."
+)
+BINDING_VERIFIED_NOTICE = (
+    "Content binding: VERIFIED against the server-recorded hashes: the SHA-256 of the signed results JSON and of both PDFs on "
+    "disk equal those the clinical service recorded for its stored final signed artefacts. This proves the files are the stored "
+    "ones; it does not prove the content is clinically correct, and the server's record is not itself authenticated here."
+)
+BINDING_MISMATCH_NOTICE = (
+    "Content binding: MISMATCH. The files on disk are NOT the final signed artefacts the clinical service recorded."
+)
+# kept for callers that imported the earlier constant: the NOT VERIFIED text with the original reason
+BINDING_NOTICE = BINDING_NOT_VERIFIED_NOTICE.format(
+    why="This tool cannot show that the local files are the content the clinical service approved."
 )
 NO_RECOVERY_NOTICE = "No automated recovery exists yet. This command reads and reports; it changes nothing."
 
@@ -112,6 +132,10 @@ class LocalFacts:
     override_invalid: int = 0  # override records with no usable claim id (missing, null, non-string, not a UUID)
     manifest: str = "absent"  # "absent" | "valid" | "invalid"
     manifest_problems: List[str] = field(default_factory=list)
+    manifest_signature: str = "absent"  # RPT-22: "absent" | "verified" | "invalid:<code>" (the manifest's Ed25519 signature)
+    manifest_signature_key_id: Optional[str] = None
+    manifest_signature_warnings: List[str] = field(default_factory=list)
+    patient_meta_changed: bool = False  # RPT-20: the metadata file no longer describes the patient block that was signed
     manifest_clinical: Dict[str, str] = field(default_factory=dict)
     full_pdf_present: bool = False
     short_pdf_present: bool = False
@@ -159,6 +183,9 @@ class StatusResult:
     server: Optional[Dict[str, Any]] = None
     local: Optional[Dict[str, Any]] = None
     next_steps: List[str] = field(default_factory=list)
+    # VF-12: "VERIFIED" | "MISMATCH" | "NOT VERIFIED", and why. Default is the honest one: nothing was compared.
+    content_binding: str = "NOT VERIFIED"
+    content_binding_why: str = "No comparison with the clinical service's recorded hashes was made."
 
     @property
     def exit_code(self) -> int:
@@ -176,7 +203,8 @@ class StatusResult:
             "server": self.server,
             "local": self.local,
             "next_steps": list(self.next_steps),
-            "content_binding": "NOT VERIFIED",
+            "content_binding": self.content_binding,
+            "content_binding_why": self.content_binding_why,
             "read_only": True,
         }
 
@@ -211,6 +239,21 @@ def _inspect_manifest(output_dir: str, document: Dict[str, Any], facts: LocalFac
         facts.manifest, facts.manifest_problems = "invalid", ["manifest_not_an_object"]
         return
 
+    # RPT-22: VERIFICATION BEFORE TRUST. Nothing below (no hash, no identity) is believed until the manifest's signature verifies.
+    # The `clinical` block is still read from an unverified manifest, only so that a run that names a clinical record without its
+    # link file is investigated (a refusal direction); it is never used to accept anything.
+    try:
+        check = _signing.verify_manifest(manifest, output_dir)
+        facts.manifest_signature = "verified"
+        facts.manifest_signature_key_id = check.key_id
+        facts.manifest_signature_warnings = list(check.warnings)
+    except _signing.ManifestSignatureError as exc:
+        facts.manifest_signature = f"invalid:{exc.code}"
+        facts.manifest = "invalid"
+        facts.manifest_problems = [f"manifest_signature_{exc.code}"]
+        _read_manifest_clinical(manifest, facts)
+        return
+
     for key, filename, missing, differs in (
         ("pdf_sha256", FULL_PDF_FILENAME, "full_pdf_missing", "full_pdf_differs_from_manifest"),
         ("short_pdf_sha256", SHORT_PDF_FILENAME, "short_pdf_missing", "short_pdf_differs_from_manifest"),
@@ -237,12 +280,23 @@ def _inspect_manifest(output_dir: str, document: Dict[str, Any], facts: LocalFac
             problems.append(f"{RESULTS_FILENAME}_unreadable")
         elif actual_results != recorded_results:
             problems.append("results_json_changed_since_signoff")
+    # RPT-20. Reported as its own fact, NOT as a manifest problem: the signed files verify, and nothing that reads only them (the
+    # export gates) is affected; what it stops is deriving a NEW document from the edited metadata (`refresh_revision`).
+    # A report signed before RPT-20 has no digest and is not checked.
+    if manifest.get("patient_meta_sha256") is not None and patient_meta_binding_problem(output_dir, manifest):
+        facts.patient_meta_changed = True
     manifest_hash, document_hash = manifest.get("content_hash"), document.get("content_hash")
     if manifest_hash and document_hash and manifest_hash != document_hash:
         problems.append("manifest_hash_differs_from_document")
     elif document_hash and not manifest_hash:
         problems.append("manifest_lacks_content_hash")
 
+    _read_manifest_clinical(manifest, facts)
+    facts.manifest = "valid" if not problems else "invalid"
+    facts.manifest_problems = problems
+
+
+def _read_manifest_clinical(manifest: Dict[str, Any], facts: LocalFacts) -> None:
     clinical = manifest.get("clinical")
     if isinstance(clinical, dict):
         # Only real identities are kept, in canonical form. A value that is present but is not a UUID is kept as a marker
@@ -255,8 +309,6 @@ def _inspect_manifest(output_dir: str, document: Dict[str, Any], facts: LocalFac
                 facts.manifest_clinical[k] = canonical
             elif value not in (None, ""):
                 facts.manifest_clinical[k] = _MALFORMED_IDENTITY
-    facts.manifest = "valid" if not problems else "invalid"
-    facts.manifest_problems = problems
 
 
 _MALFORMED_IDENTITY = "<not-a-uuid>"
@@ -355,6 +407,9 @@ def _local_summary(local: LocalFacts) -> Dict[str, Any]:
         "document_hash_against_its_own_stored_hash": local.document_hash,
         "manifest": local.manifest,
         "manifest_problems": list(local.manifest_problems),
+        "manifest_signature": local.manifest_signature,
+        "manifest_signature_key_id": local.manifest_signature_key_id,
+        "manifest_signature_warnings": list(local.manifest_signature_warnings),
         "full_pdf_present": local.full_pdf_present,
         "short_pdf_present": local.short_pdf_present,
         "local_audit_has_approved_entry": local.audit_has_approved,
@@ -789,11 +844,37 @@ def run_status(
     over HTTPS at `clinical_url` / $GEPER_CLINICAL_URL, never through a database connection.
     """
     local = inspect_local(output_dir)
+    # RPT-13 (Option A): a recorded retraction (the signed revocation notice, or the evidence that one was written) is checked
+    # FIRST, before the run directory is judged readable, before credentials are asked for and before anything is believed.
+    revocation = _revocation.revocation_state(output_dir)
+    if revocation["revoked"]:
+        return _result(
+            INVESTIGATE,
+            "RETRACTED_RECORDED_ON_DISK",
+            _revocation.NOTICE_TEXT,
+            reasons=[
+                f"recorded by: {', '.join(revocation['sources'])}",
+                f"notice signature: {revocation.get('signature') or 'n/a'}",
+            ],
+            hold=local.hold if local.readable else False,
+            local=_local_summary(local) if local.readable else None,
+        )
     if not local.readable:
         return _unreadable("LOCAL_UNREADABLE", f"The run directory cannot be read: {local.error}.")
 
     try:
         link = read_clinical_link(output_dir)
+    except ClinicalLinkMissingError as exc:
+        # RPT-14: the link file is gone but the run directory's other records say the run WAS linked. Never "unlinked".
+        if local.manifest_clinical:
+            return classify_unlinked(local)  # keeps its own, more specific code for a manifest that names a clinical record
+        return _result(
+            INVESTIGATE,
+            "LINK_FILE_MISSING_BUT_RUN_WAS_LINKED",
+            f"clinical_link.json is missing, but this run was linked to a clinical record ({exc}). It is not treated as unlinked.",
+            hold=local.hold,
+            local=_local_summary(local),
+        )
     except SignoffError:
         return _unreadable(
             "LINK_UNREADABLE",
@@ -801,7 +882,17 @@ def run_status(
             local,
         )
     if link is None:
-        return classify_unlinked(local)
+        unlinked = classify_unlinked(local)
+        unlinked.content_binding_why = (
+            "This run is not linked to a clinical record, so there is nothing outside the run directory to compare it with."
+            + (
+                f" Its manifest signature verified (key {local.manifest_signature_key_id}): that shows the manifest was written by a "
+                "holder of that key, not that the content is clinically correct."
+                if local.manifest_signature == "verified"
+                else ""
+            )
+        )
+        return unlinked
     try:
         link_ids = _link_ids(link)
     except SignoffError:
@@ -830,6 +921,24 @@ def run_status(
             )
         first = reader(session, link_ids[2])
         second = reader(session, link_ids[2])
+        # VF-12: the hashes the clinical service recorded for the report's stored final signed artefacts, read in the SAME session
+        # (no further login). Never raises into the classification: a failed read leaves the binding NOT VERIFIED, with the reason.
+        final_record: Optional[Dict[str, Any]] = None
+        final_why: Optional[str] = None
+        if isinstance(first, dict) and first.get("state") in ("approved", "released"):
+            record_reader = getattr(dao, "get_final_report_record", None)
+            if record_reader is None:
+                final_why = "the clinical access in use cannot read the stored final-artefact record"
+            else:
+                try:
+                    final_record = record_reader(session, link_ids[2])
+                    if final_record is None:
+                        final_why = (
+                            "the clinical service holds no stored final signed artefact for this report (signed before it stored "
+                            "them, or not yet finalised), so there is nothing to compare the files with"
+                        )
+                except Exception as exc:  # noqa: BLE001 -- a failed read is "not verified", with the type only
+                    final_why = f"the stored final-artefact record could not be read ({type(exc).__name__})"
         user_id = getattr(session, "user_id", None)
         session_org = getattr(session, "org_id", None)
     except da.SessionExpired:  # a subclass of AuthenticationError, so it must be caught first
@@ -879,7 +988,62 @@ def run_status(
             local,
             report_id,
         )
-    return classify(link_ids, None if first is None else _server_facts(first), local, user_id)
+    result = classify(link_ids, None if first is None else _server_facts(first), local, user_id)
+    return _apply_content_binding(result, output_dir, first, final_record, final_why)
+
+
+def _apply_content_binding(
+    result: StatusResult,
+    output_dir: str,
+    server_state: Optional[Dict[str, Any]],
+    final_record: Optional[Dict[str, Any]],
+    why_not: Optional[str],
+) -> StatusResult:
+    """
+    VF-12. Compare the files on disk with the hashes the clinical service recorded for its stored final signed artefacts and say
+    what that shows, no more. Only meaningful for an approved or released report; otherwise there is nothing to compare and the
+    binding stays NOT VERIFIED. A disagreement is INVESTIGATE whatever else the classification found (a forged but self-consistent
+    run is exactly this), unless the classification already was INVESTIGATE (kept, with the binding marked MISMATCH).
+    """
+    if not isinstance(server_state, dict) or server_state.get("state") not in ("approved", "released"):
+        result.content_binding_why = "The report is not approved on the clinical service, so there are no stored final artefacts to compare with."
+        return result
+    if not isinstance(final_record, dict):
+        result.content_binding_why = (why_not or "no stored final-artefact record was available.").capitalize() if why_not else "No stored final-artefact record was available."
+        return result
+    pairs = (
+        ("results_json_sha256", RESULTS_FILENAME),
+        ("full_pdf_sha256", FULL_PDF_FILENAME),
+        ("short_pdf_sha256", SHORT_PDF_FILENAME),
+    )
+    differing: List[str] = []
+    for key, filename in pairs:
+        recorded = final_record.get(key)
+        actual = _sha256_or_none(os.path.join(output_dir, filename))
+        if not isinstance(recorded, str) or not _HEX64.match(recorded.lower()) or actual is None or actual != recorded.lower():
+            differing.append(filename)
+    if not differing:
+        result.content_binding = "VERIFIED"
+        result.content_binding_why = BINDING_VERIFIED_NOTICE
+        return result
+    result.content_binding = "MISMATCH"
+    result.content_binding_why = BINDING_MISMATCH_NOTICE + " Differing: " + ", ".join(differing) + "."
+    if result.group != INVESTIGATE:
+        steps = list(_NEXT[INVESTIGATE])
+        return StatusResult(
+            INVESTIGATE,
+            "CONTENT_BINDING_MISMATCH",
+            "The files on disk are not the final signed artefacts the clinical service recorded for this report.",
+            reasons=[f"differs from the server-recorded hash: {name}" for name in differing],
+            hold=True,
+            report_id=result.report_id,
+            server=result.server,
+            local=result.local,
+            next_steps=["HOLD: do not export or deliver this run."] + steps,
+            content_binding="MISMATCH",
+            content_binding_why=result.content_binding_why,
+        )
+    return result
 
 
 # ══ presentation ══════════════════════════════════════════════════════════════════════════════════════════════════
@@ -907,8 +1071,20 @@ def format_text(result: StatusResult) -> str:
         )
         if loc["manifest_problems"]:
             lines.append(f"  manifest problems: {', '.join(loc['manifest_problems'])}")
+        if loc.get("manifest_signature") not in (None, "absent"):
+            lines.append(
+                f"  manifest signature: {loc['manifest_signature']}"
+                + (f" (key {loc['manifest_signature_key_id']})" if loc.get("manifest_signature_key_id") else "")
+            )
+        for warning in loc.get("manifest_signature_warnings") or []:
+            lines.append(f"  signature warning: {warning}")
     for step in result.next_steps:
         lines.append(f"Note: {step}")
-    lines.append(BINDING_NOTICE)
+    if result.content_binding == "VERIFIED":
+        lines.append(BINDING_VERIFIED_NOTICE)
+    elif result.content_binding == "MISMATCH":
+        lines.append(result.content_binding_why)
+    else:
+        lines.append(BINDING_NOT_VERIFIED_NOTICE.format(why=result.content_binding_why))
     lines.append(f"Exit code {result.exit_code}.")
     return "\n".join(lines)

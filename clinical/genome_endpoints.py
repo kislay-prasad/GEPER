@@ -169,7 +169,7 @@ def _clinic_entry(item: Dict[str, Any], name: str | None) -> Dict[str, Any]:
     response_model=PatientGenomeResponse,
     summary="Reference chromosomes for the authenticated patient's own released analyses (findings withheld)",
 )
-async def list_my_genome(
+def list_my_genome(
     patient_session: PatientSession = Depends(_get_patient_session),
     dao: DataAccess = Depends(_get_data_access),
 ) -> PatientGenomeResponse:
@@ -186,7 +186,7 @@ async def list_my_genome(
     response_model=PatientChromosomeResponse,
     summary="One reference chromosome of the authenticated patient's own released analyses (findings withheld)",
 )
-async def get_my_chromosome(
+def get_my_chromosome(
     name: str,
     patient_session: PatientSession = Depends(_get_patient_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -206,7 +206,7 @@ async def get_my_chromosome(
     response_model=ClinicGenomeResponse,
     summary="Chromosome-level small-variant summary for one patient in the CALLER'S OWN organisation (read-only)",
 )
-async def clinic_list_genome(
+def clinic_list_genome(
     patient_id: str,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -228,7 +228,7 @@ async def clinic_list_genome(
     response_model=ClinicChromosomeResponse,
     summary="One chromosome of one patient's analyses in the CALLER'S OWN organisation, with its variants (read-only)",
 )
-async def clinic_get_chromosome(
+def clinic_get_chromosome(
     patient_id: str,
     name: str,
     session: Session = Depends(_get_session),
@@ -383,7 +383,7 @@ def _maps(
     response_model=ClinicMapResponse,
     summary="Chromosome Explorer data for one patient: small variants, CNV and SV layers per assembly (read-only)",
 )
-async def clinic_genome_map(
+def clinic_genome_map(
     patient_id: str,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
@@ -413,7 +413,7 @@ async def clinic_genome_map(
     response_model=ClinicMapResponse,
     summary="One chromosome of the Chromosome Explorer data, optionally restricted to start..end (read-only)",
 )
-async def clinic_genome_map_chromosome(
+def clinic_genome_map_chromosome(
     patient_id: str,
     name: str,
     start: Optional[str] = None,

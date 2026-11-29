@@ -110,13 +110,15 @@ class TestEnsemblFallbackSingleCandidate(unittest.TestCase):
         self.assertEqual(resolution.status, GeneResolutionStatus.NOT_FOUND)
         self.assertIsNone(resolution.gene_symbol)
 
-    def test_request_failure_is_not_found_not_a_crash(self):
+    def test_request_failure_is_failed_not_not_found_and_not_a_crash(self):
+        # EVD-12: an Ensembl outage is FAILED, distinct from "answered, no gene here" (NOT_FOUND).
         with (
             mock.patch("pipeline.clingen.utils._fetch_overlapping_genes", return_value=None),
             mock.patch("pipeline.clingen.utils.genes_overlapping", return_value=None),
         ):
             resolution = resolve_gene_symbol_detail("19", _STK11_POS, build="GRCh38")
-        self.assertEqual(resolution.status, GeneResolutionStatus.NOT_FOUND)
+        self.assertEqual(resolution.status, GeneResolutionStatus.FAILED)
+        self.assertIsNone(resolution.gene_symbol)
 
     def test_single_non_coding_feature_still_resolves_via_fallback_pool(self):
         """No protein_coding candidate at all -- falls back to whatever

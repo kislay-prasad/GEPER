@@ -531,11 +531,13 @@ def test_a_link_retargeted_during_the_run_is_caught_by_the_path_check(
     org_dir = vcf_root / str(org_a["org_id"])
     (org_dir / "batch").mkdir(parents=True)
     path = org_dir / "batch" / "x.vcf"
-    path.write_text(VCF_TEXT, encoding="utf-8")
+    path.write_text(VCF_TEXT.replace("sample1", str(org_a["sample_id"])), encoding="utf-8")
     sub_id = submit(api(org_a["org_id"], KEY_A), org_a, path)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    (elsewhere / "x.vcf").write_text(VCF_TEXT, encoding="utf-8")  # identical bytes: only the path policy can object
+    (elsewhere / "x.vcf").write_text(
+        VCF_TEXT.replace("sample1", str(org_a["sample_id"])), encoding="utf-8"
+    )  # identical bytes: only the path policy can object
 
     real_spawn = submission_worker.spawn_tracked
 

@@ -152,7 +152,12 @@ def under_review(client, world, reader, tmp_path, tag="a"):
 
 def approved(client, world, reader, tmp_path, tag="a"):
     flow = under_review(client, world, reader, tmp_path, tag)
-    done = _post(client, _cookie(client, world, "approver", tag), f"/review/reports/{flow['report_id']}/approval")
+    done = _post(
+        client,
+        _cookie(client, world, "approver", tag),
+        f"/review/reports/{flow['report_id']}/approval",
+        approval_body(flow["report_id"]),
+    )
     assert done.status_code == 204, done.text
     return flow
 
@@ -176,6 +181,23 @@ def _sealed(report_id):
     and no domain reader exposes the approval seal, so this one narrow SELECT
     stands in -- the columns this file asserts on and nothing else."""
     return _rows("SELECT state, approver_id, content_hash FROM reports WHERE id = %s", (report_id,))[0]
+
+
+def approval_body(report_id):
+    """RPT-01: a sign-off presents the SHA-256 of the document it was prepared from. A test that approves over HTTP presents
+    the hash of the document the server stores (the tool computes the same from its local copy of the same document)."""
+    import json
+
+    from clinical.report_binding import document_binding_sha256
+
+    document = _rows(
+        "SELECT i.run_document FROM reports r JOIN interpretations i ON i.org_id = r.org_id AND i.id = r.interpretation_id "
+        "WHERE r.id = %s",
+        (str(report_id),),
+    )[0][0]
+    if isinstance(document, (str, bytes)):
+        document = json.loads(document)
+    return {"document_sha256": document_binding_sha256(document)}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -220,7 +242,7 @@ class TestTheCompleteWorkflow:
 
         # approval
         approver = _cookie(client, world, "approver")
-        assert _post(client, approver, f"/review/reports/{report}/approval").status_code == 204
+        assert _post(client, approver, f"/review/reports/{report}/approval", approval_body(report)).status_code == 204
         state, approver_id, sealed_hash = _sealed(report)
         assert state == "approved"
         assert approver_id == a["approver_id"]
@@ -620,10 +642,34 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
         "/review/reports/{report_id}/submission": ("POST",),
         "/review/reports/{report_id}/approval": ("POST",),
         "/review/reports/{report_id}/release": ("POST",),
+        "/review/reports/{report_id}/return": ("POST",),
+        "/review/reports/{report_id}/disagreements": ("GET",),
+        "/review/reports/{report_id}/review-history": ("GET",),
+        "/review/claims/{claim_id}/acknowledgement": ("POST",),
+        "/review/claims/{claim_id}/resolution": ("POST",),
+        "/review/reports/{report_id}/presented-artifacts": ("POST",),
+        "/review/reports/{report_id}/presented-artifacts/verification": ("POST",),
+        "/review/retraction-notifications": ("GET",),
+        "/review/retraction-notifications/{notification_id}/events": ("POST",),
+        "/review/retraction-reviews": ("GET",),
+        "/review/retractions/{retraction_id}/review-history": ("GET",),
+        "/review/retractions/{retraction_id}/review-assignment": ("POST",),
+        "/review/retractions/{retraction_id}/review-completion": ("POST",),
+        "/review/final-report/renderer-status": ("GET",),
+        "/review/reports/{report_id}/final-report": ("POST",),
+        "/review/reports/{report_id}/final-report-record": ("GET",),
+        "/review/reports/{report_id}/final-report/{kind}": ("GET",),
+        "/review/reports/{report_id}/legal-holds": ("POST",),
+        "/review/legal-holds/{hold_id}/release-request": ("POST",),
+        "/review/legal-holds/{hold_id}/release-review": ("POST",),
+        "/review/legal-holds": ("GET",),
+        "/review/final-artifacts/reconciliation": ("GET",),
         # The human-tool read API: two role-gated GETs on the same router.
         "/review/reports/{report_id}": ("GET",),
         "/review/reports/{report_id}/revision": ("GET",),
         "/review/reports/{report_id}/signoff-state": ("GET",),
+        # RPT-13: the audit-only read of a retracted report's original artefact (Auditor, Administrator).
+        "/review/reports/{report_id}/retracted-final-report/{kind}": ("GET",),
     }
 
     def test_each_is_served_once_with_the_declared_method_and_the_staff_dependency(self):
@@ -646,8 +692,20 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
         from clinical import review_endpoints
 
         tree = ast.parse(pathlib.Path(review_endpoints.__file__).read_text(encoding="utf-8"))
-        handlers = [n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef)]
-        assert len(handlers) == 8  # five writes and the three reads
+        # IDN-08: handlers are plain `def` (run in FastAPI's thread pool), so they are found by their route decorator,
+        # not by being `async`. A helper function is not a handler.
+        handlers = [
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and any(
+                isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and ast.unparse(d.func.value) == "router"
+                for d in n.decorator_list
+            )
+        ]
+        assert (
+            len(handlers) == 31
+        )  # five writes and the three reads, plus the overnight-sprint routes (RPT-06/21/11/01, RPT-04, RPT-01) and RPT-13's audit read
         for handler in handlers:
             calls = [
                 n
@@ -806,9 +864,13 @@ class TestTheDenialsOnlyDecoratorDoesNotDuplicate:
             def commit(self):
                 pass
 
+            def rollback(self):  # DBP-01: an @auditable act is atomic by default, so a failing delegate rolls back
+                pass
+
         class Stub:
             def __init__(self):
                 self.rows = []
+                self._in_transaction = False  # DBP-01: what DataAccess.__init__ provides and the decorator now reads
                 self._DataAccess__connection = Connection()
 
             def _write_audit_entry(self, action, resource_type, resource_id, outcome, **kw):

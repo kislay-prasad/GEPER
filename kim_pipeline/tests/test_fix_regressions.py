@@ -504,7 +504,10 @@ class TestFix5PathValidation:
         """Import validator; skip if FastAPI deps are unavailable."""
         try:
             import api.main  # noqa: F401
-        except Exception as e:
+        except ModuleNotFoundError as e:
+            # TST-N04: only a missing web-framework package skips; any other failure to import the app is a defect.
+            if (e.name or "").split(".")[0] not in {"fastapi", "httpx", "starlette", "anyio"}:
+                raise
             pytest.skip(f"api.main could not be imported: {e}")
 
     def _validator(self):

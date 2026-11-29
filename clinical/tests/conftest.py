@@ -59,8 +59,20 @@ clinical/tests/db_guard.py for why it is an opt-in and not a blocklist.
 from __future__ import annotations
 
 import os
+import sys
+from pathlib import Path
 
 import pytest
+
+import clinical.data_access as _data_access_at_collection
+
+# TST-N14: a per-test ceiling (default 300 s; see shared/pytest_per_test_timeout.py). The repo root goes on sys.path first so
+# this worktree's own shared/ is the one imported.
+_repo_root = Path(__file__).resolve().parent.parent.parent
+if str(_repo_root) not in sys.path:
+    sys.path.insert(0, str(_repo_root))
+from shared import pytest_per_test_timeout as _per_test_timeout  # noqa: E402
+from shared.pytest_per_test_timeout import pytest_runtest_protocol  # noqa: E402, F401
 
 REQUIRE_DB_ENV = "CLINICAL_REQUIRE_DB"
 DSN_ENV = "CLINICAL_TEST_DSN"
@@ -87,6 +99,31 @@ def _require_db() -> bool:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    _per_test_timeout.register_marker(config)  # TST-N14
+    config.addinivalue_line(
+        "markers",
+        "final_artifact_gate: run with the D-07 fail-closed release gate ON (see _final_artifact_gate_is_off_unless_asked)",
+    )
+    config.addinivalue_line(
+        "markers",
+        "bound_tenancy: run on the production default (bound tenancy) instead of the explicit legacy mode (see _legacy_tenant_mode_unless_bound)",
+    )
+    config.addinivalue_line(
+        "markers",
+        "mandatory_mfa: run with the AUTH-15 mandatory second factor ON, the production state (see _staff_mfa_is_off_unless_asked)",
+    )
+    config.addinivalue_line(
+        "markers",
+        "password_policy: run with the AUTH-14 password policy and forced-reset gate ON, the production state (see _password_policy_is_off_unless_asked)",
+    )
+    config.addinivalue_line(
+        "markers",
+        "key_custody_production: run with the D-09 two-custodian key custody enforced, the production state (see _key_custody_legacy_single_key_unless_asked)",
+    )
+    _pytest_configure_database_requirement(config)
+
+
+def _pytest_configure_database_requirement(config: pytest.Config) -> None:
     """
     Fail at collection, not at test time, when the job demands a database and
     has not been given one. UsageError exits pytest with code 4 before a
@@ -118,6 +155,8 @@ def pytest_runtest_makereport(item, call):
     if not _require_db():
         return
     report = outcome.get_result()
+    if report.skipped and "LOCAL-ONLY:" in str(getattr(report, "longrepr", "")):
+        return  # the ONE sanctioned skip: a property that needs server binaries / a server log this machine lacks (clinical/tests/pg_server_log.py)
     if report.skipped:
         report.outcome = "failed"
         reason = getattr(report, "longrepr", None)
@@ -246,3 +285,261 @@ def _clinical_database_is_reachable() -> None:
     except Exception as exc:
         host, port, dbname = _address_only(dsn)
         pytest.exit(_unreachable_message(host, port, dbname, exc), returncode=4)
+
+
+@pytest.fixture(autouse=True)
+def _legacy_tenant_mode_unless_bound(request, monkeypatch):
+    """
+    DATA-11 cutover. The production default is BOUND: requests connect as `clinical_web` with a 256-bit session token, logins as
+    `clinical_auth`, workers as `clinical_worker` (clinical/tenancy.py). The ~4,000 pre-cutover tests build sessions as UUIDs and run
+    as the database owner, so they are pinned to the explicit legacy mode HERE, per test. A test carrying `@pytest.mark.bound_tenancy`
+    runs on the production default; test_stab_data11_application_cutover.py is the end-to-end proof of that mode, with real logins
+    for all five roles. A structural test fails if this fixture ever stops being the only place the suite selects legacy mode.
+    """
+    from clinical.tests import bound_roles
+
+    if request.node.get_closest_marker("bound_tenancy") is not None:
+        monkeypatch.delenv("CLINICAL_TENANT_MODE", raising=False)
+        if bound_roles.mfa_assist_for(request.node.nodeid, request.node.get_closest_marker("mandatory_mfa") is not None) and not os.getenv("CLINICAL_TOTP_SECRET_KEYS"):
+            monkeypatch.setenv("CLINICAL_TOTP_SECRET_KEYS", bound_roles.MFA_KEY)  # W9: the app decrypts the factors the harness enrols
+        return
+
+    if bound_roles.enabled() and bound_roles.exemption(request.node.nodeid) is None and os.getenv(DSN_ENV):
+        # B11, opt-in only (CLINICAL_TEST_BOUND_ROLES=1): the production default (bound mode, a real DSN per restricted role) instead of
+        # the explicit legacy pin, so HTTP-level tests reach the database as clinical_web / clinical_auth / clinical_worker.
+        bound_roles.bound_environment(
+            monkeypatch,
+            os.environ[DSN_ENV],
+            mfa_assist=bound_roles.mfa_assist_for(request.node.nodeid, request.node.get_closest_marker("mandatory_mfa") is not None),
+        )
+        return
+    monkeypatch.setenv("CLINICAL_TENANT_MODE", "legacy")
+
+
+@pytest.fixture(autouse=True)
+def _readiness_cache_is_off_and_connection_gates_are_fresh(monkeypatch):
+    """
+    AUTH-12. The readiness probe remembers its answer for a few seconds in production (`clinical.app._READINESS_CACHE`); the suite's
+    probe tests change the database between calls and must see the change at once, so the cache is pinned OFF here, per test. The
+    cache itself is proved, with an explicit TTL, in test_stab_auth12_connection_bound_and_readyz.py. The per-role request
+    connection gates are rebuilt per test so a test that sets a limit cannot leak it into the next.
+    """
+    import sys
+
+    monkeypatch.setenv("CLINICAL_READYZ_CACHE_SECONDS", "0")  # TTL 0: the cache never stores, so there is nothing to clear
+    endpoints = sys.modules.get("clinical.endpoints")  # not imported here: a test that never loads it needs no gates reset
+    if endpoints is not None:
+        endpoints._reset_connection_gates()
+    yield
+    endpoints = sys.modules.get("clinical.endpoints")
+    if endpoints is not None:
+        endpoints._reset_connection_gates()
+
+
+#: the production value, read ONCE at collection (before any fixture has pinned anything): what the restore branches put back, so the
+#: harness never writes a literal policy value of its own
+_PRODUCTION_STAFF_MFA_MANDATORY = _data_access_at_collection._STAFF_MFA_MANDATORY
+
+
+@pytest.fixture(autouse=True)
+def _staff_mfa_is_off_unless_asked(request):
+    """
+    AUTH-15 (founder decision, MANDATORY). Production code refuses every staff account that has no enrolled second factor: no session
+    at login, no surviving session, no gated action (`clinical.data_access._STAFF_MFA_MANDATORY`, True, readable by no environment
+    variable). About four thousand older tests create users with a password only and are about something else. For them, and only for
+    them, the policy is switched OFF here, per test.
+
+    WHAT KEEPS THIS HONEST: a test carrying `@pytest.mark.mandatory_mfa` runs with the policy ON; `test_closure_auth15_mandatory_mfa.py`
+    proves the production default is True, that no environment variable reads it, that this fixture is the only place the suite turns it
+    off, and then exercises every refusal, the enrolment, authentication, recovery and bypass attempts for every staff role.
+    """
+    import clinical.data_access as data_access_module
+
+    production_value = _PRODUCTION_STAFF_MFA_MANDATORY
+    if request.node.get_closest_marker("mandatory_mfa") is not None:
+        # the production default, restored explicitly: a pinned test whose own `monkeypatch` is torn down AFTER this fixture's pin
+        # (the autouse tenant-mode fixture requests `monkeypatch` first) re-applies the pinned OFF value on its way out and would
+        # otherwise leave it behind for the next test that expects the production state
+        data_access_module._STAFF_MFA_MANDATORY = production_value
+        yield
+        return
+    from clinical.tests import bound_roles
+
+    if bound_roles.mfa_assist_for(request.node.nodeid, False):
+        data_access_module._STAFF_MFA_MANDATORY = production_value  # same reason as above
+        yield  # W9, opt-in only (CLINICAL_TEST_BOUND_ROLES_MFA=1): the policy stays at its production default and the harness enrols the users
+        return
+
+    # ITS OWN MonkeyPatch, not the test's: about ten older tests call `monkeypatch.undo()` to drop their own patches mid-test, which
+    # would silently also drop this pin and switch the policy ON underneath a test that is about something else.
+    pin = pytest.MonkeyPatch()
+    pin.setattr(data_access_module, "_STAFF_MFA_MANDATORY", False)
+    try:
+        yield
+    finally:
+        pin.undo()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _password_policy_pin_for_module_scoped_fixtures():
+    """
+    AUTH-14 (see `_password_policy_is_off_unless_asked`): the SESSION-wide half of the pin. A few older modules build their world in a
+    MODULE-scoped fixture (users with throw-away passwords), which is set up before any function-scoped fixture runs, so the pin must
+    already be in place for them. ITS OWN MonkeyPatch, undone at the end of the session.
+    """
+    import clinical.password_policy as password_policy_module
+
+    pin = pytest.MonkeyPatch()
+    pin.setattr(password_policy_module, "PASSWORD_POLICY_ENFORCED", False)
+    try:
+        yield
+    finally:
+        pin.undo()
+
+
+@pytest.fixture(autouse=True)
+def _password_policy_is_off_unless_asked(request, _password_policy_pin_for_module_scoped_fixtures):
+    """
+    AUTH-14 (founder decision, Option A: 12-character minimum, local common-password blocklist, identity checks, and ENFORCED PASSWORD
+    RESET BEFORE NORMAL ACCESS). Production code applies all of it (`clinical.password_policy.PASSWORD_POLICY_ENFORCED`, True, readable
+    by no environment variable). Thousands of older tests create users with throw-away passwords ("pw", "x") and use sessions of
+    accounts flagged `password_reset_required` for other routes; they are about something else. For them, and only for them, the
+    policy is switched OFF here, per test. The long-passphrase STORAGE (more than 72 bytes) and the 1024-byte ceiling are not part of
+    the switch and are always on.
+
+    WHAT KEEPS THIS HONEST: a test carrying `@pytest.mark.password_policy` runs with the policy ON (or switches it on itself with the
+    `_policy_on` pattern of test_closure_auth15_mandatory_mfa.py, after the shared fixtures that create throw-away users have been
+    built); `test_closure_auth14_password_policy.py` proves the production default is True, that no environment variable reads it,
+    and that the two conftests are the only places that turn it off.
+    """
+    import clinical.password_policy as password_policy_module
+
+    # ITS OWN MonkeyPatch, not the test's: tests that call `monkeypatch.undo()` mid-test must not drop this pin (see the MFA pin above).
+    pin = pytest.MonkeyPatch()
+    pin.setattr(password_policy_module, "PASSWORD_POLICY_ENFORCED", request.node.get_closest_marker("password_policy") is not None)
+    try:
+        yield
+    finally:
+        pin.undo()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _key_custody_legacy_pin_for_module_scoped_fixtures():
+    """D-09 (see `_key_custody_legacy_single_key_unless_asked`): the SESSION-wide half of the pin, for module-scoped fixtures. ITS OWN
+    MonkeyPatch, undone at the end of the session."""
+    import clinical.key_custody as key_custody_module
+
+    pin = pytest.MonkeyPatch()
+    pin.setattr(key_custody_module, "LEGACY_SINGLE_KEY_ACCEPTED", True)
+    try:
+        yield
+    finally:
+        pin.undo()
+
+
+@pytest.fixture(autouse=True)
+def _key_custody_legacy_single_key_unless_asked(request, _key_custody_legacy_pin_for_module_scoped_fixtures):
+    """
+    D-09 (founder decision: two DISTINCT custodians for key access, neither acting alone). Production code accepts the TOTP
+    secret-encryption key ONLY as two shares in two separately mounted files (`clinical.key_custody`); the old single-key variable
+    `CLINICAL_TOTP_SECRET_KEYS` is accepted only while `clinical.key_custody.LEGACY_SINGLE_KEY_ACCEPTED` is True (False in production,
+    readable by no environment variable). About a hundred older tests configure that variable directly because they are about
+    something else. For them, and only for them, the explicit LEGACY pin is on here, per test.
+
+    WHAT KEEPS THIS HONEST: a test carrying `@pytest.mark.key_custody_production` runs with the legacy form REFUSED;
+    `test_closure_d09_key_custody.py` proves the production default is False, that no environment variable reads it, that this fixture
+    and its twin in geper/api/tests/conftest.py are the only places that set it, and that the service refuses one share, mismatched
+    or tampered shares and the old single key.
+    """
+    import clinical.key_custody as key_custody_module
+
+    pin = pytest.MonkeyPatch()  # its own: a test's `monkeypatch.undo()` must not drop it
+    pin.setattr(key_custody_module, "LEGACY_SINGLE_KEY_ACCEPTED", request.node.get_closest_marker("key_custody_production") is None)
+    try:
+        yield
+    finally:
+        pin.undo()
+
+
+@pytest.fixture(autouse=True)
+def _final_artifact_gate_is_off_unless_asked(request, monkeypatch):
+    """
+    D-07 (founder decision, FAIL CLOSED): production code refuses to release any report that has no stored, verified final signed
+    artefact (`DataAccess._ENFORCE_FINAL_ARTIFACT_GATE`, True). About two hundred older tests release reports in order to test OTHER
+    properties of release (consent, retraction, supersession, who may release, the portal's view) and never produce a final artefact.
+    For them, and only for them, the gate is switched OFF here, per test.
+
+    WHAT KEEPS THIS HONEST: a test carrying `@pytest.mark.final_artifact_gate` runs with the gate ON and a real in-memory store;
+    `test_stab_d07_final_artifact_gate.py` proves the production default is True and that every refusal, every consumer and every
+    corruption case holds; and a structural test fails if this fixture ever stops being the only thing that turns the gate off.
+    """
+    if request.node.get_closest_marker("final_artifact_gate") is not None:
+        return
+    from clinical.data_access import DataAccess
+
+    monkeypatch.setattr(DataAccess, "_ENFORCE_FINAL_ARTIFACT_GATE", False)
+
+
+
+@pytest.fixture
+def emulated_s3_endpoint_pin():
+    """
+    VF-11 (W6): the ONE place the test-only S3 endpoint override is switched on. `clinical.artifact_store.TEST_ENDPOINT_OVERRIDE_ENABLED`
+    is False in production and no environment variable can change it; a test that needs to point the store at a LOOPBACK emulator
+    (moto) asks for this fixture by name. Opt-in, never autouse. Its own MonkeyPatch, like the other pins in this file.
+    `test_w6_s3_endpoint_selection.py` proves the production default and that the pin lives only in conftest files and the runner.
+    """
+    import clinical.artifact_store as artifact_store_module
+
+    pin = pytest.MonkeyPatch()
+    pin.setattr(artifact_store_module, "TEST_ENDPOINT_OVERRIDE_ENABLED", True)
+    try:
+        yield
+    finally:
+        pin.undo()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _bound_roles_session():
+    """B11 (opt-in, CLINICAL_TEST_BOUND_ROLES=1): install the role-routing harness once. A default run does nothing here."""
+    from clinical.tests import bound_roles
+
+    if not bound_roles.enabled() or not os.getenv(DSN_ENV):
+        yield
+        return
+    bound_roles.ensure_login_roles(os.environ[DSN_ENV], ("clinical_web", "clinical_worker", "clinical_auth", "clinical_app", "clinical_retention"))
+    bound_roles.install()
+    try:
+        yield
+    finally:
+        bound_roles.activate(False)
+        bound_roles.dump_sql()
+        bound_roles.dump_http()
+        bound_roles.dump_unbound()
+        bound_roles.uninstall()
+
+
+@pytest.fixture(autouse=True)
+def _bound_roles_for_test(request, _bound_roles_session, _legacy_tenant_mode_unless_bound):
+    """B11: switch the harness on for this test unless the classification exempts it; record what ran under a restricted role."""
+    from clinical.tests import bound_roles
+
+    if not bound_roles.enabled() or not os.getenv(DSN_ENV):
+        yield
+        return
+    reason = bound_roles.exemption(request.node.nodeid)
+    bound_roles.reset_test_counters()
+    bound_roles.activate(reason is None, bound_roles.mfa_assist_for(request.node.nodeid, request.node.get_closest_marker("mandatory_mfa") is not None))
+    if reason is not None:
+        # an exempt test runs exactly as in the default run, including any process it spawns: the option must not leak into it
+        request.getfixturevalue("monkeypatch").delenv(bound_roles.ENV, raising=False)
+    try:
+        yield
+    finally:
+        bound_roles.activate(False)
+        path = os.environ.get(bound_roles.STATS_ENV)
+        if path:
+            bound_roles.write_stats(
+                path,
+                {"nodeid": request.node.nodeid, "exempt": reason, "calls": bound_roles.test_counters()},
+            )

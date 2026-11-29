@@ -1,0 +1,1833 @@
+{
+  "schema_version": 1,
+  "description": "GEPER-maintained, version-controlled SHA-256 manifest of every model checkpoint / weight file GEPER downloads or reuses (PIPE-12). Verified by pipeline/models/checkpoint_integrity.py before release or reuse. See docs/MODEL_CHECKPOINT_INTEGRITY.md for provenance, the update procedure and what this does and does not prove.",
+  "trust_statement": "Every digest below was computed by GEPER from a download on the recorded date (trust-on-first-use). Where `author_published_sha256` is false the model authors publish no SHA-256 for the file; where `upstream_crosscheck` is present it is a checksum published by a hosting platform (Zenodo, HuggingFace, PyPI), NOT by the model authors. A match proves 'these are the bytes GEPER pinned', not 'these are the bytes the authors released'.",
+  "artifacts": {
+    "hf:EleutherAI/enformer-official-rough:config.json": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/EleutherAI/enformer-official-rough/resolve/affe5713ae9017460706a44108289b13c5fee16c/config.json",
+      "sha256": "ad7a0e07b2fe40fd4c93a8528416406b4429f303946f5a93209ef26f160a034f",
+      "size_bytes": 439,
+      "covers": "config.json at HF revision affe5713ae90.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "2 independent download(s) with curl; SHA-256 computed with Python hashlib over the bytes on disk; all downloads gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "hf:EleutherAI/enformer-official-rough:pytorch_model.bin": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/EleutherAI/enformer-official-rough/resolve/affe5713ae9017460706a44108289b13c5fee16c/pytorch_model.bin",
+      "sha256": "99b09d602e195d89c7d4debe144bb2f43907ba0d74006e97098e99d9171c439c",
+      "size_bytes": 1005149571,
+      "covers": "pytorch_model.bin (weights) at HF revision affe5713ae90.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "1 download with curl; SHA-256 via Python hashlib over the bytes on disk; compared with the HuggingFace-published LFS oid",
+        "downloads_compared": 1,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing (lfs.oid)",
+          "algorithm": "sha256",
+          "value": "99b09d602e195d89c7d4debe144bb2f43907ba0d74006e97098e99d9171c439c",
+          "matches_our_download": true,
+          "note": "Published by HuggingFace as the LFS object id of the stored file, not by the model authors. Only one full download was made (1.0 GB); this independent value is the second check."
+        }
+      },
+      "verified_on": "2026-11-28"
+    },
+    "hf:johahi/borzoi-replicate-0:config.json": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/johahi/borzoi-replicate-0/resolve/521db103372769581b8d1d616e6a3b496da490c5/config.json",
+      "sha256": "36abbcd288215e1df7172b16aae099faf8a5bced15d6e4a3b37f3fc347cc9d35",
+      "size_bytes": 380,
+      "covers": "config.json at HF revision 521db103372.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "2 independent download(s) with curl; SHA-256 computed with Python hashlib over the bytes on disk; all downloads gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "hf:johahi/borzoi-replicate-0:model.safetensors": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/johahi/borzoi-replicate-0/resolve/521db103372769581b8d1d616e6a3b496da490c5/model.safetensors",
+      "sha256": "d839593c3350bc3aea93b7a6d1fc3ce2b1629e0f4322ecb3c6b6743d14932f75",
+      "size_bytes": 743692788,
+      "covers": "model.safetensors (weights) at HF revision 521db103372.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "1 download with curl; SHA-256 via Python hashlib over the bytes on disk; compared with the HuggingFace-published LFS oid",
+        "downloads_compared": 1,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing (lfs.oid)",
+          "algorithm": "sha256",
+          "value": "d839593c3350bc3aea93b7a6d1fc3ce2b1629e0f4322ecb3c6b6743d14932f75",
+          "matches_our_download": true,
+          "note": "Published by HuggingFace as the LFS object id of the stored file, not by the model authors. Only one full download was made (744 MB); this independent value is the second check."
+        }
+      },
+      "verified_on": "2026-11-28"
+    },
+    "hyenadna.hyenadna-medium-450k-seqlen.config.json": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/LongSafari/hyenadna-medium-450k-seqlen/resolve/820fe013ec58c0f87f8caba21af0c48fdc8d0ddd/config.json",
+      "sha256": "bd0e2fe64c4ec1e9fd15021a9bba8574b61b462e67049d64a63f75d96fd7d6fa",
+      "size_bytes": 536,
+      "covers": "config.json at HF revision 820fe013ec58 (a plain git blob, not LFS).",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "2 independent download(s) with curl; SHA-256 computed with Python hashlib over the bytes on disk; all downloads gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "No upstream SHA-256 exists for non-LFS files."
+    },
+    "hyenadna.hyenadna-medium-450k-seqlen.weights.ckpt": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/LongSafari/hyenadna-medium-450k-seqlen/resolve/820fe013ec58c0f87f8caba21af0c48fdc8d0ddd/weights.ckpt",
+      "sha256": "3e315ab560f99e26db939267ed40224f3be771791833475c0794928a4cdbca1b",
+      "size_bytes": 165322737,
+      "covers": "weights.ckpt (PyTorch Lightning checkpoint) at HF revision 820fe013ec58.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "2 independent download(s) with curl; SHA-256 computed with Python hashlib over the bytes on disk; all downloads gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing (lfs.oid) for LongSafari/hyenadna-medium-450k-seqlen@820fe013ec58",
+          "algorithm": "sha256",
+          "value": "3e315ab560f99e26db939267ed40224f3be771791833475c0794928a4cdbca1b",
+          "matches_our_download": true,
+          "note": "Published by HuggingFace as the LFS object id of the stored file, not by the model authors."
+        }
+      },
+      "verified_on": "2026-11-28"
+    },
+    "mmsplice.Acceptor.h5": {
+      "kind": "package_file",
+      "source_url": "https://pypi.org/project/mmsplice/2.4.0/#files (mmsplice-2.4.0-py2.py3-none-any.whl)",
+      "package_member": "mmsplice/models/Acceptor.h5",
+      "sha256": "e696c29ead85b167a9102dc24020d8c072a232236be6e75bbae4515efb46aa44",
+      "size_bytes": 104208,
+      "covers": "mmsplice/models/Acceptor.h5 inside the mmsplice==2.4.0 wheel, as installed to site-packages/mmsplice/ (layers.py is EXECUTED by the loader, the .h5 files are deserialised by Keras).",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "wheel downloaded twice with `pip download mmsplice==2.4.0 --no-deps --no-cache-dir`; SHA-256 (Python hashlib) of the member's bytes; identical in both wheels",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "PyPI JSON API https://pypi.org/pypi/mmsplice/2.4.0/json",
+          "algorithm": "sha256",
+          "value": "d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a",
+          "note": "PyPI-published SHA-256 of the WHEEL file (matched both of our downloads). The per-file digests here are computed from inside that wheel; PyPI does not publish per-member digests."
+        },
+        "pinned_reference": {
+          "source_url": "https://files.pythonhosted.org/packages/14/aa/2bd61394b483d56b0d9011921e785d019848216336581b3144a21faff124/mmsplice-2.4.0-py2.py3-none-any.whl",
+          "identifier_kind": "pypi_wheel_sha256",
+          "identifier": "d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a",
+          "version": "2.4.0",
+          "wheel_filename": "mmsplice-2.4.0-py2.py3-none-any.whl",
+          "sdist_filename": "mmsplice-2.4.0.tar.gz",
+          "sdist_sha256": "e467f5a96485afe1fbd01ab91dc22261df9c256fb67c4bc0d8fb38017b99c0ed",
+          "requirement_line": "mmsplice==2.4.0 --hash=sha256:d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "On 2026-11-28: https://pypi.org/pypi/mmsplice/2.4.0/json lists the wheel sha256 d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a and the sdist sha256 e467f5a96485afe1fbd01ab91dc22261df9c256fb67c4bc0d8fb38017b99c0ed; both files were downloaded and hashed by us and equal those values. `pip install --no-deps --require-hashes --only-binary=:all: --target <tmp> -r <the requirement_line>` installed 2.4.0 in a throwaway directory, and the same line with a wrong hash was refused by pip. This member's SHA-256 is identical in the wheel, in the sdist, and in the git blob at gagneurlab/mmsplice commit 31513da3846b187b3d7f96ad14f3c71e1177b0d3 ('Version 2.4 (#67)', 2023-05-23). PyPI has no PEP 740 attestation for this release (https://pypi.org/integrity/mmsplice/2.4.0/.../provenance returns 404 for wheel and sdist), so nothing is publisher-signed.",
+          "evidence_class": "independently_cross_checked",
+          "cross_check": {
+            "channel": "GitHub gagneurlab/mmsplice at commit 31513da3846b187b3d7f96ad14f3c71e1177b0d3 (blobless clone, git cat-file blob) and the PyPI sdist",
+            "matches_our_download": true,
+            "note": "PyPI and GitHub are different infrastructure but the same maintainers publish to both; not a signature."
+          }
+        }
+      },
+      "verified_on": "2026-11-28"
+    },
+    "mmsplice.Donor.h5": {
+      "kind": "package_file",
+      "source_url": "https://pypi.org/project/mmsplice/2.4.0/#files (mmsplice-2.4.0-py2.py3-none-any.whl)",
+      "package_member": "mmsplice/models/Donor.h5",
+      "sha256": "d1e17b9fd7462e492d2c520af539d93e092527ba19d835cd8602f376912ff5c6",
+      "size_bytes": 268760,
+      "covers": "mmsplice/models/Donor.h5 inside the mmsplice==2.4.0 wheel, as installed to site-packages/mmsplice/ (layers.py is EXECUTED by the loader, the .h5 files are deserialised by Keras).",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "wheel downloaded twice with `pip download mmsplice==2.4.0 --no-deps --no-cache-dir`; SHA-256 (Python hashlib) of the member's bytes; identical in both wheels",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "PyPI JSON API https://pypi.org/pypi/mmsplice/2.4.0/json",
+          "algorithm": "sha256",
+          "value": "d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a",
+          "note": "PyPI-published SHA-256 of the WHEEL file (matched both of our downloads). The per-file digests here are computed from inside that wheel; PyPI does not publish per-member digests."
+        },
+        "pinned_reference": {
+          "source_url": "https://files.pythonhosted.org/packages/14/aa/2bd61394b483d56b0d9011921e785d019848216336581b3144a21faff124/mmsplice-2.4.0-py2.py3-none-any.whl",
+          "identifier_kind": "pypi_wheel_sha256",
+          "identifier": "d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a",
+          "version": "2.4.0",
+          "wheel_filename": "mmsplice-2.4.0-py2.py3-none-any.whl",
+          "sdist_filename": "mmsplice-2.4.0.tar.gz",
+          "sdist_sha256": "e467f5a96485afe1fbd01ab91dc22261df9c256fb67c4bc0d8fb38017b99c0ed",
+          "requirement_line": "mmsplice==2.4.0 --hash=sha256:d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "On 2026-11-28: https://pypi.org/pypi/mmsplice/2.4.0/json lists the wheel sha256 d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a and the sdist sha256 e467f5a96485afe1fbd01ab91dc22261df9c256fb67c4bc0d8fb38017b99c0ed; both files were downloaded and hashed by us and equal those values. `pip install --no-deps --require-hashes --only-binary=:all: --target <tmp> -r <the requirement_line>` installed 2.4.0 in a throwaway directory, and the same line with a wrong hash was refused by pip. This member's SHA-256 is identical in the wheel, in the sdist, and in the git blob at gagneurlab/mmsplice commit 31513da3846b187b3d7f96ad14f3c71e1177b0d3 ('Version 2.4 (#67)', 2023-05-23). PyPI has no PEP 740 attestation for this release (https://pypi.org/integrity/mmsplice/2.4.0/.../provenance returns 404 for wheel and sdist), so nothing is publisher-signed.",
+          "evidence_class": "independently_cross_checked",
+          "cross_check": {
+            "channel": "GitHub gagneurlab/mmsplice at commit 31513da3846b187b3d7f96ad14f3c71e1177b0d3 (blobless clone, git cat-file blob) and the PyPI sdist",
+            "matches_our_download": true,
+            "note": "PyPI and GitHub are different infrastructure but the same maintainers publish to both; not a signature."
+          }
+        }
+      },
+      "verified_on": "2026-11-28"
+    },
+    "mmsplice.Exon.h5": {
+      "kind": "package_file",
+      "source_url": "https://pypi.org/project/mmsplice/2.4.0/#files (mmsplice-2.4.0-py2.py3-none-any.whl)",
+      "package_member": "mmsplice/models/Exon.h5",
+      "sha256": "aea7f0aff45e14e81c6c79bac0dad488721882c45fb39f6c66e4182a5d033c94",
+      "size_bytes": 45248,
+      "covers": "mmsplice/models/Exon.h5 inside the mmsplice==2.4.0 wheel, as installed to site-packages/mmsplice/ (layers.py is EXECUTED by the loader, the .h5 files are deserialised by Keras).",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "wheel downloaded twice with `pip download mmsplice==2.4.0 --no-deps --no-cache-dir`; SHA-256 (Python hashlib) of the member's bytes; identical in both wheels",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "PyPI JSON API https://pypi.org/pypi/mmsplice/2.4.0/json",
+          "algorithm": "sha256",
+          "value": "d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a",
+          "note": "PyPI-published SHA-256 of the WHEEL file (matched both of our downloads). The per-file digests here are computed from inside that wheel; PyPI does not publish per-member digests."
+        },
+        "pinned_reference": {
+          "source_url": "https://files.pythonhosted.org/packages/14/aa/2bd61394b483d56b0d9011921e785d019848216336581b3144a21faff124/mmsplice-2.4.0-py2.py3-none-any.whl",
+          "identifier_kind": "pypi_wheel_sha256",
+          "identifier": "d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a",
+          "version": "2.4.0",
+          "wheel_filename": "mmsplice-2.4.0-py2.py3-none-any.whl",
+          "sdist_filename": "mmsplice-2.4.0.tar.gz",
+          "sdist_sha256": "e467f5a96485afe1fbd01ab91dc22261df9c256fb67c4bc0d8fb38017b99c0ed",
+          "requirement_line": "mmsplice==2.4.0 --hash=sha256:d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "On 2026-11-28: https://pypi.org/pypi/mmsplice/2.4.0/json lists the wheel sha256 d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a and the sdist sha256 e467f5a96485afe1fbd01ab91dc22261df9c256fb67c4bc0d8fb38017b99c0ed; both files were downloaded and hashed by us and equal those values. `pip install --no-deps --require-hashes --only-binary=:all: --target <tmp> -r <the requirement_line>` installed 2.4.0 in a throwaway directory, and the same line with a wrong hash was refused by pip. This member's SHA-256 is identical in the wheel, in the sdist, and in the git blob at gagneurlab/mmsplice commit 31513da3846b187b3d7f96ad14f3c71e1177b0d3 ('Version 2.4 (#67)', 2023-05-23). PyPI has no PEP 740 attestation for this release (https://pypi.org/integrity/mmsplice/2.4.0/.../provenance returns 404 for wheel and sdist), so nothing is publisher-signed.",
+          "evidence_class": "independently_cross_checked",
+          "cross_check": {
+            "channel": "GitHub gagneurlab/mmsplice at commit 31513da3846b187b3d7f96ad14f3c71e1177b0d3 (blobless clone, git cat-file blob) and the PyPI sdist",
+            "matches_our_download": true,
+            "note": "PyPI and GitHub are different infrastructure but the same maintainers publish to both; not a signature."
+          }
+        }
+      },
+      "verified_on": "2026-11-28"
+    },
+    "mmsplice.Intron3.h5": {
+      "kind": "package_file",
+      "source_url": "https://pypi.org/project/mmsplice/2.4.0/#files (mmsplice-2.4.0-py2.py3-none-any.whl)",
+      "package_member": "mmsplice/models/Intron3.h5",
+      "sha256": "f52a1100429752c0992a555625a4cd19b7cfd6d85fccfc288b076f51d7299363",
+      "size_bytes": 70484,
+      "covers": "mmsplice/models/Intron3.h5 inside the mmsplice==2.4.0 wheel, as installed to site-packages/mmsplice/ (layers.py is EXECUTED by the loader, the .h5 files are deserialised by Keras).",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "wheel downloaded twice with `pip download mmsplice==2.4.0 --no-deps --no-cache-dir`; SHA-256 (Python hashlib) of the member's bytes; identical in both wheels",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "PyPI JSON API https://pypi.org/pypi/mmsplice/2.4.0/json",
+          "algorithm": "sha256",
+          "value": "d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a",
+          "note": "PyPI-published SHA-256 of the WHEEL file (matched both of our downloads). The per-file digests here are computed from inside that wheel; PyPI does not publish per-member digests."
+        },
+        "pinned_reference": {
+          "source_url": "https://files.pythonhosted.org/packages/14/aa/2bd61394b483d56b0d9011921e785d019848216336581b3144a21faff124/mmsplice-2.4.0-py2.py3-none-any.whl",
+          "identifier_kind": "pypi_wheel_sha256",
+          "identifier": "d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a",
+          "version": "2.4.0",
+          "wheel_filename": "mmsplice-2.4.0-py2.py3-none-any.whl",
+          "sdist_filename": "mmsplice-2.4.0.tar.gz",
+          "sdist_sha256": "e467f5a96485afe1fbd01ab91dc22261df9c256fb67c4bc0d8fb38017b99c0ed",
+          "requirement_line": "mmsplice==2.4.0 --hash=sha256:d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "On 2026-11-28: https://pypi.org/pypi/mmsplice/2.4.0/json lists the wheel sha256 d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a and the sdist sha256 e467f5a96485afe1fbd01ab91dc22261df9c256fb67c4bc0d8fb38017b99c0ed; both files were downloaded and hashed by us and equal those values. `pip install --no-deps --require-hashes --only-binary=:all: --target <tmp> -r <the requirement_line>` installed 2.4.0 in a throwaway directory, and the same line with a wrong hash was refused by pip. This member's SHA-256 is identical in the wheel, in the sdist, and in the git blob at gagneurlab/mmsplice commit 31513da3846b187b3d7f96ad14f3c71e1177b0d3 ('Version 2.4 (#67)', 2023-05-23). PyPI has no PEP 740 attestation for this release (https://pypi.org/integrity/mmsplice/2.4.0/.../provenance returns 404 for wheel and sdist), so nothing is publisher-signed.",
+          "evidence_class": "independently_cross_checked",
+          "cross_check": {
+            "channel": "GitHub gagneurlab/mmsplice at commit 31513da3846b187b3d7f96ad14f3c71e1177b0d3 (blobless clone, git cat-file blob) and the PyPI sdist",
+            "matches_our_download": true,
+            "note": "PyPI and GitHub are different infrastructure but the same maintainers publish to both; not a signature."
+          }
+        }
+      },
+      "verified_on": "2026-11-28"
+    },
+    "mmsplice.Intron5.h5": {
+      "kind": "package_file",
+      "source_url": "https://pypi.org/project/mmsplice/2.4.0/#files (mmsplice-2.4.0-py2.py3-none-any.whl)",
+      "package_member": "mmsplice/models/Intron5.h5",
+      "sha256": "84738869bd2a1d07aa6a9a1c650d78ba893a973cb59d7909a3ca76efe24265f6",
+      "size_bytes": 70436,
+      "covers": "mmsplice/models/Intron5.h5 inside the mmsplice==2.4.0 wheel, as installed to site-packages/mmsplice/ (layers.py is EXECUTED by the loader, the .h5 files are deserialised by Keras).",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "wheel downloaded twice with `pip download mmsplice==2.4.0 --no-deps --no-cache-dir`; SHA-256 (Python hashlib) of the member's bytes; identical in both wheels",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "PyPI JSON API https://pypi.org/pypi/mmsplice/2.4.0/json",
+          "algorithm": "sha256",
+          "value": "d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a",
+          "note": "PyPI-published SHA-256 of the WHEEL file (matched both of our downloads). The per-file digests here are computed from inside that wheel; PyPI does not publish per-member digests."
+        },
+        "pinned_reference": {
+          "source_url": "https://files.pythonhosted.org/packages/14/aa/2bd61394b483d56b0d9011921e785d019848216336581b3144a21faff124/mmsplice-2.4.0-py2.py3-none-any.whl",
+          "identifier_kind": "pypi_wheel_sha256",
+          "identifier": "d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a",
+          "version": "2.4.0",
+          "wheel_filename": "mmsplice-2.4.0-py2.py3-none-any.whl",
+          "sdist_filename": "mmsplice-2.4.0.tar.gz",
+          "sdist_sha256": "e467f5a96485afe1fbd01ab91dc22261df9c256fb67c4bc0d8fb38017b99c0ed",
+          "requirement_line": "mmsplice==2.4.0 --hash=sha256:d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "On 2026-11-28: https://pypi.org/pypi/mmsplice/2.4.0/json lists the wheel sha256 d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a and the sdist sha256 e467f5a96485afe1fbd01ab91dc22261df9c256fb67c4bc0d8fb38017b99c0ed; both files were downloaded and hashed by us and equal those values. `pip install --no-deps --require-hashes --only-binary=:all: --target <tmp> -r <the requirement_line>` installed 2.4.0 in a throwaway directory, and the same line with a wrong hash was refused by pip. This member's SHA-256 is identical in the wheel, in the sdist, and in the git blob at gagneurlab/mmsplice commit 31513da3846b187b3d7f96ad14f3c71e1177b0d3 ('Version 2.4 (#67)', 2023-05-23). PyPI has no PEP 740 attestation for this release (https://pypi.org/integrity/mmsplice/2.4.0/.../provenance returns 404 for wheel and sdist), so nothing is publisher-signed.",
+          "evidence_class": "independently_cross_checked",
+          "cross_check": {
+            "channel": "GitHub gagneurlab/mmsplice at commit 31513da3846b187b3d7f96ad14f3c71e1177b0d3 (blobless clone, git cat-file blob) and the PyPI sdist",
+            "matches_our_download": true,
+            "note": "PyPI and GitHub are different infrastructure but the same maintainers publish to both; not a signature."
+          }
+        }
+      },
+      "verified_on": "2026-11-28"
+    },
+    "mmsplice.layers.py": {
+      "kind": "package_file",
+      "source_url": "https://pypi.org/project/mmsplice/2.4.0/#files (mmsplice-2.4.0-py2.py3-none-any.whl)",
+      "package_member": "mmsplice/layers.py",
+      "sha256": "11baa6b203541461d8e36f75537178f06f12eec812d1234b79699d732583da71",
+      "size_bytes": 15173,
+      "covers": "mmsplice/layers.py inside the mmsplice==2.4.0 wheel, as installed to site-packages/mmsplice/ (layers.py is EXECUTED by the loader, the .h5 files are deserialised by Keras).",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "wheel downloaded twice with `pip download mmsplice==2.4.0 --no-deps --no-cache-dir`; SHA-256 (Python hashlib) of the member's bytes; identical in both wheels",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "PyPI JSON API https://pypi.org/pypi/mmsplice/2.4.0/json",
+          "algorithm": "sha256",
+          "value": "d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a",
+          "note": "PyPI-published SHA-256 of the WHEEL file (matched both of our downloads). The per-file digests here are computed from inside that wheel; PyPI does not publish per-member digests."
+        },
+        "pinned_reference": {
+          "source_url": "https://files.pythonhosted.org/packages/14/aa/2bd61394b483d56b0d9011921e785d019848216336581b3144a21faff124/mmsplice-2.4.0-py2.py3-none-any.whl",
+          "identifier_kind": "pypi_wheel_sha256",
+          "identifier": "d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a",
+          "version": "2.4.0",
+          "wheel_filename": "mmsplice-2.4.0-py2.py3-none-any.whl",
+          "sdist_filename": "mmsplice-2.4.0.tar.gz",
+          "sdist_sha256": "e467f5a96485afe1fbd01ab91dc22261df9c256fb67c4bc0d8fb38017b99c0ed",
+          "requirement_line": "mmsplice==2.4.0 --hash=sha256:d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "On 2026-11-28: https://pypi.org/pypi/mmsplice/2.4.0/json lists the wheel sha256 d70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a and the sdist sha256 e467f5a96485afe1fbd01ab91dc22261df9c256fb67c4bc0d8fb38017b99c0ed; both files were downloaded and hashed by us and equal those values. `pip install --no-deps --require-hashes --only-binary=:all: --target <tmp> -r <the requirement_line>` installed 2.4.0 in a throwaway directory, and the same line with a wrong hash was refused by pip. This member's SHA-256 is identical in the wheel, in the sdist, and in the git blob at gagneurlab/mmsplice commit 31513da3846b187b3d7f96ad14f3c71e1177b0d3 ('Version 2.4 (#67)', 2023-05-23). PyPI has no PEP 740 attestation for this release (https://pypi.org/integrity/mmsplice/2.4.0/.../provenance returns 404 for wheel and sdist), so nothing is publisher-signed.",
+          "evidence_class": "independently_cross_checked",
+          "cross_check": {
+            "channel": "GitHub gagneurlab/mmsplice at commit 31513da3846b187b3d7f96ad14f3c71e1177b0d3 (blobless clone, git cat-file blob) and the PyPI sdist",
+            "matches_our_download": true,
+            "note": "PyPI and GitHub are different infrastructure but the same maintainers publish to both; not a signature."
+          }
+        }
+      },
+      "verified_on": "2026-11-28"
+    },
+    "rna-fm.mrna_fm_t12": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/cuhkaih/rnafm/resolve/91d4a46d28d8054a7b429955e8fc0c253ba0afd6/mRNA-FM_pretrained.pth",
+      "sha256": "413324520d35f00bf5419a85033b18e11eb57bc1356a752660f8d75d3ef7624f",
+      "size_bytes": 957183401,
+      "covers": "The complete mRNA-FM_pretrained.pth file from the HuggingFace mirror cuhkaih/rnafm at the pinned revision 91d4a46d28d8054a7b429955e8fc0c253ba0afd6 (loaders pass revision=, not a branch). The same digest is required of the torch-hub cache copy (file_mRNA-FM_pretrained.pth for the mRNA variant) and of the upstream-endpoint download.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "1 download with curl; SHA-256 via Python hashlib over the bytes on disk; compared with the HuggingFace-published LFS oid",
+        "downloads_compared": 1,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing (lfs.oid) for cuhkaih/rnafm@91d4a46d28d8054a7b429955e8fc0c253ba0afd6",
+          "algorithm": "sha256",
+          "value": "413324520d35f00bf5419a85033b18e11eb57bc1356a752660f8d75d3ef7624f",
+          "matches_our_download": true,
+          "note": "Published by HuggingFace as the LFS object id of the stored file, not by the RNA-FM authors. Only one full download was made; this independent value is the second check."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/cuhkaih/rnafm/resolve/91d4a46d28d8054a7b429955e8fc0c253ba0afd6/mRNA-FM_pretrained.pth",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "91d4a46d28d8054a7b429955e8fc0c253ba0afd6",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "On 2026-11-28: GET https://huggingface.co/api/models/cuhkaih/rnafm gave sha=91d4a46d28d8054a7b429955e8fc0c253ba0afd6 (lastModified 2025-05-27, the repo's newest commit 'Delete CDS-FM_pretrained.pth'); GET https://huggingface.co/api/models/cuhkaih/rnafm/tree/91d4a46d28d8054a7b429955e8fc0c253ba0afd6?recursive=1 lists mRNA-FM_pretrained.pth with lfs.oid equal to this entry's sha256; the file was downloaded again from https://huggingface.co/cuhkaih/rnafm/resolve/91d4a46d28d8054a7b429955e8fc0c253ba0afd6/mRNA-FM_pretrained.pth (response x-repo-commit = the revision, x-linked-etag = the pin) and its SHA-256 and size equal the pin. HuggingFace is both the source and the publisher of the checksum, and the commit is not signed.",
+          "evidence_class": "same_origin_checksum"
+        }
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "The upstream endpoint proj.cse.cuhk.edu.hk returned HTTP 403 on 2026-11-28, so the HF mirror bytes were NOT compared with it."
+    },
+    "rna-fm.rna_fm_t12": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/cuhkaih/rnafm/resolve/91d4a46d28d8054a7b429955e8fc0c253ba0afd6/RNA-FM_pretrained.pth",
+      "sha256": "5b5d7d87b37c291ef42c140ef9edf7aea29f255fa2a4fd435f776c52e93d5e99",
+      "size_bytes": 1194424423,
+      "covers": "The complete RNA-FM_pretrained.pth file from the HuggingFace mirror cuhkaih/rnafm at the pinned revision 91d4a46d28d8054a7b429955e8fc0c253ba0afd6 (loaders pass revision=, not a branch). The same digest is required of the torch-hub cache copy (file_mRNA-FM_pretrained.pth for the mRNA variant) and of the upstream-endpoint download.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "1 download with curl; SHA-256 via Python hashlib over the bytes on disk; compared with the HuggingFace-published LFS oid",
+        "downloads_compared": 1,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing (lfs.oid) for cuhkaih/rnafm@91d4a46d28d8054a7b429955e8fc0c253ba0afd6",
+          "algorithm": "sha256",
+          "value": "5b5d7d87b37c291ef42c140ef9edf7aea29f255fa2a4fd435f776c52e93d5e99",
+          "matches_our_download": true,
+          "note": "Published by HuggingFace as the LFS object id of the stored file, not by the RNA-FM authors. Only one full download was made; this independent value is the second check."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/cuhkaih/rnafm/resolve/91d4a46d28d8054a7b429955e8fc0c253ba0afd6/RNA-FM_pretrained.pth",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "91d4a46d28d8054a7b429955e8fc0c253ba0afd6",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "On 2026-11-28: GET https://huggingface.co/api/models/cuhkaih/rnafm gave sha=91d4a46d28d8054a7b429955e8fc0c253ba0afd6 (lastModified 2025-05-27, the repo's newest commit 'Delete CDS-FM_pretrained.pth'); GET https://huggingface.co/api/models/cuhkaih/rnafm/tree/91d4a46d28d8054a7b429955e8fc0c253ba0afd6?recursive=1 lists RNA-FM_pretrained.pth with lfs.oid equal to this entry's sha256; the file was downloaded again from https://huggingface.co/cuhkaih/rnafm/resolve/91d4a46d28d8054a7b429955e8fc0c253ba0afd6/RNA-FM_pretrained.pth (response x-repo-commit = the revision, x-linked-etag = the pin) and its SHA-256 and size equal the pin. HuggingFace is both the source and the publisher of the checksum, and the commit is not signed.",
+          "evidence_class": "same_origin_checksum"
+        }
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "The upstream endpoint proj.cse.cuhk.edu.hk returned HTTP 403 on 2026-11-28, so the HF mirror bytes were NOT compared with it."
+    },
+    "spip.RefFiles.RData": {
+      "kind": "file",
+      "source_url": "https://raw.githubusercontent.com/LBGC-CFB/SPiP/cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0/RefFiles/RefFiles.RData",
+      "sha256": "cbec36d80ac20ecbe723f1466024beeba858a4d4c7700ed4d1edd991faceeda4",
+      "size_bytes": 14532123,
+      "covers": "RefFiles.RData as served from the SPiP GitHub repository at the pinned commit cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0 (immutable; it was `master` when first hashed and `master` still equals this commit on 2026-11-28). A different commit is refused by the loader; different bytes at this commit are refused by the digest.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "2 independent download(s) with curl; SHA-256 computed with Python hashlib over the bytes on disk; all downloads gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": null,
+        "pinned_reference": {
+          "source_url": "https://raw.githubusercontent.com/LBGC-CFB/SPiP/cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0/RefFiles/RefFiles.RData",
+          "identifier_kind": "git_commit",
+          "identifier": "cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "On 2026-11-28: `git ls-remote https://github.com/LBGC-CFB/SPiP.git` gave refs/heads/master = cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0; the file was downloaded again from the commit URL and its SHA-256 and size equal the pin; the git blob id from a blobless clone at the commit equals `git hash-object` of the download. The commit is unsigned (git %G? = N). Everything comes from github.com (the host that serves the file), so this is a same-origin check, not a second channel.",
+          "evidence_class": "same_origin_checksum"
+        }
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "GitHub publishes no SHA-256 for raw files, so there is no upstream cross-check beyond re-fetching from the same host. R `load()` deserialises this file."
+    },
+    "spip.dataRefSeqhg19.RData": {
+      "kind": "file",
+      "source_url": "https://raw.githubusercontent.com/LBGC-CFB/SPiP/cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0/RefFiles/dataRefSeqhg19.RData",
+      "sha256": "b3f312f373b7d243762468523b23b6b690a79675db5e0e708c3f4592dabf547c",
+      "size_bytes": 3192515,
+      "covers": "dataRefSeqhg19.RData as served from the SPiP GitHub repository at the pinned commit cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0 (immutable; it was `master` when first hashed and `master` still equals this commit on 2026-11-28). A different commit is refused by the loader; different bytes at this commit are refused by the digest.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "2 independent download(s) with curl; SHA-256 computed with Python hashlib over the bytes on disk; all downloads gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": null,
+        "pinned_reference": {
+          "source_url": "https://raw.githubusercontent.com/LBGC-CFB/SPiP/cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0/RefFiles/dataRefSeqhg19.RData",
+          "identifier_kind": "git_commit",
+          "identifier": "cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "On 2026-11-28: `git ls-remote https://github.com/LBGC-CFB/SPiP.git` gave refs/heads/master = cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0; the file was downloaded again from the commit URL and its SHA-256 and size equal the pin; the git blob id from a blobless clone at the commit equals `git hash-object` of the download. The commit is unsigned (git %G? = N). Everything comes from github.com (the host that serves the file), so this is a same-origin check, not a second channel.",
+          "evidence_class": "same_origin_checksum"
+        }
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "GitHub publishes no SHA-256 for raw files, so there is no upstream cross-check beyond re-fetching from the same host. R `load()` deserialises this file."
+    },
+    "spip.dataRefSeqhg38.RData": {
+      "kind": "file",
+      "source_url": "https://raw.githubusercontent.com/LBGC-CFB/SPiP/cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0/RefFiles/dataRefSeqhg38.RData",
+      "sha256": "86de41515ade7a4071d7bdbf1c65e761134f8b9f865352430625c2cfc7519c2f",
+      "size_bytes": 3460988,
+      "covers": "dataRefSeqhg38.RData as served from the SPiP GitHub repository at the pinned commit cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0 (immutable; it was `master` when first hashed and `master` still equals this commit on 2026-11-28). A different commit is refused by the loader; different bytes at this commit are refused by the digest.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "2 independent download(s) with curl; SHA-256 computed with Python hashlib over the bytes on disk; all downloads gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": null,
+        "pinned_reference": {
+          "source_url": "https://raw.githubusercontent.com/LBGC-CFB/SPiP/cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0/RefFiles/dataRefSeqhg38.RData",
+          "identifier_kind": "git_commit",
+          "identifier": "cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "On 2026-11-28: `git ls-remote https://github.com/LBGC-CFB/SPiP.git` gave refs/heads/master = cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0; the file was downloaded again from the commit URL and its SHA-256 and size equal the pin; the git blob id from a blobless clone at the commit equals `git hash-object` of the download. The commit is unsigned (git %G? = N). Everything comes from github.com (the host that serves the file), so this is a same-origin check, not a second channel.",
+          "evidence_class": "same_origin_checksum"
+        }
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "GitHub publishes no SHA-256 for raw files, so there is no upstream cross-check beyond re-fetching from the same host. R `load()` deserialises this file."
+    },
+    "spip.model.RData": {
+      "kind": "file",
+      "source_url": "https://raw.githubusercontent.com/LBGC-CFB/SPiP/cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0/RefFiles/model.RData",
+      "sha256": "5fd6ec37466782933c58d9117535ad2d6893ca43d5903a1796b7a2032882d032",
+      "size_bytes": 5183796,
+      "covers": "model.RData as served from the SPiP GitHub repository at the pinned commit cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0 (immutable; it was `master` when first hashed and `master` still equals this commit on 2026-11-28). A different commit is refused by the loader; different bytes at this commit are refused by the digest.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "2 independent download(s) with curl; SHA-256 computed with Python hashlib over the bytes on disk; all downloads gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": null,
+        "pinned_reference": {
+          "source_url": "https://raw.githubusercontent.com/LBGC-CFB/SPiP/cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0/RefFiles/model.RData",
+          "identifier_kind": "git_commit",
+          "identifier": "cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "On 2026-11-28: `git ls-remote https://github.com/LBGC-CFB/SPiP.git` gave refs/heads/master = cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0; the file was downloaded again from the commit URL and its SHA-256 and size equal the pin; the git blob id from a blobless clone at the commit equals `git hash-object` of the download. The commit is unsigned (git %G? = N). Everything comes from github.com (the host that serves the file), so this is a same-origin check, not a second channel.",
+          "evidence_class": "same_origin_checksum"
+        }
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "GitHub publishes no SHA-256 for raw files, so there is no upstream cross-check beyond re-fetching from the same host. R `load()` deserialises this file."
+    },
+    "spip.transcriptome_hg19.RData": {
+      "kind": "file",
+      "source_url": "https://sourceforge.net/projects/splicing-prediction-pipeline/files/transcriptome/transcriptome_hg19.RData/download",
+      "sha256": "13c5261e8368c9248875ef93444e9bc553f43eb71ca4a0ef2070460af5a760ec",
+      "size_bytes": 385813776,
+      "covers": "transcriptome_hg19.RData as served by SourceForge on 2026-11-28.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "1 download (24 parallel HTTP range requests concatenated in order); SHA-256 via Python hashlib over the reassembled bytes; compared with the SourceForge-published sha256; RE-HASHED in full by closure worker W4 on 2026-11-29: the file was downloaded again by 12 parallel HTTP Range requests of 8 MiB, concatenated in order, and its SHA-256 over the assembled bytes equals this pin and the SourceForge-listed sha256 (the byte count equals size_bytes)",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "SourceForge project file listing https://sourceforge.net/projects/splicing-prediction-pipeline/files/transcriptome/ (per-file sha256 in the page data)",
+          "algorithm": "sha256",
+          "value": "13c5261e8368c9248875ef93444e9bc553f43eb71ca4a0ef2070460af5a760ec",
+          "matches_our_download": true,
+          "note": "Published by the SourceForge platform for the stored file, not by the SPiP authors. Only one full download was made (about 390 MB, fetched as 24 parallel HTTP range requests and concatenated in order); this independent value is the second check."
+        },
+        "pinned_reference": {
+          "source_url": "https://sourceforge.net/projects/splicing-prediction-pipeline/files/transcriptome/transcriptome_hg19.RData/download",
+          "identifier_kind": "none_movable_download_url",
+          "identifier": null,
+          "retrieved_on": "2026-11-28",
+          "verification_method": "NOT pinned to an immutable identifier: SourceForge serves an unversioned /download URL that a project member can replace. The only protection is this entry's SHA-256, which equals the sha256 SourceForge lists for the file (see upstream_crosscheck); hashed from one download on 2026-11-28 (not re-fetched by the pinned-references change). SourceForge is both the source and the publisher of that checksum. W4 (2026-11-29) re-downloaded and re-hashed the full file once more (12 Range requests): equal to the pin; the URL is still unversioned.",
+          "evidence_class": "same_origin_checksum"
+        }
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "R `load()` deserialises this file."
+    },
+    "spip.transcriptome_hg38.RData": {
+      "kind": "file",
+      "source_url": "https://sourceforge.net/projects/splicing-prediction-pipeline/files/transcriptome/transcriptome_hg38.RData/download",
+      "sha256": "99030c6553756f25cc62316845d7b39a866d9e152eaf608738ffe3fe99b0f1ab",
+      "size_bytes": 395232385,
+      "covers": "transcriptome_hg38.RData as served by SourceForge on 2026-11-28.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "1 download (24 parallel HTTP range requests concatenated in order); SHA-256 via Python hashlib over the reassembled bytes; compared with the SourceForge-published sha256; RE-HASHED in full by closure worker W4 on 2026-11-29: the file was downloaded again by 12 parallel HTTP Range requests of 8 MiB, concatenated in order, and its SHA-256 over the assembled bytes equals this pin and the SourceForge-listed sha256 (the byte count equals size_bytes)",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "SourceForge project file listing https://sourceforge.net/projects/splicing-prediction-pipeline/files/transcriptome/ (per-file sha256 in the page data)",
+          "algorithm": "sha256",
+          "value": "99030c6553756f25cc62316845d7b39a866d9e152eaf608738ffe3fe99b0f1ab",
+          "matches_our_download": true,
+          "note": "Published by the SourceForge platform for the stored file, not by the SPiP authors. Only one full download was made (about 390 MB, fetched as 24 parallel HTTP range requests and concatenated in order); this independent value is the second check."
+        },
+        "pinned_reference": {
+          "source_url": "https://sourceforge.net/projects/splicing-prediction-pipeline/files/transcriptome/transcriptome_hg38.RData/download",
+          "identifier_kind": "none_movable_download_url",
+          "identifier": null,
+          "retrieved_on": "2026-11-28",
+          "verification_method": "NOT pinned to an immutable identifier: SourceForge serves an unversioned /download URL that a project member can replace. The only protection is this entry's SHA-256, which equals the sha256 SourceForge lists for the file (see upstream_crosscheck); hashed from one download on 2026-11-28 (not re-fetched by the pinned-references change). SourceForge is both the source and the publisher of that checksum. W4 (2026-11-29) re-downloaded and re-hashed the full file once more (12 Range requests): equal to the pin; the URL is still unversioned.",
+          "evidence_class": "same_origin_checksum"
+        }
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "R `load()` deserialises this file."
+    },
+    "splicebert.SpliceBERT-human.510nt.config.json": {
+      "kind": "extracted_file",
+      "source_url": "https://zenodo.org/record/7995778/files/models.tar.gz?download=1",
+      "extracted_from": "splicebert.archive.models.tar.gz",
+      "archive_member": "models/SpliceBERT-human.510nt/config.json",
+      "sha256": "9f3fb3b5f5a500b0aa600b063ecb78f1aefbe05a8bd9fab1843cb5894e70f048",
+      "size_bytes": 677,
+      "covers": "One file of the extracted 'SpliceBERT-human.510nt' checkpoint directory, as written to disk by tarfile extraction.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "SHA-256 (Python hashlib) of the tar member's bytes read from the archive whose own digest is pinned above; the same bytes tarfile writes to disk",
+        "downloads_compared": 1,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "splicebert.SpliceBERT-human.510nt.pytorch_model.bin": {
+      "kind": "extracted_file",
+      "source_url": "https://zenodo.org/record/7995778/files/models.tar.gz?download=1",
+      "extracted_from": "splicebert.archive.models.tar.gz",
+      "archive_member": "models/SpliceBERT-human.510nt/pytorch_model.bin",
+      "sha256": "7d9e7b6d53f2e42efbd19de2ad01c195244c138bff1e4468334294e3a62cae90",
+      "size_bytes": 77828395,
+      "covers": "One file of the extracted 'SpliceBERT-human.510nt' checkpoint directory, as written to disk by tarfile extraction.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "SHA-256 (Python hashlib) of the tar member's bytes read from the archive whose own digest is pinned above; the same bytes tarfile writes to disk",
+        "downloads_compared": 1,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "splicebert.SpliceBERT-human.510nt.special_tokens_map.json": {
+      "kind": "extracted_file",
+      "source_url": "https://zenodo.org/record/7995778/files/models.tar.gz?download=1",
+      "extracted_from": "splicebert.archive.models.tar.gz",
+      "archive_member": "models/SpliceBERT-human.510nt/special_tokens_map.json",
+      "sha256": "303df45a03609e4ead04bc3dc1536d0ab19b5358db685b6f3da123d05ec200e3",
+      "size_bytes": 112,
+      "covers": "One file of the extracted 'SpliceBERT-human.510nt' checkpoint directory, as written to disk by tarfile extraction.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "SHA-256 (Python hashlib) of the tar member's bytes read from the archive whose own digest is pinned above; the same bytes tarfile writes to disk",
+        "downloads_compared": 1,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "splicebert.SpliceBERT-human.510nt.tokenizer.json": {
+      "kind": "extracted_file",
+      "source_url": "https://zenodo.org/record/7995778/files/models.tar.gz?download=1",
+      "extracted_from": "splicebert.archive.models.tar.gz",
+      "archive_member": "models/SpliceBERT-human.510nt/tokenizer.json",
+      "sha256": "0c18f86f10b70b48476e8a5473a815d79b674aa7574028c1744db8ebafbaf204",
+      "size_bytes": 1904,
+      "covers": "One file of the extracted 'SpliceBERT-human.510nt' checkpoint directory, as written to disk by tarfile extraction.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "SHA-256 (Python hashlib) of the tar member's bytes read from the archive whose own digest is pinned above; the same bytes tarfile writes to disk",
+        "downloads_compared": 1,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "splicebert.SpliceBERT-human.510nt.tokenizer_config.json": {
+      "kind": "extracted_file",
+      "source_url": "https://zenodo.org/record/7995778/files/models.tar.gz?download=1",
+      "extracted_from": "splicebert.archive.models.tar.gz",
+      "archive_member": "models/SpliceBERT-human.510nt/tokenizer_config.json",
+      "sha256": "327f753eb82710c9df7fd5ed9d98ee541e6360843d062079f338c633b399289e",
+      "size_bytes": 275,
+      "covers": "One file of the extracted 'SpliceBERT-human.510nt' checkpoint directory, as written to disk by tarfile extraction.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "SHA-256 (Python hashlib) of the tar member's bytes read from the archive whose own digest is pinned above; the same bytes tarfile writes to disk",
+        "downloads_compared": 1,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "splicebert.SpliceBERT-human.510nt.vocab.txt": {
+      "kind": "extracted_file",
+      "source_url": "https://zenodo.org/record/7995778/files/models.tar.gz?download=1",
+      "extracted_from": "splicebert.archive.models.tar.gz",
+      "archive_member": "models/SpliceBERT-human.510nt/vocab.txt",
+      "sha256": "ba67bacb61d3de7d57e11e04ba59020a2cc67dbedbd9ae65715117b9fd4f30bc",
+      "size_bytes": 41,
+      "covers": "One file of the extracted 'SpliceBERT-human.510nt' checkpoint directory, as written to disk by tarfile extraction.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "SHA-256 (Python hashlib) of the tar member's bytes read from the archive whose own digest is pinned above; the same bytes tarfile writes to disk",
+        "downloads_compared": 1,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "splicebert.SpliceBERT.1024nt.config.json": {
+      "kind": "extracted_file",
+      "source_url": "https://zenodo.org/record/7995778/files/models.tar.gz?download=1",
+      "extracted_from": "splicebert.archive.models.tar.gz",
+      "archive_member": "models/SpliceBERT.1024nt/config.json",
+      "sha256": "51ea51e42951f18cc1d3455d7111fe0a41cebad476ba8314afc161a0e956303e",
+      "size_bytes": 685,
+      "covers": "One file of the extracted 'SpliceBERT.1024nt' checkpoint directory, as written to disk by tarfile extraction.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "SHA-256 (Python hashlib) of the tar member's bytes read from the archive whose own digest is pinned above; the same bytes tarfile writes to disk",
+        "downloads_compared": 1,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "splicebert.SpliceBERT.1024nt.pytorch_model.bin": {
+      "kind": "extracted_file",
+      "source_url": "https://zenodo.org/record/7995778/files/models.tar.gz?download=1",
+      "extracted_from": "splicebert.archive.models.tar.gz",
+      "archive_member": "models/SpliceBERT.1024nt/pytorch_model.bin",
+      "sha256": "2ad91428c318e6c49233154073ca7a35f5f7899c9f4be3444775bae3dba0149d",
+      "size_bytes": 78883755,
+      "covers": "One file of the extracted 'SpliceBERT.1024nt' checkpoint directory, as written to disk by tarfile extraction.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "SHA-256 (Python hashlib) of the tar member's bytes read from the archive whose own digest is pinned above; the same bytes tarfile writes to disk",
+        "downloads_compared": 1,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "splicebert.SpliceBERT.1024nt.special_tokens_map.json": {
+      "kind": "extracted_file",
+      "source_url": "https://zenodo.org/record/7995778/files/models.tar.gz?download=1",
+      "extracted_from": "splicebert.archive.models.tar.gz",
+      "archive_member": "models/SpliceBERT.1024nt/special_tokens_map.json",
+      "sha256": "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3",
+      "size_bytes": 125,
+      "covers": "One file of the extracted 'SpliceBERT.1024nt' checkpoint directory, as written to disk by tarfile extraction.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "SHA-256 (Python hashlib) of the tar member's bytes read from the archive whose own digest is pinned above; the same bytes tarfile writes to disk",
+        "downloads_compared": 1,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "splicebert.SpliceBERT.1024nt.tokenizer.json": {
+      "kind": "extracted_file",
+      "source_url": "https://zenodo.org/record/7995778/files/models.tar.gz?download=1",
+      "extracted_from": "splicebert.archive.models.tar.gz",
+      "archive_member": "models/SpliceBERT.1024nt/tokenizer.json",
+      "sha256": "b380c8c93ba20313c0c0239b8c70f0c67253028ca76cfda4f55b46049abe4fa3",
+      "size_bytes": 2792,
+      "covers": "One file of the extracted 'SpliceBERT.1024nt' checkpoint directory, as written to disk by tarfile extraction.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "SHA-256 (Python hashlib) of the tar member's bytes read from the archive whose own digest is pinned above; the same bytes tarfile writes to disk",
+        "downloads_compared": 1,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "splicebert.SpliceBERT.1024nt.tokenizer_config.json": {
+      "kind": "extracted_file",
+      "source_url": "https://zenodo.org/record/7995778/files/models.tar.gz?download=1",
+      "extracted_from": "splicebert.archive.models.tar.gz",
+      "archive_member": "models/SpliceBERT.1024nt/tokenizer_config.json",
+      "sha256": "a8f9a3828553689c1cb215689fc82af7551c1bb6ba642606612e834fda0c607c",
+      "size_bytes": 457,
+      "covers": "One file of the extracted 'SpliceBERT.1024nt' checkpoint directory, as written to disk by tarfile extraction.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "SHA-256 (Python hashlib) of the tar member's bytes read from the archive whose own digest is pinned above; the same bytes tarfile writes to disk",
+        "downloads_compared": 1,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "splicebert.SpliceBERT.1024nt.vocab.txt": {
+      "kind": "extracted_file",
+      "source_url": "https://zenodo.org/record/7995778/files/models.tar.gz?download=1",
+      "extracted_from": "splicebert.archive.models.tar.gz",
+      "archive_member": "models/SpliceBERT.1024nt/vocab.txt",
+      "sha256": "ba67bacb61d3de7d57e11e04ba59020a2cc67dbedbd9ae65715117b9fd4f30bc",
+      "size_bytes": 41,
+      "covers": "One file of the extracted 'SpliceBERT.1024nt' checkpoint directory, as written to disk by tarfile extraction.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "SHA-256 (Python hashlib) of the tar member's bytes read from the archive whose own digest is pinned above; the same bytes tarfile writes to disk",
+        "downloads_compared": 1,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "splicebert.SpliceBERT.510nt.config.json": {
+      "kind": "extracted_file",
+      "source_url": "https://zenodo.org/record/7995778/files/models.tar.gz?download=1",
+      "extracted_from": "splicebert.archive.models.tar.gz",
+      "archive_member": "models/SpliceBERT.510nt/config.json",
+      "sha256": "0e0daa1f987decd945cd76bc43a3ee4686e3715c470cb08fd2bf2f5c5296b4d8",
+      "size_bytes": 657,
+      "covers": "One file of the extracted 'SpliceBERT.510nt' checkpoint directory, as written to disk by tarfile extraction.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "SHA-256 (Python hashlib) of the tar member's bytes read from the archive whose own digest is pinned above; the same bytes tarfile writes to disk",
+        "downloads_compared": 1,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "splicebert.SpliceBERT.510nt.pytorch_model.bin": {
+      "kind": "extracted_file",
+      "source_url": "https://zenodo.org/record/7995778/files/models.tar.gz?download=1",
+      "extracted_from": "splicebert.archive.models.tar.gz",
+      "archive_member": "models/SpliceBERT.510nt/pytorch_model.bin",
+      "sha256": "b3a48c768a029dc6291cde8085c0bc02d40a6d03007b0535e6788573e2ea7808",
+      "size_bytes": 77828395,
+      "covers": "One file of the extracted 'SpliceBERT.510nt' checkpoint directory, as written to disk by tarfile extraction.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "SHA-256 (Python hashlib) of the tar member's bytes read from the archive whose own digest is pinned above; the same bytes tarfile writes to disk",
+        "downloads_compared": 1,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "splicebert.SpliceBERT.510nt.special_tokens_map.json": {
+      "kind": "extracted_file",
+      "source_url": "https://zenodo.org/record/7995778/files/models.tar.gz?download=1",
+      "extracted_from": "splicebert.archive.models.tar.gz",
+      "archive_member": "models/SpliceBERT.510nt/special_tokens_map.json",
+      "sha256": "303df45a03609e4ead04bc3dc1536d0ab19b5358db685b6f3da123d05ec200e3",
+      "size_bytes": 112,
+      "covers": "One file of the extracted 'SpliceBERT.510nt' checkpoint directory, as written to disk by tarfile extraction.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "SHA-256 (Python hashlib) of the tar member's bytes read from the archive whose own digest is pinned above; the same bytes tarfile writes to disk",
+        "downloads_compared": 1,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "splicebert.SpliceBERT.510nt.tokenizer.json": {
+      "kind": "extracted_file",
+      "source_url": "https://zenodo.org/record/7995778/files/models.tar.gz?download=1",
+      "extracted_from": "splicebert.archive.models.tar.gz",
+      "archive_member": "models/SpliceBERT.510nt/tokenizer.json",
+      "sha256": "0c18f86f10b70b48476e8a5473a815d79b674aa7574028c1744db8ebafbaf204",
+      "size_bytes": 1904,
+      "covers": "One file of the extracted 'SpliceBERT.510nt' checkpoint directory, as written to disk by tarfile extraction.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "SHA-256 (Python hashlib) of the tar member's bytes read from the archive whose own digest is pinned above; the same bytes tarfile writes to disk",
+        "downloads_compared": 1,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "splicebert.SpliceBERT.510nt.tokenizer_config.json": {
+      "kind": "extracted_file",
+      "source_url": "https://zenodo.org/record/7995778/files/models.tar.gz?download=1",
+      "extracted_from": "splicebert.archive.models.tar.gz",
+      "archive_member": "models/SpliceBERT.510nt/tokenizer_config.json",
+      "sha256": "327f753eb82710c9df7fd5ed9d98ee541e6360843d062079f338c633b399289e",
+      "size_bytes": 275,
+      "covers": "One file of the extracted 'SpliceBERT.510nt' checkpoint directory, as written to disk by tarfile extraction.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "SHA-256 (Python hashlib) of the tar member's bytes read from the archive whose own digest is pinned above; the same bytes tarfile writes to disk",
+        "downloads_compared": 1,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "splicebert.SpliceBERT.510nt.vocab.txt": {
+      "kind": "extracted_file",
+      "source_url": "https://zenodo.org/record/7995778/files/models.tar.gz?download=1",
+      "extracted_from": "splicebert.archive.models.tar.gz",
+      "archive_member": "models/SpliceBERT.510nt/vocab.txt",
+      "sha256": "ba67bacb61d3de7d57e11e04ba59020a2cc67dbedbd9ae65715117b9fd4f30bc",
+      "size_bytes": 41,
+      "covers": "One file of the extracted 'SpliceBERT.510nt' checkpoint directory, as written to disk by tarfile extraction.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "SHA-256 (Python hashlib) of the tar member's bytes read from the archive whose own digest is pinned above; the same bytes tarfile writes to disk",
+        "downloads_compared": 1,
+        "upstream_crosscheck": null
+      },
+      "verified_on": "2026-11-28"
+    },
+    "splicebert.archive.models.tar.gz": {
+      "kind": "archive",
+      "source_url": "https://zenodo.org/record/7995778/files/models.tar.gz?download=1",
+      "sha256": "2d07fb041c3784a538559c368805ae84ca3daeb888772aa3bbe82f48dd576662",
+      "size_bytes": 217605407,
+      "covers": "The complete downloaded archive file (models.tar.gz as served by Zenodo, all three SpliceBERT checkpoints), checked BEFORE extraction.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "2 independent download(s) with curl; SHA-256 computed with Python hashlib over the bytes on disk; all downloads gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "Zenodo records API https://zenodo.org/api/records/7995778 (file 'models.tar.gz')",
+          "algorithm": "md5",
+          "value": "a51911d7d59fa6f0b07db4abaa820d84",
+          "matches_our_download": true,
+          "note": "MD5 is published by the Zenodo platform for the stored file, not by the model authors, and is not SHA-256."
+        }
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "Zenodo record 7995778 (DOI 10.5281/zenodo.7995778, CC-BY-4.0, created 2023-06-02). Size 217605407 bytes = 207.5 MiB."
+    },
+    "spliceformer.transformer_encoder_40k_171022_0": {
+      "kind": "file",
+      "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_0",
+      "sha256": "ca3f4f4388838255a110b06491152db5bad2f7d6e14a601e99db41ee654455b1",
+      "size_bytes": 4677821,
+      "covers": "The complete checkpoint file (a torch.save'd state_dict), as downloaded from the pinned commit 2c225dc2.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "2 independent download(s) with curl; SHA-256 computed with Python hashlib over the bytes on disk; all downloads gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": null,
+        "pinned_reference": {
+          "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_0",
+          "identifier_kind": "git_commit",
+          "identifier": "2c225dc23794007d7fc0db6b710b5addf2330303",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "(1) `git ls-remote https://github.com/benniatli/Spliceformer.git` on 2026-11-28: refs/tags/v1.0.0 = 2c225dc23794007d7fc0db6b710b5addf2330303 (lightweight tag, no peeled line; main = 875b6a00...), so the former movable tag resolved to this commit; the production default is now this commit, not the tag. (2) File fetched from raw.githubusercontent.com at the commit: size and SHA-256 equal the pin (re-derived 2026-11-28); git blob id from a blobless clone equals `git hash-object` of the download. (3) Independent channel: the same file extracted from the Zenodo record 14019451 archive (https://zenodo.org/api/records/14019451/files/benniatli/Spliceformer-v1.0.0.zip/content, 148315754 bytes, md5 79f23ea4bbdf4dfd744b669b1efe6105 = the md5 Zenodo publishes; zip comment = the commit sha) has identical size and SHA-256. No signature is involved: the commit is unsigned (git %G? = N) and Zenodo records are not signed.",
+          "evidence_class": "independently_cross_checked",
+          "cross_check": {
+            "channel": "Zenodo record 14019451 (GitHub-to-Zenodo archive of tag v1.0.0, created 2024-10-31)",
+            "matches_our_download": true,
+            "note": "Same publisher account behind both channels (the GitHub repo owner archived it to Zenodo): this detects a poisoned fetch or a later swap on one channel, not a compromised author."
+          },
+          "human_label": "v1.0.0 (label only; never used to fetch)"
+        }
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "Pinned upstream commit (see loader.DEFAULT_SOURCE_REF and CONFIG.splicing.SPLICEFORMER_SOURCE_REF, whose default is now the same commit; any other ref is refused by the loader). GitHub publishes no SHA-256 for raw files; the cross-check is the Zenodo archive (provenance.pinned_reference)."
+    },
+    "spliceformer.transformer_encoder_40k_171022_1": {
+      "kind": "file",
+      "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_1",
+      "sha256": "cbd5147101cc890f5fc5c56a34015161a03264977e4d504ef3aae8286dc436aa",
+      "size_bytes": 4677821,
+      "covers": "The complete checkpoint file (a torch.save'd state_dict), as downloaded from the pinned commit 2c225dc2.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "2 independent download(s) with curl; SHA-256 computed with Python hashlib over the bytes on disk; all downloads gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": null,
+        "pinned_reference": {
+          "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_1",
+          "identifier_kind": "git_commit",
+          "identifier": "2c225dc23794007d7fc0db6b710b5addf2330303",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "(1) `git ls-remote https://github.com/benniatli/Spliceformer.git` on 2026-11-28: refs/tags/v1.0.0 = 2c225dc23794007d7fc0db6b710b5addf2330303 (lightweight tag, no peeled line; main = 875b6a00...), so the former movable tag resolved to this commit; the production default is now this commit, not the tag. (2) File fetched from raw.githubusercontent.com at the commit: size and SHA-256 equal the pin (re-derived 2026-11-28); git blob id from a blobless clone equals `git hash-object` of the download. (3) Independent channel: the same file extracted from the Zenodo record 14019451 archive (https://zenodo.org/api/records/14019451/files/benniatli/Spliceformer-v1.0.0.zip/content, 148315754 bytes, md5 79f23ea4bbdf4dfd744b669b1efe6105 = the md5 Zenodo publishes; zip comment = the commit sha) has identical size and SHA-256. No signature is involved: the commit is unsigned (git %G? = N) and Zenodo records are not signed.",
+          "evidence_class": "independently_cross_checked",
+          "cross_check": {
+            "channel": "Zenodo record 14019451 (GitHub-to-Zenodo archive of tag v1.0.0, created 2024-10-31)",
+            "matches_our_download": true,
+            "note": "Same publisher account behind both channels (the GitHub repo owner archived it to Zenodo): this detects a poisoned fetch or a later swap on one channel, not a compromised author."
+          },
+          "human_label": "v1.0.0 (label only; never used to fetch)"
+        }
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "Pinned upstream commit (see loader.DEFAULT_SOURCE_REF and CONFIG.splicing.SPLICEFORMER_SOURCE_REF, whose default is now the same commit; any other ref is refused by the loader). GitHub publishes no SHA-256 for raw files; the cross-check is the Zenodo archive (provenance.pinned_reference)."
+    },
+    "spliceformer.transformer_encoder_40k_171022_2": {
+      "kind": "file",
+      "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_2",
+      "sha256": "0541a9cc3333920dce9ef8174575eca0876d1b295d8cd8d0a722a37a9731aacf",
+      "size_bytes": 4677821,
+      "covers": "The complete checkpoint file (a torch.save'd state_dict), as downloaded from the pinned commit 2c225dc2.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "2 independent download(s) with curl; SHA-256 computed with Python hashlib over the bytes on disk; all downloads gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": null,
+        "pinned_reference": {
+          "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_2",
+          "identifier_kind": "git_commit",
+          "identifier": "2c225dc23794007d7fc0db6b710b5addf2330303",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "(1) `git ls-remote https://github.com/benniatli/Spliceformer.git` on 2026-11-28: refs/tags/v1.0.0 = 2c225dc23794007d7fc0db6b710b5addf2330303 (lightweight tag, no peeled line; main = 875b6a00...), so the former movable tag resolved to this commit; the production default is now this commit, not the tag. (2) File fetched from raw.githubusercontent.com at the commit: size and SHA-256 equal the pin (re-derived 2026-11-28); git blob id from a blobless clone equals `git hash-object` of the download. (3) Independent channel: the same file extracted from the Zenodo record 14019451 archive (https://zenodo.org/api/records/14019451/files/benniatli/Spliceformer-v1.0.0.zip/content, 148315754 bytes, md5 79f23ea4bbdf4dfd744b669b1efe6105 = the md5 Zenodo publishes; zip comment = the commit sha) has identical size and SHA-256. No signature is involved: the commit is unsigned (git %G? = N) and Zenodo records are not signed.",
+          "evidence_class": "independently_cross_checked",
+          "cross_check": {
+            "channel": "Zenodo record 14019451 (GitHub-to-Zenodo archive of tag v1.0.0, created 2024-10-31)",
+            "matches_our_download": true,
+            "note": "Same publisher account behind both channels (the GitHub repo owner archived it to Zenodo): this detects a poisoned fetch or a later swap on one channel, not a compromised author."
+          },
+          "human_label": "v1.0.0 (label only; never used to fetch)"
+        }
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "Pinned upstream commit (see loader.DEFAULT_SOURCE_REF and CONFIG.splicing.SPLICEFORMER_SOURCE_REF, whose default is now the same commit; any other ref is refused by the loader). GitHub publishes no SHA-256 for raw files; the cross-check is the Zenodo archive (provenance.pinned_reference)."
+    },
+    "spliceformer.transformer_encoder_40k_171022_3": {
+      "kind": "file",
+      "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_3",
+      "sha256": "facbbc84e86e9e5354a63a08e1457282b06f47a2f6a2f8c44906784cd4b21936",
+      "size_bytes": 4677821,
+      "covers": "The complete checkpoint file (a torch.save'd state_dict), as downloaded from the pinned commit 2c225dc2.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "2 independent download(s) with curl; SHA-256 computed with Python hashlib over the bytes on disk; all downloads gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": null,
+        "pinned_reference": {
+          "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_3",
+          "identifier_kind": "git_commit",
+          "identifier": "2c225dc23794007d7fc0db6b710b5addf2330303",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "(1) `git ls-remote https://github.com/benniatli/Spliceformer.git` on 2026-11-28: refs/tags/v1.0.0 = 2c225dc23794007d7fc0db6b710b5addf2330303 (lightweight tag, no peeled line; main = 875b6a00...), so the former movable tag resolved to this commit; the production default is now this commit, not the tag. (2) File fetched from raw.githubusercontent.com at the commit: size and SHA-256 equal the pin (re-derived 2026-11-28); git blob id from a blobless clone equals `git hash-object` of the download. (3) Independent channel: the same file extracted from the Zenodo record 14019451 archive (https://zenodo.org/api/records/14019451/files/benniatli/Spliceformer-v1.0.0.zip/content, 148315754 bytes, md5 79f23ea4bbdf4dfd744b669b1efe6105 = the md5 Zenodo publishes; zip comment = the commit sha) has identical size and SHA-256. No signature is involved: the commit is unsigned (git %G? = N) and Zenodo records are not signed.",
+          "evidence_class": "independently_cross_checked",
+          "cross_check": {
+            "channel": "Zenodo record 14019451 (GitHub-to-Zenodo archive of tag v1.0.0, created 2024-10-31)",
+            "matches_our_download": true,
+            "note": "Same publisher account behind both channels (the GitHub repo owner archived it to Zenodo): this detects a poisoned fetch or a later swap on one channel, not a compromised author."
+          },
+          "human_label": "v1.0.0 (label only; never used to fetch)"
+        }
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "Pinned upstream commit (see loader.DEFAULT_SOURCE_REF and CONFIG.splicing.SPLICEFORMER_SOURCE_REF, whose default is now the same commit; any other ref is refused by the loader). GitHub publishes no SHA-256 for raw files; the cross-check is the Zenodo archive (provenance.pinned_reference)."
+    },
+    "spliceformer.transformer_encoder_40k_171022_4": {
+      "kind": "file",
+      "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_4",
+      "sha256": "f1eecaa34a0542f625a5aea0d356ff78eb1278ec4587c270ab87c6bad30cd563",
+      "size_bytes": 4677821,
+      "covers": "The complete checkpoint file (a torch.save'd state_dict), as downloaded from the pinned commit 2c225dc2.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "2 independent download(s) with curl; SHA-256 computed with Python hashlib over the bytes on disk; all downloads gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": null,
+        "pinned_reference": {
+          "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_4",
+          "identifier_kind": "git_commit",
+          "identifier": "2c225dc23794007d7fc0db6b710b5addf2330303",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "(1) `git ls-remote https://github.com/benniatli/Spliceformer.git` on 2026-11-28: refs/tags/v1.0.0 = 2c225dc23794007d7fc0db6b710b5addf2330303 (lightweight tag, no peeled line; main = 875b6a00...), so the former movable tag resolved to this commit; the production default is now this commit, not the tag. (2) File fetched from raw.githubusercontent.com at the commit: size and SHA-256 equal the pin (re-derived 2026-11-28); git blob id from a blobless clone equals `git hash-object` of the download. (3) Independent channel: the same file extracted from the Zenodo record 14019451 archive (https://zenodo.org/api/records/14019451/files/benniatli/Spliceformer-v1.0.0.zip/content, 148315754 bytes, md5 79f23ea4bbdf4dfd744b669b1efe6105 = the md5 Zenodo publishes; zip comment = the commit sha) has identical size and SHA-256. No signature is involved: the commit is unsigned (git %G? = N) and Zenodo records are not signed.",
+          "evidence_class": "independently_cross_checked",
+          "cross_check": {
+            "channel": "Zenodo record 14019451 (GitHub-to-Zenodo archive of tag v1.0.0, created 2024-10-31)",
+            "matches_our_download": true,
+            "note": "Same publisher account behind both channels (the GitHub repo owner archived it to Zenodo): this detects a poisoned fetch or a later swap on one channel, not a compromised author."
+          },
+          "human_label": "v1.0.0 (label only; never used to fetch)"
+        }
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "Pinned upstream commit (see loader.DEFAULT_SOURCE_REF and CONFIG.splicing.SPLICEFORMER_SOURCE_REF, whose default is now the same commit; any other ref is refused by the loader). GitHub publishes no SHA-256 for raw files; the cross-check is the Zenodo archive (provenance.pinned_reference)."
+    },
+    "spliceformer.transformer_encoder_40k_171022_5": {
+      "kind": "file",
+      "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_5",
+      "sha256": "44b7b4e521b4ba40380ab09a5087ed01aab12c56ccef502538f7d0673cf82475",
+      "size_bytes": 4677821,
+      "covers": "The complete checkpoint file (a torch.save'd state_dict), as downloaded from the pinned commit 2c225dc2.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "2 independent download(s) with curl; SHA-256 computed with Python hashlib over the bytes on disk; all downloads gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": null,
+        "pinned_reference": {
+          "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_5",
+          "identifier_kind": "git_commit",
+          "identifier": "2c225dc23794007d7fc0db6b710b5addf2330303",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "(1) `git ls-remote https://github.com/benniatli/Spliceformer.git` on 2026-11-28: refs/tags/v1.0.0 = 2c225dc23794007d7fc0db6b710b5addf2330303 (lightweight tag, no peeled line; main = 875b6a00...), so the former movable tag resolved to this commit; the production default is now this commit, not the tag. (2) File fetched from raw.githubusercontent.com at the commit: size and SHA-256 equal the pin (re-derived 2026-11-28); git blob id from a blobless clone equals `git hash-object` of the download. (3) Independent channel: the same file extracted from the Zenodo record 14019451 archive (https://zenodo.org/api/records/14019451/files/benniatli/Spliceformer-v1.0.0.zip/content, 148315754 bytes, md5 79f23ea4bbdf4dfd744b669b1efe6105 = the md5 Zenodo publishes; zip comment = the commit sha) has identical size and SHA-256. No signature is involved: the commit is unsigned (git %G? = N) and Zenodo records are not signed.",
+          "evidence_class": "independently_cross_checked",
+          "cross_check": {
+            "channel": "Zenodo record 14019451 (GitHub-to-Zenodo archive of tag v1.0.0, created 2024-10-31)",
+            "matches_our_download": true,
+            "note": "Same publisher account behind both channels (the GitHub repo owner archived it to Zenodo): this detects a poisoned fetch or a later swap on one channel, not a compromised author."
+          },
+          "human_label": "v1.0.0 (label only; never used to fetch)"
+        }
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "Pinned upstream commit (see loader.DEFAULT_SOURCE_REF and CONFIG.splicing.SPLICEFORMER_SOURCE_REF, whose default is now the same commit; any other ref is refused by the loader). GitHub publishes no SHA-256 for raw files; the cross-check is the Zenodo archive (provenance.pinned_reference)."
+    },
+    "spliceformer.transformer_encoder_40k_171022_6": {
+      "kind": "file",
+      "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_6",
+      "sha256": "faf6cdaa09171c709dd2c0b6b2391d499f923c84975e263a15fcadb147291466",
+      "size_bytes": 4677821,
+      "covers": "The complete checkpoint file (a torch.save'd state_dict), as downloaded from the pinned commit 2c225dc2.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "2 independent download(s) with curl; SHA-256 computed with Python hashlib over the bytes on disk; all downloads gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": null,
+        "pinned_reference": {
+          "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_6",
+          "identifier_kind": "git_commit",
+          "identifier": "2c225dc23794007d7fc0db6b710b5addf2330303",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "(1) `git ls-remote https://github.com/benniatli/Spliceformer.git` on 2026-11-28: refs/tags/v1.0.0 = 2c225dc23794007d7fc0db6b710b5addf2330303 (lightweight tag, no peeled line; main = 875b6a00...), so the former movable tag resolved to this commit; the production default is now this commit, not the tag. (2) File fetched from raw.githubusercontent.com at the commit: size and SHA-256 equal the pin (re-derived 2026-11-28); git blob id from a blobless clone equals `git hash-object` of the download. (3) Independent channel: the same file extracted from the Zenodo record 14019451 archive (https://zenodo.org/api/records/14019451/files/benniatli/Spliceformer-v1.0.0.zip/content, 148315754 bytes, md5 79f23ea4bbdf4dfd744b669b1efe6105 = the md5 Zenodo publishes; zip comment = the commit sha) has identical size and SHA-256. No signature is involved: the commit is unsigned (git %G? = N) and Zenodo records are not signed.",
+          "evidence_class": "independently_cross_checked",
+          "cross_check": {
+            "channel": "Zenodo record 14019451 (GitHub-to-Zenodo archive of tag v1.0.0, created 2024-10-31)",
+            "matches_our_download": true,
+            "note": "Same publisher account behind both channels (the GitHub repo owner archived it to Zenodo): this detects a poisoned fetch or a later swap on one channel, not a compromised author."
+          },
+          "human_label": "v1.0.0 (label only; never used to fetch)"
+        }
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "Pinned upstream commit (see loader.DEFAULT_SOURCE_REF and CONFIG.splicing.SPLICEFORMER_SOURCE_REF, whose default is now the same commit; any other ref is refused by the loader). GitHub publishes no SHA-256 for raw files; the cross-check is the Zenodo archive (provenance.pinned_reference)."
+    },
+    "spliceformer.transformer_encoder_40k_171022_7": {
+      "kind": "file",
+      "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_7",
+      "sha256": "7bf3f017b1df8201321b39145a96c3b8a23e4cf0ea278363d36d2b96503bca6f",
+      "size_bytes": 4677821,
+      "covers": "The complete checkpoint file (a torch.save'd state_dict), as downloaded from the pinned commit 2c225dc2.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "2 independent download(s) with curl; SHA-256 computed with Python hashlib over the bytes on disk; all downloads gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": null,
+        "pinned_reference": {
+          "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_7",
+          "identifier_kind": "git_commit",
+          "identifier": "2c225dc23794007d7fc0db6b710b5addf2330303",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "(1) `git ls-remote https://github.com/benniatli/Spliceformer.git` on 2026-11-28: refs/tags/v1.0.0 = 2c225dc23794007d7fc0db6b710b5addf2330303 (lightweight tag, no peeled line; main = 875b6a00...), so the former movable tag resolved to this commit; the production default is now this commit, not the tag. (2) File fetched from raw.githubusercontent.com at the commit: size and SHA-256 equal the pin (re-derived 2026-11-28); git blob id from a blobless clone equals `git hash-object` of the download. (3) Independent channel: the same file extracted from the Zenodo record 14019451 archive (https://zenodo.org/api/records/14019451/files/benniatli/Spliceformer-v1.0.0.zip/content, 148315754 bytes, md5 79f23ea4bbdf4dfd744b669b1efe6105 = the md5 Zenodo publishes; zip comment = the commit sha) has identical size and SHA-256. No signature is involved: the commit is unsigned (git %G? = N) and Zenodo records are not signed.",
+          "evidence_class": "independently_cross_checked",
+          "cross_check": {
+            "channel": "Zenodo record 14019451 (GitHub-to-Zenodo archive of tag v1.0.0, created 2024-10-31)",
+            "matches_our_download": true,
+            "note": "Same publisher account behind both channels (the GitHub repo owner archived it to Zenodo): this detects a poisoned fetch or a later swap on one channel, not a compromised author."
+          },
+          "human_label": "v1.0.0 (label only; never used to fetch)"
+        }
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "Pinned upstream commit (see loader.DEFAULT_SOURCE_REF and CONFIG.splicing.SPLICEFORMER_SOURCE_REF, whose default is now the same commit; any other ref is refused by the loader). GitHub publishes no SHA-256 for raw files; the cross-check is the Zenodo archive (provenance.pinned_reference)."
+    },
+    "spliceformer.transformer_encoder_40k_171022_8": {
+      "kind": "file",
+      "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_8",
+      "sha256": "5b70b1b3fe61c47361f9303394e45401f506eed70ea28f30c7d22727197bdda0",
+      "size_bytes": 4677821,
+      "covers": "The complete checkpoint file (a torch.save'd state_dict), as downloaded from the pinned commit 2c225dc2.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "2 independent download(s) with curl; SHA-256 computed with Python hashlib over the bytes on disk; all downloads gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": null,
+        "pinned_reference": {
+          "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_8",
+          "identifier_kind": "git_commit",
+          "identifier": "2c225dc23794007d7fc0db6b710b5addf2330303",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "(1) `git ls-remote https://github.com/benniatli/Spliceformer.git` on 2026-11-28: refs/tags/v1.0.0 = 2c225dc23794007d7fc0db6b710b5addf2330303 (lightweight tag, no peeled line; main = 875b6a00...), so the former movable tag resolved to this commit; the production default is now this commit, not the tag. (2) File fetched from raw.githubusercontent.com at the commit: size and SHA-256 equal the pin (re-derived 2026-11-28); git blob id from a blobless clone equals `git hash-object` of the download. (3) Independent channel: the same file extracted from the Zenodo record 14019451 archive (https://zenodo.org/api/records/14019451/files/benniatli/Spliceformer-v1.0.0.zip/content, 148315754 bytes, md5 79f23ea4bbdf4dfd744b669b1efe6105 = the md5 Zenodo publishes; zip comment = the commit sha) has identical size and SHA-256. No signature is involved: the commit is unsigned (git %G? = N) and Zenodo records are not signed.",
+          "evidence_class": "independently_cross_checked",
+          "cross_check": {
+            "channel": "Zenodo record 14019451 (GitHub-to-Zenodo archive of tag v1.0.0, created 2024-10-31)",
+            "matches_our_download": true,
+            "note": "Same publisher account behind both channels (the GitHub repo owner archived it to Zenodo): this detects a poisoned fetch or a later swap on one channel, not a compromised author."
+          },
+          "human_label": "v1.0.0 (label only; never used to fetch)"
+        }
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "Pinned upstream commit (see loader.DEFAULT_SOURCE_REF and CONFIG.splicing.SPLICEFORMER_SOURCE_REF, whose default is now the same commit; any other ref is refused by the loader). GitHub publishes no SHA-256 for raw files; the cross-check is the Zenodo archive (provenance.pinned_reference)."
+    },
+    "spliceformer.transformer_encoder_40k_171022_9": {
+      "kind": "file",
+      "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_9",
+      "sha256": "fb99e0ce580d1ca324c46ec9eab1b0978bca9d2af635d87e054f3ed1a302a9a9",
+      "size_bytes": 4677821,
+      "covers": "The complete checkpoint file (a torch.save'd state_dict), as downloaded from the pinned commit 2c225dc2.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-28",
+        "computed_by": "GEPER PIPE-12 implementation session (automated agent run on behalf of the founder-approved register item); NOT yet independently reproduced by a second person",
+        "method": "2 independent download(s) with curl; SHA-256 computed with Python hashlib over the bytes on disk; all downloads gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": null,
+        "pinned_reference": {
+          "source_url": "https://raw.githubusercontent.com/benniatli/Spliceformer/2c225dc23794007d7fc0db6b710b5addf2330303/Results/PyTorch_Models/transformer_encoder_40k_171022_9",
+          "identifier_kind": "git_commit",
+          "identifier": "2c225dc23794007d7fc0db6b710b5addf2330303",
+          "retrieved_on": "2026-11-28",
+          "verification_method": "(1) `git ls-remote https://github.com/benniatli/Spliceformer.git` on 2026-11-28: refs/tags/v1.0.0 = 2c225dc23794007d7fc0db6b710b5addf2330303 (lightweight tag, no peeled line; main = 875b6a00...), so the former movable tag resolved to this commit; the production default is now this commit, not the tag. (2) File fetched from raw.githubusercontent.com at the commit: size and SHA-256 equal the pin (re-derived 2026-11-28); git blob id from a blobless clone equals `git hash-object` of the download. (3) Independent channel: the same file extracted from the Zenodo record 14019451 archive (https://zenodo.org/api/records/14019451/files/benniatli/Spliceformer-v1.0.0.zip/content, 148315754 bytes, md5 79f23ea4bbdf4dfd744b669b1efe6105 = the md5 Zenodo publishes; zip comment = the commit sha) has identical size and SHA-256. No signature is involved: the commit is unsigned (git %G? = N) and Zenodo records are not signed.",
+          "evidence_class": "independently_cross_checked",
+          "cross_check": {
+            "channel": "Zenodo record 14019451 (GitHub-to-Zenodo archive of tag v1.0.0, created 2024-10-31)",
+            "matches_our_download": true,
+            "note": "Same publisher account behind both channels (the GitHub repo owner archived it to Zenodo): this detects a poisoned fetch or a later swap on one channel, not a compromised author."
+          },
+          "human_label": "v1.0.0 (label only; never used to fetch)"
+        }
+      },
+      "verified_on": "2026-11-28",
+      "verified_note": "Pinned upstream commit (see loader.DEFAULT_SOURCE_REF and CONFIG.splicing.SPLICEFORMER_SOURCE_REF, whose default is now the same commit; any other ref is refused by the loader). GitHub publishes no SHA-256 for raw files; the cross-check is the Zenodo archive (provenance.pinned_reference)."
+    },
+    "hf:facebook/esm2_t33_650M_UR50D:config.json": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/facebook/esm2_t33_650M_UR50D/resolve/08e4846e537177426273712802403f7ba8261b6c/config.json",
+      "sha256": "539095c22efc52a09d6147074ba4ca119f76a890df5901213b2b55f7d2f96b2b",
+      "size_bytes": 724,
+      "covers": "config.json at HF revision 08e4846e5371 (read by AutoTokenizer / EsmModel.from_pretrained).",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER PIPE-12 closure worker W4 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "2 independent download(s) with curl (once under facebook/, once under biohub/); SHA-256 computed with Python hashlib over the bytes on disk; both gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing at the pinned revision (blobId = git blob SHA-1)",
+          "algorithm": "git-blob-sha1",
+          "value": "a956a25d277f30bd870d3760b9a116f19ead885e",
+          "matches_our_download": true,
+          "note": "For a non-LFS file the host publishes the git blob object id (SHA-1 of 'blob <n>\\0' + bytes); it equals the SHA-1 GEPER computed over the same bytes. Published by HuggingFace for the stored file, not by Meta."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/facebook/esm2_t33_650M_UR50D/resolve/08e4846e537177426273712802403f7ba8261b6c/",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "08e4846e537177426273712802403f7ba8261b6c",
+          "retrieved_on": "2026-11-29",
+          "repo_names_observed": [
+            "facebook/esm2_t33_650M_UR50D",
+            "biohub/esm2_t33_650M_UR50D"
+          ],
+          "repo_rename_note": "The repository `facebook/esm2_t33_650M_UR50D` now answers 307 to `biohub/esm2_t33_650M_UR50D` (observed 2026-11-29); the same commit sha, file sizes and digests were observed under both names. GEPER keeps the name in CONFIG.models.ESM2 and the huggingface_hub client follows the redirect; the immutable revision below is what is pinned.",
+          "verification_method": "Immutable HuggingFace commit (git ls-remote https://huggingface.co/facebook/esm2_t33_650M_UR50D HEAD and the API /revision/<sha> both return it; it is the tip of main since 2023-03-21). The file's git blob id as listed by the host at that revision equals the git blob id of the bytes downloaded by W4. The host is both the source and the publisher of that identifier.",
+          "evidence_class": "same_origin_checksum"
+        }
+      },
+      "verified_on": "2026-11-29"
+    },
+    "hf:facebook/esm2_t33_650M_UR50D:special_tokens_map.json": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/facebook/esm2_t33_650M_UR50D/resolve/08e4846e537177426273712802403f7ba8261b6c/special_tokens_map.json",
+      "sha256": "3aedcd4211c0d43aec4e607ff60a63255f3174ead795e997350f09a5f8cd9ee1",
+      "size_bytes": 125,
+      "covers": "special_tokens_map.json at HF revision 08e4846e5371 (read by AutoTokenizer / EsmModel.from_pretrained).",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER PIPE-12 closure worker W4 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "2 independent download(s) with curl (once under facebook/, once under biohub/); SHA-256 computed with Python hashlib over the bytes on disk; both gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing at the pinned revision (blobId = git blob SHA-1)",
+          "algorithm": "git-blob-sha1",
+          "value": "ba0f9b53dbbf27934f7555e5d31e37bdea9317f1",
+          "matches_our_download": true,
+          "note": "For a non-LFS file the host publishes the git blob object id (SHA-1 of 'blob <n>\\0' + bytes); it equals the SHA-1 GEPER computed over the same bytes. Published by HuggingFace for the stored file, not by Meta."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/facebook/esm2_t33_650M_UR50D/resolve/08e4846e537177426273712802403f7ba8261b6c/",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "08e4846e537177426273712802403f7ba8261b6c",
+          "retrieved_on": "2026-11-29",
+          "repo_names_observed": [
+            "facebook/esm2_t33_650M_UR50D",
+            "biohub/esm2_t33_650M_UR50D"
+          ],
+          "repo_rename_note": "The repository `facebook/esm2_t33_650M_UR50D` now answers 307 to `biohub/esm2_t33_650M_UR50D` (observed 2026-11-29); the same commit sha, file sizes and digests were observed under both names. GEPER keeps the name in CONFIG.models.ESM2 and the huggingface_hub client follows the redirect; the immutable revision below is what is pinned.",
+          "verification_method": "Immutable HuggingFace commit (git ls-remote https://huggingface.co/facebook/esm2_t33_650M_UR50D HEAD and the API /revision/<sha> both return it; it is the tip of main since 2023-03-21). The file's git blob id as listed by the host at that revision equals the git blob id of the bytes downloaded by W4. The host is both the source and the publisher of that identifier.",
+          "evidence_class": "same_origin_checksum"
+        }
+      },
+      "verified_on": "2026-11-29"
+    },
+    "hf:facebook/esm2_t33_650M_UR50D:tokenizer_config.json": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/facebook/esm2_t33_650M_UR50D/resolve/08e4846e537177426273712802403f7ba8261b6c/tokenizer_config.json",
+      "sha256": "7e9161ecdb548ec45a41cbc6b24aa4476fdd418461f491c4207baa99419a29ad",
+      "size_bytes": 95,
+      "covers": "tokenizer_config.json at HF revision 08e4846e5371 (read by AutoTokenizer / EsmModel.from_pretrained).",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER PIPE-12 closure worker W4 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "2 independent download(s) with curl (once under facebook/, once under biohub/); SHA-256 computed with Python hashlib over the bytes on disk; both gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing at the pinned revision (blobId = git blob SHA-1)",
+          "algorithm": "git-blob-sha1",
+          "value": "3f0d47e841e1cb75257aeaf76d156802899a217e",
+          "matches_our_download": true,
+          "note": "For a non-LFS file the host publishes the git blob object id (SHA-1 of 'blob <n>\\0' + bytes); it equals the SHA-1 GEPER computed over the same bytes. Published by HuggingFace for the stored file, not by Meta."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/facebook/esm2_t33_650M_UR50D/resolve/08e4846e537177426273712802403f7ba8261b6c/",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "08e4846e537177426273712802403f7ba8261b6c",
+          "retrieved_on": "2026-11-29",
+          "repo_names_observed": [
+            "facebook/esm2_t33_650M_UR50D",
+            "biohub/esm2_t33_650M_UR50D"
+          ],
+          "repo_rename_note": "The repository `facebook/esm2_t33_650M_UR50D` now answers 307 to `biohub/esm2_t33_650M_UR50D` (observed 2026-11-29); the same commit sha, file sizes and digests were observed under both names. GEPER keeps the name in CONFIG.models.ESM2 and the huggingface_hub client follows the redirect; the immutable revision below is what is pinned.",
+          "verification_method": "Immutable HuggingFace commit (git ls-remote https://huggingface.co/facebook/esm2_t33_650M_UR50D HEAD and the API /revision/<sha> both return it; it is the tip of main since 2023-03-21). The file's git blob id as listed by the host at that revision equals the git blob id of the bytes downloaded by W4. The host is both the source and the publisher of that identifier.",
+          "evidence_class": "same_origin_checksum"
+        }
+      },
+      "verified_on": "2026-11-29"
+    },
+    "hf:facebook/esm2_t33_650M_UR50D:vocab.txt": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/facebook/esm2_t33_650M_UR50D/resolve/08e4846e537177426273712802403f7ba8261b6c/vocab.txt",
+      "sha256": "0b82cc0a7c7cf9e567b1e5892d793285b9fbae822c964ca48696f7db44598e03",
+      "size_bytes": 93,
+      "covers": "vocab.txt at HF revision 08e4846e5371 (read by AutoTokenizer / EsmModel.from_pretrained).",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER PIPE-12 closure worker W4 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "2 independent download(s) with curl (once under facebook/, once under biohub/); SHA-256 computed with Python hashlib over the bytes on disk; both gave the same digest",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing at the pinned revision (blobId = git blob SHA-1)",
+          "algorithm": "git-blob-sha1",
+          "value": "6b946952cc35537226f07fd70957ee2f848880d2",
+          "matches_our_download": true,
+          "note": "For a non-LFS file the host publishes the git blob object id (SHA-1 of 'blob <n>\\0' + bytes); it equals the SHA-1 GEPER computed over the same bytes. Published by HuggingFace for the stored file, not by Meta."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/facebook/esm2_t33_650M_UR50D/resolve/08e4846e537177426273712802403f7ba8261b6c/",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "08e4846e537177426273712802403f7ba8261b6c",
+          "retrieved_on": "2026-11-29",
+          "repo_names_observed": [
+            "facebook/esm2_t33_650M_UR50D",
+            "biohub/esm2_t33_650M_UR50D"
+          ],
+          "repo_rename_note": "The repository `facebook/esm2_t33_650M_UR50D` now answers 307 to `biohub/esm2_t33_650M_UR50D` (observed 2026-11-29); the same commit sha, file sizes and digests were observed under both names. GEPER keeps the name in CONFIG.models.ESM2 and the huggingface_hub client follows the redirect; the immutable revision below is what is pinned.",
+          "verification_method": "Immutable HuggingFace commit (git ls-remote https://huggingface.co/facebook/esm2_t33_650M_UR50D HEAD and the API /revision/<sha> both return it; it is the tip of main since 2023-03-21). The file's git blob id as listed by the host at that revision equals the git blob id of the bytes downloaded by W4. The host is both the source and the publisher of that identifier.",
+          "evidence_class": "same_origin_checksum"
+        }
+      },
+      "verified_on": "2026-11-29"
+    },
+    "hf:facebook/esm2_t33_650M_UR50D:model.safetensors": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/facebook/esm2_t33_650M_UR50D/resolve/08e4846e537177426273712802403f7ba8261b6c/model.safetensors",
+      "sha256": "a08adabb949fa67ad3c14b509d04fd60368b35007b0095e3358f81200c4f4db0",
+      "size_bytes": 2609506392,
+      "covers": "model.safetensors (weights, safetensors) at HF revision 08e4846e5371. The commit that added this file (2023-03-21, 'Adding `safetensors` variant of this model (#2)') was produced by the HuggingFace SFconvertbot from pytorch_model.bin and merged by an HF staff account; it is a conversion, not a file Meta uploaded.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER PIPE-12 closure worker W4 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "1 full streamed download (2,609,506,392 bytes) by W4 on 2026-11-29 with SHA-256 over the stream (nothing stored); the same digest was computed by verification worker V4 on 2026-11-28 (a second, independent full-file measurement); compared with the HuggingFace-published LFS oid",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "HuggingFace model API tree listing (lfs.oid) at the pinned revision, and the git-lfs pointer file",
+          "algorithm": "sha256",
+          "value": "a08adabb949fa67ad3c14b509d04fd60368b35007b0095e3358f81200c4f4db0",
+          "matches_our_download": true,
+          "note": "Published by HuggingFace as the LFS object id of the stored file, not by Meta."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/facebook/esm2_t33_650M_UR50D/resolve/08e4846e537177426273712802403f7ba8261b6c/",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "08e4846e537177426273712802403f7ba8261b6c",
+          "retrieved_on": "2026-11-29",
+          "repo_names_observed": [
+            "facebook/esm2_t33_650M_UR50D",
+            "biohub/esm2_t33_650M_UR50D"
+          ],
+          "repo_rename_note": "The repository `facebook/esm2_t33_650M_UR50D` now answers 307 to `biohub/esm2_t33_650M_UR50D` (observed 2026-11-29); the same commit sha, file sizes and digests were observed under both names. GEPER keeps the name in CONFIG.models.ESM2 and the huggingface_hub client follows the redirect; the immutable revision below is what is pinned.",
+          "verification_method": "Immutable HuggingFace commit (see config.json entry). LFS oid at that revision == bytes streamed and hashed by W4 (2026-11-29) == bytes hashed by V4 (2026-11-28). Not compared with Meta's original pytorch_model.bin tensors (functional equivalence of the conversion is not tested here).",
+          "evidence_class": "same_origin_checksum"
+        }
+      },
+      "verified_on": "2026-11-29"
+    },
+    "hf:arcinstitute/evo2_7b_base:evo2_7b_base.pt": {
+      "kind": "file",
+      "source_url": "https://huggingface.co/arcinstitute/evo2_7b_base/resolve/074097e9dc788e8bfe045d6495b9f6153a7c6bfc/evo2_7b_base.pt",
+      "sha256": "d8a0e775a5d849921b8725837c6a3cbc71fa15e712f4189a2ed52ef955aad29b",
+      "size_bytes": 13006429947,
+      "covers": "evo2_7b_base.pt (Evo 2 7B base weights, a torch pickle) at HF revision 074097e9dc78.",
+      "provenance": {
+        "digest_origin": "host_published_lfs_oid_plus_prior_full_rehash",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER PIPE-12 closure worker W4 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md). The 13 GB file was NOT downloaded by W4 (disk and bandwidth rule).",
+        "method": "W4 (2026-11-29), WITHOUT downloading the file: (1) HF API tree at the pinned revision: lfs.oid and size; (2) the git-lfs pointer file served at /raw/<revision>/evo2_7b_base.pt: oid sha256 and size; (3) HTTP headers of /resolve/<revision>/ (x-repo-commit, x-linked-size, x-linked-etag); (4) two HTTP Range requests (first 4096 and last 4096 bytes) whose Content-Range total equals the pinned size. All agree. The same digest was computed over the full 13,006,429,947-byte stream by verification worker V4 on 2026-11-28 (docs/review/PIPE12_MODEL_INTEGRITY_AND_PROVENANCE_REPORT.md); that full-file measurement was NOT repeated by W4.",
+        "downloads_compared": 1,
+        "upstream_crosscheck": {
+          "source": "HuggingFace LFS oid (API tree, raw git-lfs pointer and x-linked-etag header, all three the host's own)",
+          "algorithm": "sha256",
+          "value": "d8a0e775a5d849921b8725837c6a3cbc71fa15e712f4189a2ed52ef955aad29b",
+          "matches_our_download": true,
+          "note": "Published by HuggingFace for the stored file, not by Arc Institute. Full-byte re-hash by W4: NOT DONE (file too large); full-byte hash by V4 on 2026-11-28 equals it."
+        },
+        "pinned_reference": {
+          "source_url": "https://huggingface.co/arcinstitute/evo2_7b_base/resolve/074097e9dc788e8bfe045d6495b9f6153a7c6bfc/evo2_7b_base.pt",
+          "identifier_kind": "huggingface_revision",
+          "identifier": "074097e9dc788e8bfe045d6495b9f6153a7c6bfc",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Immutable HuggingFace commit 074097e9 (tip of main since 2025-09-20, 'Update README.md'; the weights file itself was added by commit e88bdccc 2025-02-16 and its LFS oid is unchanged). git ls-remote and the API /commits listing return it; the pointer file and x-repo-commit header at that revision carry the pinned oid. Weights are fetched by GEPER (huggingface_hub) at this revision, verified, and only then handed to the evo2 package via local_path. Source and publisher of the identifier are the same host.",
+          "evidence_class": "same_origin_checksum"
+        }
+      },
+      "verified_on": "2026-11-29",
+      "verified_note": "torch.load-style pickle: the digest is checked before the evo2 package opens the file. Not loaded on a GPU in this session (no GPU): FIXED, NOT VERIFIED for a real load."
+    },
+    "cran:iterators_1.0.14.tar.gz": {
+      "kind": "file",
+      "source_url": "https://cran.r-project.org/src/contrib/iterators_1.0.14.tar.gz",
+      "alternate_source_urls": [
+        "https://cran.r-project.org/src/contrib/Archive/iterators/iterators_1.0.14.tar.gz"
+      ],
+      "sha256": "cef3075a0930e1408c764e4da56bbadd4f7d14315809df8f38dd51f80ccc677b",
+      "size_bytes": 300266,
+      "md5": "e1d875f0ddec6834dd33e56c4f04a706",
+      "covers": "CRAN source tarball iterators_1.0.14.tar.gz (SPiP R dependency; installed with R CMD INSTALL only after this digest matches).",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER PIPE-12 closure worker W4 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "1 download from cran.r-project.org with curl; SHA-256 and MD5 computed with sha256sum/md5sum; the MD5 equals the MD5sum CRAN lists for the package in src/contrib/PACKAGES; the same package version was also downloaded from the Posit Package Manager snapshot of 2026-11-28 and its extracted members compared with CRAN's (all files byte-identical except DESCRIPTION and MD5, which Posit rewrites: Repository: RSPM, Encoding); ALSO downloaded from the Debian archive (a different distributor and infrastructure) as `r-cran-iterators_1.0.14.orig.tar.gz`: byte-identical to the CRAN tarball (same SHA-256 and size)",
+        "downloads_compared": 3,
+        "upstream_crosscheck": {
+          "source": "CRAN src/contrib/PACKAGES MD5sum field (the index CRAN serves for the package)",
+          "algorithm": "md5",
+          "value": "e1d875f0ddec6834dd33e56c4f04a706",
+          "matches_our_download": true,
+          "note": "CRAN publishes only an MD5, published by the same host that serves the file, not by the package maintainers; package published 2022-02-05 00:50:08 UTC. The SHA-256 above was computed by GEPER."
+        },
+        "pinned_reference": {
+          "source_url": "https://cran.r-project.org/src/contrib/iterators_1.0.14.tar.gz",
+          "identifier_kind": "cran_source_tarball",
+          "identifier": "iterators_1.0.14",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Exact CRAN package version (a CRAN file name embeds the version; once superseded the same file name stays under src/contrib/Archive/<package>/, so the loader tries both locations). The SHA-256 is the pin; CRAN's own MD5sum matches, and the Posit snapshot corroborates the package contents (not the tarball bytes). The same bytes (same SHA-256) are also served by the Debian archive as the package's upstream tarball, a different distributor. Nothing here is a publisher signature.",
+          "evidence_class": "independently_cross_checked"
+        },
+        "second_host_crosscheck": {
+          "source": "https://deb.debian.org/debian/pool/main/r/r-cran-iterators/r-cran-iterators_1.0.14.orig.tar.gz",
+          "algorithm": "sha256",
+          "value": "cef3075a0930e1408c764e4da56bbadd4f7d14315809df8f38dd51f80ccc677b",
+          "matches_our_download": true,
+          "note": "The Debian source archive keeps the CRAN tarball unmodified as its upstream (`orig`) tarball. Debian's own signature over its source package was NOT verified by W4; this is a second distributor serving the same bytes, not a publisher signature."
+        }
+      },
+      "verified_on": "2026-11-29",
+      "verified_note": "R CMD INSTALL compiles/installs this package: the digest is checked before the install command runs."
+    },
+    "cran:codetools_0.2-20.tar.gz": {
+      "kind": "file",
+      "source_url": "https://cran.r-project.org/src/contrib/codetools_0.2-20.tar.gz",
+      "alternate_source_urls": [
+        "https://cran.r-project.org/src/contrib/Archive/codetools/codetools_0.2-20.tar.gz"
+      ],
+      "sha256": "3be6f375ec178723ddfd559d1e8e85bfeee04a5fbaf9f53f2f844e1669fea863",
+      "size_bytes": 38683,
+      "md5": "b6d2fb49c00a528b04f574892359aa55",
+      "covers": "CRAN source tarball codetools_0.2-20.tar.gz (SPiP R dependency; installed with R CMD INSTALL only after this digest matches).",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER PIPE-12 closure worker W4 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "1 download from cran.r-project.org with curl; SHA-256 and MD5 computed with sha256sum/md5sum; the MD5 equals the MD5sum CRAN lists for the package in src/contrib/PACKAGES; the same package version was also downloaded from the Posit Package Manager snapshot of 2026-11-28 and its extracted members compared with CRAN's (all files byte-identical except DESCRIPTION and MD5, which Posit rewrites: Repository: RSPM, Encoding)",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "CRAN src/contrib/PACKAGES MD5sum field (the index CRAN serves for the package)",
+          "algorithm": "md5",
+          "value": "b6d2fb49c00a528b04f574892359aa55",
+          "matches_our_download": true,
+          "note": "CRAN publishes only an MD5, published by the same host that serves the file, not by the package maintainers; package published 2024-03-31 20:10:06 UTC. The SHA-256 above was computed by GEPER."
+        },
+        "pinned_reference": {
+          "source_url": "https://cran.r-project.org/src/contrib/codetools_0.2-20.tar.gz",
+          "identifier_kind": "cran_source_tarball",
+          "identifier": "codetools_0.2-20",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Exact CRAN package version (a CRAN file name embeds the version; once superseded the same file name stays under src/contrib/Archive/<package>/, so the loader tries both locations). The SHA-256 is the pin; CRAN's own MD5sum matches, and the Posit snapshot corroborates the package contents (not the tarball bytes). Nothing here is a publisher signature.",
+          "evidence_class": "same_origin_checksum"
+        }
+      },
+      "verified_on": "2026-11-29",
+      "verified_note": "R CMD INSTALL compiles/installs this package: the digest is checked before the install command runs."
+    },
+    "cran:foreach_1.5.2.tar.gz": {
+      "kind": "file",
+      "source_url": "https://cran.r-project.org/src/contrib/foreach_1.5.2.tar.gz",
+      "alternate_source_urls": [
+        "https://cran.r-project.org/src/contrib/Archive/foreach/foreach_1.5.2.tar.gz"
+      ],
+      "sha256": "56338d8753f9f68f262cf532fd8a6d0fe25a71a2ff0107f3ce378feb926bafe4",
+      "size_bytes": 89758,
+      "md5": "726beb5a50a3cec75261b4405158386c",
+      "covers": "CRAN source tarball foreach_1.5.2.tar.gz (SPiP R dependency; installed with R CMD INSTALL only after this digest matches).",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER PIPE-12 closure worker W4 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "1 download from cran.r-project.org with curl; SHA-256 and MD5 computed with sha256sum/md5sum; the MD5 equals the MD5sum CRAN lists for the package in src/contrib/PACKAGES; the same package version was also downloaded from the Posit Package Manager snapshot of 2026-11-28 and its extracted members compared with CRAN's (all files byte-identical except DESCRIPTION and MD5, which Posit rewrites: Repository: RSPM, Encoding); ALSO downloaded from the Debian archive (a different distributor and infrastructure) as `r-cran-foreach_1.5.2.orig.tar.gz`: byte-identical to the CRAN tarball (same SHA-256 and size)",
+        "downloads_compared": 3,
+        "upstream_crosscheck": {
+          "source": "CRAN src/contrib/PACKAGES MD5sum field (the index CRAN serves for the package)",
+          "algorithm": "md5",
+          "value": "726beb5a50a3cec75261b4405158386c",
+          "matches_our_download": true,
+          "note": "CRAN publishes only an MD5, published by the same host that serves the file, not by the package maintainers; package published 2022-02-02 09:20:02 UTC. The SHA-256 above was computed by GEPER."
+        },
+        "pinned_reference": {
+          "source_url": "https://cran.r-project.org/src/contrib/foreach_1.5.2.tar.gz",
+          "identifier_kind": "cran_source_tarball",
+          "identifier": "foreach_1.5.2",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Exact CRAN package version (a CRAN file name embeds the version; once superseded the same file name stays under src/contrib/Archive/<package>/, so the loader tries both locations). The SHA-256 is the pin; CRAN's own MD5sum matches, and the Posit snapshot corroborates the package contents (not the tarball bytes). The same bytes (same SHA-256) are also served by the Debian archive as the package's upstream tarball, a different distributor. Nothing here is a publisher signature.",
+          "evidence_class": "independently_cross_checked"
+        },
+        "second_host_crosscheck": {
+          "source": "https://deb.debian.org/debian/pool/main/r/r-cran-foreach/r-cran-foreach_1.5.2.orig.tar.gz",
+          "algorithm": "sha256",
+          "value": "56338d8753f9f68f262cf532fd8a6d0fe25a71a2ff0107f3ce378feb926bafe4",
+          "matches_our_download": true,
+          "note": "The Debian source archive keeps the CRAN tarball unmodified as its upstream (`orig`) tarball. Debian's own signature over its source package was NOT verified by W4; this is a second distributor serving the same bytes, not a publisher signature."
+        }
+      },
+      "verified_on": "2026-11-29",
+      "verified_note": "R CMD INSTALL compiles/installs this package: the digest is checked before the install command runs."
+    },
+    "cran:doParallel_1.0.17.tar.gz": {
+      "kind": "file",
+      "source_url": "https://cran.r-project.org/src/contrib/doParallel_1.0.17.tar.gz",
+      "alternate_source_urls": [
+        "https://cran.r-project.org/src/contrib/Archive/doParallel/doParallel_1.0.17.tar.gz"
+      ],
+      "sha256": "b96a25ad105a654d70c7b4ca27290dc9967bc47f4668b2763927a886b178abd7",
+      "size_bytes": 164254,
+      "md5": "df72884b8d87b06c6bdd4f8caf7e5bf7",
+      "covers": "CRAN source tarball doParallel_1.0.17.tar.gz (SPiP R dependency; installed with R CMD INSTALL only after this digest matches).",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER PIPE-12 closure worker W4 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "1 download from cran.r-project.org with curl; SHA-256 and MD5 computed with sha256sum/md5sum; the MD5 equals the MD5sum CRAN lists for the package in src/contrib/PACKAGES; the same package version was also downloaded from the Posit Package Manager snapshot of 2026-11-28 and its extracted members compared with CRAN's (all files byte-identical except DESCRIPTION and MD5, which Posit rewrites: Repository: RSPM, Encoding); ALSO downloaded from the Debian archive (a different distributor and infrastructure) as `r-cran-doparallel_1.0.17.orig.tar.gz`: byte-identical to the CRAN tarball (same SHA-256 and size)",
+        "downloads_compared": 3,
+        "upstream_crosscheck": {
+          "source": "CRAN src/contrib/PACKAGES MD5sum field (the index CRAN serves for the package)",
+          "algorithm": "md5",
+          "value": "df72884b8d87b06c6bdd4f8caf7e5bf7",
+          "matches_our_download": true,
+          "note": "CRAN publishes only an MD5, published by the same host that serves the file, not by the package maintainers; package published 2022-02-07 12:50:02 UTC. The SHA-256 above was computed by GEPER."
+        },
+        "pinned_reference": {
+          "source_url": "https://cran.r-project.org/src/contrib/doParallel_1.0.17.tar.gz",
+          "identifier_kind": "cran_source_tarball",
+          "identifier": "doParallel_1.0.17",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Exact CRAN package version (a CRAN file name embeds the version; once superseded the same file name stays under src/contrib/Archive/<package>/, so the loader tries both locations). The SHA-256 is the pin; CRAN's own MD5sum matches, and the Posit snapshot corroborates the package contents (not the tarball bytes). The same bytes (same SHA-256) are also served by the Debian archive as the package's upstream tarball, a different distributor. Nothing here is a publisher signature.",
+          "evidence_class": "independently_cross_checked"
+        },
+        "second_host_crosscheck": {
+          "source": "https://deb.debian.org/debian/pool/main/r/r-cran-doparallel/r-cran-doparallel_1.0.17.orig.tar.gz",
+          "algorithm": "sha256",
+          "value": "b96a25ad105a654d70c7b4ca27290dc9967bc47f4668b2763927a886b178abd7",
+          "matches_our_download": true,
+          "note": "The Debian source archive keeps the CRAN tarball unmodified as its upstream (`orig`) tarball. Debian's own signature over its source package was NOT verified by W4; this is a second distributor serving the same bytes, not a publisher signature."
+        }
+      },
+      "verified_on": "2026-11-29",
+      "verified_note": "R CMD INSTALL compiles/installs this package: the digest is checked before the install command runs."
+    },
+    "cran:randomForest_4.7-1.2.tar.gz": {
+      "kind": "file",
+      "source_url": "https://cran.r-project.org/src/contrib/randomForest_4.7-1.2.tar.gz",
+      "alternate_source_urls": [
+        "https://cran.r-project.org/src/contrib/Archive/randomForest/randomForest_4.7-1.2.tar.gz"
+      ],
+      "sha256": "aad33227b648bad50412849d7e0fed00fd07f1d1d4a14fa015b4b9f939b04a11",
+      "size_bytes": 81974,
+      "md5": "31fe6885dccafec29a9315b771c25971",
+      "covers": "CRAN source tarball randomForest_4.7-1.2.tar.gz (SPiP R dependency; installed with R CMD INSTALL only after this digest matches).",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER PIPE-12 closure worker W4 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "1 download from cran.r-project.org with curl; SHA-256 and MD5 computed with sha256sum/md5sum; the MD5 equals the MD5sum CRAN lists for the package in src/contrib/PACKAGES; the same package version was also downloaded from the Posit Package Manager snapshot of 2026-11-28 and its extracted members compared with CRAN's (all files byte-identical except DESCRIPTION and MD5, which Posit rewrites: Repository: RSPM, Encoding); ALSO downloaded from the Debian archive (a different distributor and infrastructure) as `r-cran-randomforest_4.7-1.2.orig.tar.gz`: byte-identical to the CRAN tarball (same SHA-256 and size)",
+        "downloads_compared": 3,
+        "upstream_crosscheck": {
+          "source": "CRAN src/contrib/PACKAGES MD5sum field (the index CRAN serves for the package)",
+          "algorithm": "md5",
+          "value": "31fe6885dccafec29a9315b771c25971",
+          "matches_our_download": true,
+          "note": "CRAN publishes only an MD5, published by the same host that serves the file, not by the package maintainers; package published 2024-09-22 09:14:44 UTC. The SHA-256 above was computed by GEPER."
+        },
+        "pinned_reference": {
+          "source_url": "https://cran.r-project.org/src/contrib/randomForest_4.7-1.2.tar.gz",
+          "identifier_kind": "cran_source_tarball",
+          "identifier": "randomForest_4.7-1.2",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Exact CRAN package version (a CRAN file name embeds the version; once superseded the same file name stays under src/contrib/Archive/<package>/, so the loader tries both locations). The SHA-256 is the pin; CRAN's own MD5sum matches, and the Posit snapshot corroborates the package contents (not the tarball bytes). The same bytes (same SHA-256) are also served by the Debian archive as the package's upstream tarball, a different distributor. Nothing here is a publisher signature.",
+          "evidence_class": "independently_cross_checked"
+        },
+        "second_host_crosscheck": {
+          "source": "https://deb.debian.org/debian/pool/main/r/r-cran-randomforest/r-cran-randomforest_4.7-1.2.orig.tar.gz",
+          "algorithm": "sha256",
+          "value": "aad33227b648bad50412849d7e0fed00fd07f1d1d4a14fa015b4b9f939b04a11",
+          "matches_our_download": true,
+          "note": "The Debian source archive keeps the CRAN tarball unmodified as its upstream (`orig`) tarball. Debian's own signature over its source package was NOT verified by W4; this is a second distributor serving the same bytes, not a publisher signature."
+        }
+      },
+      "verified_on": "2026-11-29",
+      "verified_note": "R CMD INSTALL compiles/installs this package: the digest is checked before the install command runs."
+    },
+    "alphamissense.AlphaMissense_hg38.tsv.gz": {
+      "kind": "file",
+      "source_url": "https://storage.googleapis.com/dm_alphamissense/AlphaMissense_hg38.tsv.gz?generation=1691073413649109",
+      "sha256": "0516cfd71c0767ac8f9c469252d429000e94e02c008b6e3a46d4b4646fcd3475",
+      "size_bytes": 642961469,
+      "md5": "9fd167735f16a1b87da6eb3e4c25fcb5",
+      "covers": "AlphaMissense_hg38.tsv.gz (precomputed pathogenicity catalogue, CC BY 4.0; a data table read by tabix, not weights) at GCS generation 1691073413649109.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER PIPE-12 closure worker W4 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "1 streamed download from the pinned GCS generation by W4 on 2026-11-29 with SHA-256 and MD5 over the stream (nothing stored); the MD5 equals the GCS object's md5Hash in the JSON API and in x-goog-hash; ALSO streamed from Zenodo record 10813168 ('Predictions for AlphaMissense', creators Jun Cheng et al., Google DeepMind; a different host and operator from GCS): SHA-256, MD5 and size equal the GCS values",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "GCS JSON API md5Hash (base64 n9Fnc18Wobh9pus+TCX8tQ==) and x-goog-hash at generation 1691073413649109",
+          "algorithm": "md5",
+          "value": "9fd167735f16a1b87da6eb3e4c25fcb5",
+          "matches_our_download": true,
+          "note": "Published by Google Cloud Storage for the stored object (created 2023-08-03T14:36:53.693Z); the dataset's publisher is Google DeepMind but GCS, not DeepMind, publishes the checksum. The SHA-256 above was computed by GEPER and is the digest the cache-reuse path now verifies."
+        },
+        "pinned_reference": {
+          "source_url": "https://storage.googleapis.com/dm_alphamissense/AlphaMissense_hg38.tsv.gz?generation=1691073413649109",
+          "identifier_kind": "gcs_object_generation",
+          "identifier": "1691073413649109",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Exact GCS object generation (immutable: a new upload gets a new generation number); JSON API at that generation returns size and md5Hash equal to the entry; the same generation is the one models/alphamissense.py requests with ?generation=. Compared with a second host: Zenodo record 10813168 serves the same bytes (same md5, size and SHA-256); the deposit is under the DeepMind authors' names but its depositor was not verified.",
+          "evidence_class": "independently_cross_checked"
+        },
+        "second_host_crosscheck": {
+          "source": "https://zenodo.org/api/records/10813168/files/AlphaMissense_hg38.tsv.gz/content",
+          "algorithm": "sha256",
+          "value": "0516cfd71c0767ac8f9c469252d429000e94e02c008b6e3a46d4b4646fcd3475",
+          "matches_our_download": true,
+          "note": "Zenodo's own md5 for the file (record metadata) equals the GCS md5Hash; W4 also streamed the full file and its SHA-256 equals the pin. The record is a deposit under the DeepMind authors' names (created 2024-03-13, CC BY 4.0); W4 could not verify the depositor's identity, so this is a second HOST, not a publisher signature."
+        }
+      },
+      "verified_on": "2026-11-29"
+    },
+    "alphamissense.AlphaMissense_hg19.tsv.gz": {
+      "kind": "file",
+      "source_url": "https://storage.googleapis.com/dm_alphamissense/AlphaMissense_hg19.tsv.gz?generation=1691073495414540",
+      "sha256": "4404a16553e3c878d671b35b1fbd6a7ceb39a9adb2e779e34c22a0d57f366569",
+      "size_bytes": 622293310,
+      "md5": "3f14fba08c60b09a90a2ae14b7802e4c",
+      "covers": "AlphaMissense_hg19.tsv.gz (precomputed pathogenicity catalogue, CC BY 4.0; a data table read by tabix, not weights) at GCS generation 1691073495414540.",
+      "provenance": {
+        "digest_origin": "computed_by_geper",
+        "author_published_sha256": false,
+        "computed_on": "2026-11-29",
+        "computed_by": "GEPER PIPE-12 closure worker W4 (automated agent run); NOT yet independently reproduced by a second person (procedure: docs/review/PIPE12_SECOND_REVIEWER_PROTOCOL.md)",
+        "method": "1 streamed download from the pinned GCS generation by W4 on 2026-11-29 with SHA-256 and MD5 over the stream (nothing stored); the MD5 equals the GCS object's md5Hash in the JSON API and in x-goog-hash; ALSO streamed from Zenodo record 10813168 ('Predictions for AlphaMissense', creators Jun Cheng et al., Google DeepMind; a different host and operator from GCS): SHA-256, MD5 and size equal the GCS values",
+        "downloads_compared": 2,
+        "upstream_crosscheck": {
+          "source": "GCS JSON API md5Hash (base64 PxT7oIxgsJqQoq4Ut4AuTA==) and x-goog-hash at generation 1691073495414540",
+          "algorithm": "md5",
+          "value": "3f14fba08c60b09a90a2ae14b7802e4c",
+          "matches_our_download": true,
+          "note": "Published by Google Cloud Storage for the stored object (created 2023-08-03T14:38:15.457Z); the dataset's publisher is Google DeepMind but GCS, not DeepMind, publishes the checksum. The SHA-256 above was computed by GEPER and is the digest the cache-reuse path now verifies."
+        },
+        "pinned_reference": {
+          "source_url": "https://storage.googleapis.com/dm_alphamissense/AlphaMissense_hg19.tsv.gz?generation=1691073495414540",
+          "identifier_kind": "gcs_object_generation",
+          "identifier": "1691073495414540",
+          "retrieved_on": "2026-11-29",
+          "verification_method": "Exact GCS object generation (immutable: a new upload gets a new generation number); JSON API at that generation returns size and md5Hash equal to the entry; the same generation is the one models/alphamissense.py requests with ?generation=. Compared with a second host: Zenodo record 10813168 serves the same bytes (same md5, size and SHA-256); the deposit is under the DeepMind authors' names but its depositor was not verified.",
+          "evidence_class": "independently_cross_checked"
+        },
+        "second_host_crosscheck": {
+          "source": "https://zenodo.org/api/records/10813168/files/AlphaMissense_hg19.tsv.gz/content",
+          "algorithm": "sha256",
+          "value": "4404a16553e3c878d671b35b1fbd6a7ceb39a9adb2e779e34c22a0d57f366569",
+          "matches_our_download": true,
+          "note": "Zenodo's own md5 for the file (record metadata) equals the GCS md5Hash; W4 also streamed the full file and its SHA-256 equals the pin. The record is a deposit under the DeepMind authors' names (created 2024-03-13, CC BY 4.0); W4 could not verify the depositor's identity, so this is a second HOST, not a publisher signature."
+        }
+      },
+      "verified_on": "2026-11-29"
+    }
+  },
+  "bundles": {
+    "hyenadna.hyenadna-medium-450k-seqlen": {
+      "description": "The two files the HyenaDNA loader reads from the git-lfs clone (the clone's .git/ and README.md are not loaded and are not checked).",
+      "files": {
+        "config.json": "hyenadna.hyenadna-medium-450k-seqlen.config.json",
+        "weights.ckpt": "hyenadna.hyenadna-medium-450k-seqlen.weights.ckpt"
+      }
+    },
+    "splicebert.SpliceBERT-human.510nt": {
+      "description": "Exactly the files of the extracted 'SpliceBERT-human.510nt' checkpoint directory; any other file in the directory is refused.",
+      "files": {
+        "config.json": "splicebert.SpliceBERT-human.510nt.config.json",
+        "pytorch_model.bin": "splicebert.SpliceBERT-human.510nt.pytorch_model.bin",
+        "special_tokens_map.json": "splicebert.SpliceBERT-human.510nt.special_tokens_map.json",
+        "tokenizer.json": "splicebert.SpliceBERT-human.510nt.tokenizer.json",
+        "tokenizer_config.json": "splicebert.SpliceBERT-human.510nt.tokenizer_config.json",
+        "vocab.txt": "splicebert.SpliceBERT-human.510nt.vocab.txt"
+      }
+    },
+    "splicebert.SpliceBERT.1024nt": {
+      "description": "Exactly the files of the extracted 'SpliceBERT.1024nt' checkpoint directory; any other file in the directory is refused.",
+      "files": {
+        "config.json": "splicebert.SpliceBERT.1024nt.config.json",
+        "pytorch_model.bin": "splicebert.SpliceBERT.1024nt.pytorch_model.bin",
+        "special_tokens_map.json": "splicebert.SpliceBERT.1024nt.special_tokens_map.json",
+        "tokenizer.json": "splicebert.SpliceBERT.1024nt.tokenizer.json",
+        "tokenizer_config.json": "splicebert.SpliceBERT.1024nt.tokenizer_config.json",
+        "vocab.txt": "splicebert.SpliceBERT.1024nt.vocab.txt"
+      }
+    },
+    "splicebert.SpliceBERT.510nt": {
+      "description": "Exactly the files of the extracted 'SpliceBERT.510nt' checkpoint directory; any other file in the directory is refused.",
+      "files": {
+        "config.json": "splicebert.SpliceBERT.510nt.config.json",
+        "pytorch_model.bin": "splicebert.SpliceBERT.510nt.pytorch_model.bin",
+        "special_tokens_map.json": "splicebert.SpliceBERT.510nt.special_tokens_map.json",
+        "tokenizer.json": "splicebert.SpliceBERT.510nt.tokenizer.json",
+        "tokenizer_config.json": "splicebert.SpliceBERT.510nt.tokenizer_config.json",
+        "vocab.txt": "splicebert.SpliceBERT.510nt.vocab.txt"
+      }
+    }
+  },
+  "not_yet_pinned": {}
+}

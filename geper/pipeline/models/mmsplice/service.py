@@ -31,6 +31,7 @@ from pipeline.models.mmsplice.loader import MMSpliceModel
 from pipeline.models.mmsplice.models import ExonAnnotation, MMSpliceRawPrediction
 from pipeline.models.mmsplice.predictor import MMSplicePredictor
 from pipeline.models.mmsplice.utils import distances_to_exon_boundaries, evaluate_eligibility, generate_interpretation
+from pipeline.ensembl_build import require_feature_build
 from pipeline.sequence_context import SequenceContextGenerator
 from pipeline.vcf_parser import Variant
 from utils.exceptions import ExternalAPIError
@@ -386,6 +387,8 @@ class MMSpliceService:
                 response = self._session.get(url, params=params, timeout=CONFIG.api.REQUEST_TIMEOUT_SECS)
                 response.raise_for_status()
                 payload = response.json()
+                # PIPE-07: refuse exon annotation the service says is for another build than the one requested.
+                require_feature_build(payload, self.assembly, f"{chrom}:{region_start}-{region_end}")
                 exons = [self._parse_exon_feature(chrom, feature) for feature in payload]
                 exons = [e for e in exons if e is not None]
                 self._exon_region_cache[key] = exons

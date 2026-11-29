@@ -11,6 +11,38 @@ from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, Tuple
 
 
+_TRUE_TOKENS = frozenset({"1", "true", "yes", "on"})
+_FALSE_TOKENS = frozenset({"0", "false", "no", "off"})
+
+
+def _env_flag(name: str, default: bool, *, anything_but_off_is_on: bool = False) -> bool:
+    """
+    A boolean environment setting with an EXPLICIT vocabulary (PIPE-09).
+
+    The previous parser was a negative list (`value.lower() not in ("0", "false", "no", "off")`), so ANY other string meant
+    True: an empty `GEPER_X_OFFLINE=` (the usual result of an unset compose substitution) switched that source's OFFLINE mode
+    ON and every lookup to it was silently skipped, and `disabled`/`f`/`n`/`none` left a feature enabled while the operator
+    believed it off. Now: unset or empty means the default; 1/true/yes/on and 0/false/no/off (any case) are the only values;
+    anything else raises at import, exactly like a malformed integer already does.
+    """
+    raw = os.environ.get(name)
+    if anything_but_off_is_on:
+        # A SAFETY switch whose documented contract is "only 0/false/no/off turn it off; anything else, a typo included, leaves
+        # it ON; unset means the default" (docs/PROCESSING_DEPLOYMENT.md, pinned by test_processing_services). Failing closed
+        # to ON is the intended behaviour there, so those flags keep it rather than refusing to start.
+        return default if raw is None else raw.strip().lower() not in _FALSE_TOKENS
+    if raw is None or not raw.strip():
+        return default
+    token = raw.strip().lower()
+    if token in _TRUE_TOKENS:
+        return True
+    if token in _FALSE_TOKENS:
+        return False
+    raise ValueError(
+        f"{name}={raw!r} is not a valid boolean. Use one of 1/true/yes/on or 0/false/no/off (or leave it unset for the default)."
+    )
+
+
 def _load_yaml_config_overrides() -> None:
     """
     Optional `config.yaml` overlay, applied as `os.environ` entries
@@ -378,12 +410,7 @@ class AlphaMissenseConfig:
     remains open and is not resolved by this comment.
     """
 
-    ENABLED: bool = os.environ.get("GEPER_ENABLE_ALPHAMISSENSE", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_ENABLE_ALPHAMISSENSE", True)
 
     # Official precomputed-score catalogue (Google Cloud Storage, public
     # bucket listed at console.cloud.google.com/storage/browser/dm_alphamissense).
@@ -417,12 +444,7 @@ class AlphaMissenseConfig:
     # unusable out of the box (there's no remote-index alternative).
     # Set to false to require an explicit LOCAL_HG38_PATH/LOCAL_HG19_PATH
     # instead (e.g. air-gapped deployments with an out-of-band copy).
-    AUTO_DOWNLOAD: bool = os.environ.get("GEPER_ALPHAMISSENSE_AUTO_DOWNLOAD", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    AUTO_DOWNLOAD: bool = _env_flag("GEPER_ALPHAMISSENSE_AUTO_DOWNLOAD", True)
 
     # Optional local, pre-downloaded + tabix-indexed copies (path to the
     # .tsv.gz; a sibling .tsv.gz.tbi must exist alongside it). When set,
@@ -486,12 +508,7 @@ class MMSpliceConfig:
     docstrings.
     """
 
-    ENABLED: bool = os.environ.get("GEPER_ENABLE_MMSPLICE", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_ENABLE_MMSPLICE", True)
 
     # "auto" prefers GPU if TensorFlow reports one visible, else CPU.
     DEVICE: str = os.environ.get("GEPER_MMSPLICE_DEVICE", "auto")
@@ -563,12 +580,7 @@ class MMSpliceConfig:
     ACMG_EVIDENCE_WEIGHT: float = float(os.environ.get("GEPER_MMSPLICE_ACMG_WEIGHT", "1.0"))
 
     # --- Caching / batching (requirement #12) --------------------------
-    CACHE_ENABLED: bool = os.environ.get("GEPER_MMSPLICE_CACHE_ENABLED", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    CACHE_ENABLED: bool = _env_flag("GEPER_MMSPLICE_CACHE_ENABLED", True)
     CACHE_MAX_SIZE: int = int(os.environ.get("GEPER_MMSPLICE_CACHE_MAX_SIZE", "5000"))
     BATCH_SIZE: int = int(os.environ.get("GEPER_MMSPLICE_BATCH_SIZE", "16"))
 
@@ -584,12 +596,7 @@ class MMSpliceConfig:
     # pure cache hits; this changes only *how fast* MMSplice runs, not
     # what it returns. Off reverts to one `predict()` call per variant
     # inside the main loop, as before -- useful for isolating timing.
-    ENABLE_PREFETCH: bool = os.environ.get("GEPER_MMSPLICE_ENABLE_PREFETCH", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLE_PREFETCH: bool = _env_flag("GEPER_MMSPLICE_ENABLE_PREFETCH", True)
 
 
 @dataclass(frozen=True)
@@ -609,12 +616,7 @@ class GnomadConfig:
         index lookup itself fails), unless OFFLINE_MODE is set.
     """
 
-    ENABLED: bool = os.environ.get("GEPER_ENABLE_GNOMAD", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_ENABLE_GNOMAD", True)
 
     GRCH38_LOCAL_VCF: str = os.environ.get("GEPER_GNOMAD_GRCH38_LOCAL_VCF", "")
     GRCH37_LOCAL_VCF: str = os.environ.get("GEPER_GNOMAD_GRCH37_LOCAL_VCF", "")
@@ -622,16 +624,9 @@ class GnomadConfig:
     TABIX_BINARY: str = os.environ.get("GEPER_GNOMAD_TABIX_BINARY", "tabix")
 
     GRAPHQL_ENDPOINT: str = os.environ.get("GEPER_GNOMAD_GRAPHQL_ENDPOINT", "https://gnomad.broadinstitute.org/api")
-    ENABLE_GRAPHQL_FALLBACK: bool = os.environ.get(
-        "GEPER_GNOMAD_ENABLE_GRAPHQL_FALLBACK", "true"
-    ).strip().lower() not in ("0", "false", "no", "off")
+    ENABLE_GRAPHQL_FALLBACK: bool = _env_flag("GEPER_GNOMAD_ENABLE_GRAPHQL_FALLBACK", True)
 
-    OFFLINE_MODE: bool = os.environ.get("GEPER_GNOMAD_OFFLINE", "false").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    OFFLINE_MODE: bool = _env_flag("GEPER_GNOMAD_OFFLINE", False)
 
     # 45s, not the 30s most other API integrations in this file use:
     # gnomAD's public GraphQL endpoint has observed, real read timeouts
@@ -647,12 +642,7 @@ class GnomadConfig:
     MAX_RETRIES: int = int(os.environ.get("GEPER_GNOMAD_MAX_RETRIES", "3"))
     RETRY_BACKOFF_SECS: float = float(os.environ.get("GEPER_GNOMAD_RETRY_BACKOFF", "1.5"))
 
-    CACHE_ENABLED: bool = os.environ.get("GEPER_GNOMAD_CACHE_ENABLED", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    CACHE_ENABLED: bool = _env_flag("GEPER_GNOMAD_CACHE_ENABLED", True)
     CACHE_MAX_SIZE: int = int(os.environ.get("GEPER_GNOMAD_CACHE_MAX_SIZE", "20000"))
     CACHE_TTL_SECS: float = float(os.environ.get("GEPER_GNOMAD_CACHE_TTL_HOURS", "6")) * 3600
     CACHE_DISK_PATH: str = os.environ.get("GEPER_GNOMAD_CACHE_DISK_PATH", "")
@@ -661,12 +651,7 @@ class GnomadConfig:
     BA1_AF_THRESHOLD: float = float(os.environ.get("GEPER_GNOMAD_BA1_AF", "0.05"))
     BS1_AF_THRESHOLD: float = float(os.environ.get("GEPER_GNOMAD_BS1_AF", "0.01"))
     PM2_AF_THRESHOLD: float = float(os.environ.get("GEPER_GNOMAD_PM2_AF", "0.0001"))
-    USE_POPMAX_FOR_BA1_BS1: bool = os.environ.get("GEPER_GNOMAD_USE_POPMAX", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    USE_POPMAX_FOR_BA1_BS1: bool = _env_flag("GEPER_GNOMAD_USE_POPMAX", True)
 
     # India-deployment feature: when set to one of
     # `pipeline.gnomad.models.POPULATIONS` (e.g. "sas" for South
@@ -728,12 +713,7 @@ class IndiGenomesConfig:
     license is obtained later.
     """
 
-    ENABLED: bool = os.environ.get("GEPER_ENABLE_INDIGENOMES", "false").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_ENABLE_INDIGENOMES", False)
 
     ENDPOINT: str = os.environ.get("GEPER_INDIGENOMES_ENDPOINT", "https://clingen.igib.res.in/indigen/data.php")
 
@@ -805,16 +785,30 @@ class ThousandGenomesSASConfig:
     whatever that is for a given run.
     """
 
-    ENABLED: bool = os.environ.get("GEPER_ENABLE_1000GENOMES_SAS", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_ENABLE_1000GENOMES_SAS", True)
 
     QUERY_TIMEOUT_SECS: int = int(os.environ.get("GEPER_1000GENOMES_SAS_TIMEOUT", "30"))
     MAX_RETRIES: int = int(os.environ.get("GEPER_1000GENOMES_SAS_MAX_RETRIES", "3"))
     RETRY_BACKOFF_SECS: float = float(os.environ.get("GEPER_1000GENOMES_SAS_RETRY_BACKOFF", "1.5"))
+
+
+@dataclass(frozen=True)
+class DbSNPConfig:
+    """
+    dbSNP rsID attribution settings (see `database/dbsnp_client.py`).
+
+    PIPE-08 (docs/review/PIPE08_GRCH37_DBSNP_PROPOSAL.md): dbSNP's esummary `spdi` field is on GRCh38, so a GRCh37 query
+    position never matched it and every GRCh37 run reported `position_only` with no rsID. dbSNP carries the GRCh37 position
+    separately, in `chrpos_prev_assm`.
+
+    `GRCH37_PREV_ASSEMBLY_MATCH` (env `GEPER_DBSNP_GRCH37_PREV_ASSEMBLY_MATCH`) is **OFF by default**. When ON, and only for
+    a GRCh37 run, `DbSNPClient._variant_match` compares the SPDI alleles at the `chrpos_prev_assm` position with the query.
+    OFF (or any other build) is the previous behaviour, unchanged. Turning it ON changes the content of GRCh37 reports (dbSNP
+    block and line, Indian-population-frequency source rsID, the ClinVar rsID search): **Clinical review is required before
+    it is enabled in any clinical environment.** It is not Clinical-approved.
+    """
+
+    GRCH37_PREV_ASSEMBLY_MATCH: bool = _env_flag("GEPER_DBSNP_GRCH37_PREV_ASSEMBLY_MATCH", False)
 
 
 @dataclass(frozen=True)
@@ -859,12 +853,7 @@ class ConservationConfig:
     single hardcoded "clinical" number.
     """
 
-    ENABLED: bool = os.environ.get("GEPER_ENABLE_CONSERVATION", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_ENABLE_CONSERVATION", True)
 
     PHYLOP_GRCH38_LOCAL_BIGWIG: str = os.environ.get("GEPER_PHYLOP_GRCH38_LOCAL_BIGWIG", "")
     PHYLOP_GRCH37_LOCAL_BIGWIG: str = os.environ.get("GEPER_PHYLOP_GRCH37_LOCAL_BIGWIG", "")
@@ -880,36 +869,22 @@ class ConservationConfig:
     UCSC_API_ENDPOINT: str = os.environ.get(
         "GEPER_CONSERVATION_UCSC_API_ENDPOINT", "https://api.genome.ucsc.edu/getData/track"
     )
-    ENABLE_UCSC_API_FALLBACK: bool = os.environ.get(
-        "GEPER_CONSERVATION_ENABLE_UCSC_API_FALLBACK", "true"
-    ).strip().lower() not in ("0", "false", "no", "off")
+    ENABLE_UCSC_API_FALLBACK: bool = _env_flag("GEPER_CONSERVATION_ENABLE_UCSC_API_FALLBACK", True)
 
     # GERP++'s own API fallback -- see this class's own docstring for
     # why MyVariant.info, not UCSC/Ensembl.
     MYVARIANT_API_ENDPOINT: str = os.environ.get(
         "GEPER_CONSERVATION_MYVARIANT_API_ENDPOINT", "https://myvariant.info/v1/variant"
     )
-    ENABLE_MYVARIANT_API_FALLBACK: bool = os.environ.get(
-        "GEPER_CONSERVATION_ENABLE_MYVARIANT_API_FALLBACK", "true"
-    ).strip().lower() not in ("0", "false", "no", "off")
+    ENABLE_MYVARIANT_API_FALLBACK: bool = _env_flag("GEPER_CONSERVATION_ENABLE_MYVARIANT_API_FALLBACK", True)
 
-    OFFLINE_MODE: bool = os.environ.get("GEPER_CONSERVATION_OFFLINE", "false").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    OFFLINE_MODE: bool = _env_flag("GEPER_CONSERVATION_OFFLINE", False)
 
     QUERY_TIMEOUT_SECS: int = int(os.environ.get("GEPER_CONSERVATION_TIMEOUT", "30"))
     MAX_RETRIES: int = int(os.environ.get("GEPER_CONSERVATION_MAX_RETRIES", "3"))
     RETRY_BACKOFF_SECS: float = float(os.environ.get("GEPER_CONSERVATION_RETRY_BACKOFF", "1.5"))
 
-    CACHE_ENABLED: bool = os.environ.get("GEPER_CONSERVATION_CACHE_ENABLED", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    CACHE_ENABLED: bool = _env_flag("GEPER_CONSERVATION_CACHE_ENABLED", True)
     CACHE_MAX_SIZE: int = int(os.environ.get("GEPER_CONSERVATION_CACHE_MAX_SIZE", "20000"))
     CACHE_TTL_SECS: float = float(os.environ.get("GEPER_CONSERVATION_CACHE_TTL_HOURS", "6")) * 3600
     CACHE_DISK_PATH: str = os.environ.get("GEPER_CONSERVATION_CACHE_DISK_PATH", "")
@@ -964,41 +939,21 @@ class ClinGenConfig:
         re-verified before production use.
     """
 
-    ENABLED: bool = os.environ.get("GEPER_ENABLE_CLINGEN", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_ENABLE_CLINGEN", True)
 
     GENE_VALIDITY_LOCAL_FILE: str = os.environ.get("GEPER_CLINGEN_GENE_VALIDITY_FILE", "")
     DOSAGE_SENSITIVITY_LOCAL_FILE: str = os.environ.get("GEPER_CLINGEN_DOSAGE_FILE", "")
 
     API_ENDPOINT: str = os.environ.get("GEPER_CLINGEN_API_ENDPOINT", "https://search.clinicalgenome.org/api")
-    API_ENABLED: bool = os.environ.get("GEPER_CLINGEN_API_ENABLED", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    API_ENABLED: bool = _env_flag("GEPER_CLINGEN_API_ENABLED", True)
 
-    OFFLINE_MODE: bool = os.environ.get("GEPER_CLINGEN_OFFLINE", "false").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    OFFLINE_MODE: bool = _env_flag("GEPER_CLINGEN_OFFLINE", False)
 
     QUERY_TIMEOUT_SECS: int = int(os.environ.get("GEPER_CLINGEN_TIMEOUT", "30"))
     MAX_RETRIES: int = int(os.environ.get("GEPER_CLINGEN_MAX_RETRIES", "3"))
     RETRY_BACKOFF_SECS: float = float(os.environ.get("GEPER_CLINGEN_RETRY_BACKOFF", "1.5"))
 
-    CACHE_ENABLED: bool = os.environ.get("GEPER_CLINGEN_CACHE_ENABLED", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    CACHE_ENABLED: bool = _env_flag("GEPER_CLINGEN_CACHE_ENABLED", True)
     # Gene-level curation changes far less often than population
     # frequencies, so this defaults to a much longer TTL than
     # gnomAD's cache (24h vs 6h).
@@ -1061,12 +1016,7 @@ class ClinGenConfig:
     # disk, refreshed on the TTL below -- the same "download once,
     # query locally" shape `GENE_VALIDITY_LOCAL_FILE` already commits
     # to, just self-provisioned instead of requiring a manual step.
-    AUTO_FETCH_ENABLED: bool = os.environ.get("GEPER_CLINGEN_AUTO_FETCH", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    AUTO_FETCH_ENABLED: bool = _env_flag("GEPER_CLINGEN_AUTO_FETCH", True)
     # ClinGen's Gene-Disease Clinical Validity curated download (the
     # KB export backing https://search.clinicalgenome.org/kb/gene-validity).
     GENE_VALIDITY_DOWNLOAD_URL: str = os.environ.get(
@@ -1133,29 +1083,14 @@ class MANEConfig:
     dataset was wired in.
     """
 
-    ENABLED: bool = os.environ.get("GEPER_ENABLE_MANE", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_ENABLE_MANE", True)
 
     LOCAL_FILE: str = os.environ.get("GEPER_MANE_LOCAL_FILE", "")
 
-    OFFLINE_MODE: bool = os.environ.get("GEPER_MANE_OFFLINE", "false").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    OFFLINE_MODE: bool = _env_flag("GEPER_MANE_OFFLINE", False)
 
     # -- self-provisioning local dataset (see pipeline/mane/bootstrap.py) --
-    AUTO_FETCH_ENABLED: bool = os.environ.get("GEPER_MANE_AUTO_FETCH", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    AUTO_FETCH_ENABLED: bool = _env_flag("GEPER_MANE_AUTO_FETCH", True)
     # NCBI's stable "current release" directory index -- parsed at
     # bootstrap time to discover the exact current summary filename
     # (see this class's own docstring for why).
@@ -1251,29 +1186,14 @@ class EnsemblConfig:
     demonstrably stale on this exact point.
     """
 
-    ENABLED: bool = os.environ.get("GEPER_ENABLE_ENSEMBL_CACHE", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_ENABLE_ENSEMBL_CACHE", True)
 
     LOCAL_FILE: str = os.environ.get("GEPER_ENSEMBL_LOCAL_FILE", "")
 
-    OFFLINE_MODE: bool = os.environ.get("GEPER_ENSEMBL_OFFLINE", "false").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    OFFLINE_MODE: bool = _env_flag("GEPER_ENSEMBL_OFFLINE", False)
 
     # -- self-provisioning local dataset (see pipeline/ensembl/bootstrap.py) --
-    AUTO_FETCH_ENABLED: bool = os.environ.get("GEPER_ENSEMBL_AUTO_FETCH", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    AUTO_FETCH_ENABLED: bool = _env_flag("GEPER_ENSEMBL_AUTO_FETCH", True)
     GTF_INDEX_URL: str = os.environ.get(
         "GEPER_ENSEMBL_GTF_INDEX_URL",
         "https://ftp.ensembl.org/pub/current/gtf/homo_sapiens/",
@@ -1322,40 +1242,20 @@ class HPOConfig:
         before production" caveat applies here.
     """
 
-    ENABLED: bool = os.environ.get("GEPER_ENABLE_HPO", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_ENABLE_HPO", True)
 
     LOCAL_FILE: str = os.environ.get("GEPER_HPO_LOCAL_FILE", "")
 
     API_ENDPOINT: str = os.environ.get("GEPER_HPO_API_ENDPOINT", "https://ontology.jax.org/api")
-    API_ENABLED: bool = os.environ.get("GEPER_HPO_API_ENABLED", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    API_ENABLED: bool = _env_flag("GEPER_HPO_API_ENABLED", True)
 
-    OFFLINE_MODE: bool = os.environ.get("GEPER_HPO_OFFLINE", "false").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    OFFLINE_MODE: bool = _env_flag("GEPER_HPO_OFFLINE", False)
 
     QUERY_TIMEOUT_SECS: int = int(os.environ.get("GEPER_HPO_TIMEOUT", "30"))
     MAX_RETRIES: int = int(os.environ.get("GEPER_HPO_MAX_RETRIES", "3"))
     RETRY_BACKOFF_SECS: float = float(os.environ.get("GEPER_HPO_RETRY_BACKOFF", "1.5"))
 
-    CACHE_ENABLED: bool = os.environ.get("GEPER_HPO_CACHE_ENABLED", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    CACHE_ENABLED: bool = _env_flag("GEPER_HPO_CACHE_ENABLED", True)
     # Gene-phenotype annotation changes on the order of HPO's periodic
     # releases (roughly monthly), far less often than population
     # frequencies -- same long-TTL reasoning as ClinGenConfig.CACHE_TTL_SECS.
@@ -1365,19 +1265,14 @@ class HPOConfig:
     MAX_CONCURRENT: int = int(os.environ.get("GEPER_HPO_MAX_CONCURRENT", "8"))
 
     # -- self-provisioning local dataset (see pipeline/hpo/bootstrap.py) --
-    AUTO_FETCH_ENABLED: bool = os.environ.get("GEPER_HPO_AUTO_FETCH", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    AUTO_FETCH_ENABLED: bool = _env_flag("GEPER_HPO_AUTO_FETCH", True)
     # HPO's official Gene-to-Phenotype annotation release file (part of
     # the same `hp/hpoa/` release directory as `phenotype.hpoa`), a
     # plain TSV with a single header row and no preamble to skip --
     # verified live: `ncbi_gene_id  gene_symbol  hpo_id  hpo_name  frequency  disease_id`.
     DOWNLOAD_URL: str = os.environ.get(
         "GEPER_HPO_DOWNLOAD_URL",
-        "http://purl.obolibrary.org/obo/hp/hpoa/genes_to_phenotype.txt",
+        "https://purl.obolibrary.org/obo/hp/hpoa/genes_to_phenotype.txt",
     )
     # HPO releases roughly monthly; a daily refresh check is already
     # generous (same reasoning as ClinGenConfig.AUTO_FETCH_TTL_HOURS).
@@ -1456,28 +1351,13 @@ class OrphanetConfig:
     where a live call would find more.
     """
 
-    ENABLED: bool = os.environ.get("GEPER_ENABLE_ORPHANET", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_ENABLE_ORPHANET", True)
 
     LOCAL_FILE: str = os.environ.get("GEPER_ORPHANET_LOCAL_FILE", "")
 
-    OFFLINE_MODE: bool = os.environ.get("GEPER_ORPHANET_OFFLINE", "false").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    OFFLINE_MODE: bool = _env_flag("GEPER_ORPHANET_OFFLINE", False)
 
-    CACHE_ENABLED: bool = os.environ.get("GEPER_ORPHANET_CACHE_ENABLED", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    CACHE_ENABLED: bool = _env_flag("GEPER_ORPHANET_CACHE_ENABLED", True)
     # Gene-disorder association data changes on the order of Orphanet's
     # bi-annual releases -- same long-TTL reasoning as
     # HPOConfig.CACHE_TTL_SECS/ClinGenConfig.CACHE_TTL_SECS.
@@ -1486,12 +1366,7 @@ class OrphanetConfig:
     CACHE_DISK_PATH: str = os.environ.get("GEPER_ORPHANET_CACHE_DISK_PATH", "")
 
     # -- self-provisioning local dataset (see pipeline/orphanet/bootstrap.py) --
-    AUTO_FETCH_ENABLED: bool = os.environ.get("GEPER_ORPHANET_AUTO_FETCH", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    AUTO_FETCH_ENABLED: bool = _env_flag("GEPER_ORPHANET_AUTO_FETCH", True)
     # Orphadata Science's official "genes associated with rare
     # diseases" release file -- verified live: root <JDBOR> with a
     # `date` attribute (the release's "Data version", used in the
@@ -1548,32 +1423,17 @@ class FunctionalEvidenceConfig:
     already used for PS4/BS4/PP4-before-patient-input.
     """
 
-    ENABLED: bool = os.environ.get("GEPER_ENABLE_FUNCTIONAL_EVIDENCE", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_ENABLE_FUNCTIONAL_EVIDENCE", True)
 
     # -- ClinGen Evidence Repository (primary) ------------------------
-    EREPO_ENABLED: bool = os.environ.get("GEPER_FUNCTIONAL_EVIDENCE_EREPO_ENABLED", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    EREPO_ENABLED: bool = _env_flag("GEPER_FUNCTIONAL_EVIDENCE_EREPO_ENABLED", True)
     EREPO_API_ENDPOINT: str = os.environ.get(
         "GEPER_FUNCTIONAL_EVIDENCE_EREPO_ENDPOINT",
         "https://erepo.clinicalgenome.org/evrepo/api",
     )
 
     # -- MaveDB (secondary) --------------------------------------------
-    MAVEDB_ENABLED: bool = os.environ.get("GEPER_FUNCTIONAL_EVIDENCE_MAVEDB_ENABLED", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    MAVEDB_ENABLED: bool = _env_flag("GEPER_FUNCTIONAL_EVIDENCE_MAVEDB_ENABLED", True)
     MAVEDB_API_ENDPOINT: str = os.environ.get(
         "GEPER_FUNCTIONAL_EVIDENCE_MAVEDB_ENDPOINT",
         "https://api.mavedb.org/api/v1",
@@ -1587,12 +1447,7 @@ class FunctionalEvidenceConfig:
     # silent.
     MAVEDB_MAX_SCORE_SETS_PER_GENE: int = int(os.environ.get("GEPER_FUNCTIONAL_EVIDENCE_MAVEDB_MAX_SCORE_SETS", "10"))
 
-    OFFLINE_MODE: bool = os.environ.get("GEPER_FUNCTIONAL_EVIDENCE_OFFLINE", "false").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    OFFLINE_MODE: bool = _env_flag("GEPER_FUNCTIONAL_EVIDENCE_OFFLINE", False)
 
     QUERY_TIMEOUT_SECS: int = int(os.environ.get("GEPER_FUNCTIONAL_EVIDENCE_TIMEOUT", "30"))
     MAX_RETRIES: int = int(os.environ.get("GEPER_FUNCTIONAL_EVIDENCE_MAX_RETRIES", "3"))
@@ -1604,12 +1459,7 @@ class FunctionalEvidenceConfig:
     # additional network calls for the rest of the run. Same long TTL
     # rationale as ClinGen/HPO/Orphanet: published functional-assay
     # curation changes on the order of weeks/months, not per-request.
-    CACHE_ENABLED: bool = os.environ.get("GEPER_FUNCTIONAL_EVIDENCE_CACHE_ENABLED", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    CACHE_ENABLED: bool = _env_flag("GEPER_FUNCTIONAL_EVIDENCE_CACHE_ENABLED", True)
     CACHE_MAX_SIZE: int = int(os.environ.get("GEPER_FUNCTIONAL_EVIDENCE_CACHE_MAX_SIZE", "5000"))
     CACHE_TTL_SECS: float = float(os.environ.get("GEPER_FUNCTIONAL_EVIDENCE_CACHE_TTL_HOURS", "24")) * 3600
     CACHE_DISK_PATH: str = os.environ.get("GEPER_FUNCTIONAL_EVIDENCE_CACHE_DISK_PATH", "")
@@ -1655,30 +1505,15 @@ class PVS1Config:
     output: they are not tuning knobs, they are the published rule.
     """
 
-    ENABLED: bool = os.environ.get("GEPER_ENABLE_PVS1", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_ENABLE_PVS1", True)
 
     # -- transcript-structure lookup (Ensembl REST) -------------------
-    OFFLINE_MODE: bool = os.environ.get("GEPER_PVS1_OFFLINE", "false").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    OFFLINE_MODE: bool = _env_flag("GEPER_PVS1_OFFLINE", False)
     QUERY_TIMEOUT_SECS: int = int(os.environ.get("GEPER_PVS1_TIMEOUT", "30"))
     MAX_RETRIES: int = int(os.environ.get("GEPER_PVS1_MAX_RETRIES", "3"))
     RETRY_BACKOFF_SECS: float = float(os.environ.get("GEPER_PVS1_RETRY_BACKOFF", "1.5"))
 
-    CACHE_ENABLED: bool = os.environ.get("GEPER_PVS1_CACHE_ENABLED", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    CACHE_ENABLED: bool = _env_flag("GEPER_PVS1_CACHE_ENABLED", True)
     CACHE_MAX_SIZE: int = int(os.environ.get("GEPER_PVS1_CACHE_MAX_SIZE", "5000"))
     CACHE_TTL_SECS: float = float(os.environ.get("GEPER_PVS1_CACHE_TTL_HOURS", "24")) * 3600
     CACHE_DISK_PATH: str = os.environ.get("GEPER_PVS1_CACHE_DISK_PATH", "")
@@ -1732,23 +1567,13 @@ class PS1PM5Config:
     splicing consequence").
     """
 
-    ENABLED: bool = os.environ.get("GEPER_ENABLE_PS1_PM5", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_ENABLE_PS1_PM5", True)
 
     QUERY_TIMEOUT_SECS: int = int(os.environ.get("GEPER_PS1_PM5_TIMEOUT", "30"))
     MAX_RETRIES: int = int(os.environ.get("GEPER_PS1_PM5_MAX_RETRIES", "3"))
     RETRY_BACKOFF_SECS: float = float(os.environ.get("GEPER_PS1_PM5_RETRY_BACKOFF", "1.5"))
 
-    CACHE_ENABLED: bool = os.environ.get("GEPER_PS1_PM5_CACHE_ENABLED", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    CACHE_ENABLED: bool = _env_flag("GEPER_PS1_PM5_CACHE_ENABLED", True)
     CACHE_MAX_SIZE: int = int(os.environ.get("GEPER_PS1_PM5_CACHE_MAX_SIZE", "5000"))
     # ClinVar submissions accrue continuously (unlike ClinGen's
     # weeks/months-scale gene curation), so this defaults to a much
@@ -1822,22 +1647,12 @@ class UniProtConfig:
     own GN (gene name) line, making a second download unnecessary.
     """
 
-    ENABLED: bool = os.environ.get("GEPER_ENABLE_UNIPROT", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_ENABLE_UNIPROT", True)
 
     LOCAL_DATASET_FILE: str = os.environ.get("GEPER_UNIPROT_LOCAL_FILE", "")
 
     # -- self-provisioning local dataset (see pipeline/uniprot/bootstrap.py) --
-    AUTO_FETCH_ENABLED: bool = os.environ.get("GEPER_UNIPROT_AUTO_FETCH", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    AUTO_FETCH_ENABLED: bool = _env_flag("GEPER_UNIPROT_AUTO_FETCH", True)
     # UniProt's stable "current release" directory for the human
     # reference proteome -- filenames here are NOT version-suffixed
     # (unlike NCBI's MANE directory), so no directory-listing discovery
@@ -1858,30 +1673,15 @@ class UniProtConfig:
 
     API_BASE: str = os.environ.get("GEPER_UNIPROT_API_BASE", "https://rest.uniprot.org/uniprotkb")
     ORGANISM_ID: str = os.environ.get("GEPER_UNIPROT_ORGANISM_ID", "9606")  # Homo sapiens
-    REVIEWED_ONLY: bool = os.environ.get("GEPER_UNIPROT_REVIEWED_ONLY", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    REVIEWED_ONLY: bool = _env_flag("GEPER_UNIPROT_REVIEWED_ONLY", True)
 
-    OFFLINE_MODE: bool = os.environ.get("GEPER_UNIPROT_OFFLINE", "false").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    OFFLINE_MODE: bool = _env_flag("GEPER_UNIPROT_OFFLINE", False)
 
     QUERY_TIMEOUT_SECS: int = int(os.environ.get("GEPER_UNIPROT_TIMEOUT", "30"))
     MAX_RETRIES: int = int(os.environ.get("GEPER_UNIPROT_MAX_RETRIES", "3"))
     RETRY_BACKOFF_SECS: float = float(os.environ.get("GEPER_UNIPROT_RETRY_BACKOFF", "1.5"))
 
-    CACHE_ENABLED: bool = os.environ.get("GEPER_UNIPROT_CACHE_ENABLED", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    CACHE_ENABLED: bool = _env_flag("GEPER_UNIPROT_CACHE_ENABLED", True)
     # Reviewed protein annotations change infrequently -- a long TTL,
     # same order of magnitude as ClinGen's gene-level cache.
     CACHE_MAX_SIZE: int = int(os.environ.get("GEPER_UNIPROT_CACHE_MAX_SIZE", "5000"))
@@ -1910,35 +1710,20 @@ class InterProConfig:
     gnomAD/ClinGen have one for their much larger flat-file downloads.
     """
 
-    ENABLED: bool = os.environ.get("GEPER_ENABLE_INTERPRO", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_ENABLE_INTERPRO", True)
 
     LOCAL_DATASET_FILE: str = os.environ.get("GEPER_INTERPRO_LOCAL_FILE", "")
 
     API_BASE: str = os.environ.get("GEPER_INTERPRO_API_BASE", "https://www.ebi.ac.uk/interpro/api")
     PAGE_SIZE: int = int(os.environ.get("GEPER_INTERPRO_PAGE_SIZE", "200"))
 
-    OFFLINE_MODE: bool = os.environ.get("GEPER_INTERPRO_OFFLINE", "false").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    OFFLINE_MODE: bool = _env_flag("GEPER_INTERPRO_OFFLINE", False)
 
     QUERY_TIMEOUT_SECS: int = int(os.environ.get("GEPER_INTERPRO_TIMEOUT", "30"))
     MAX_RETRIES: int = int(os.environ.get("GEPER_INTERPRO_MAX_RETRIES", "3"))
     RETRY_BACKOFF_SECS: float = float(os.environ.get("GEPER_INTERPRO_RETRY_BACKOFF", "1.5"))
 
-    CACHE_ENABLED: bool = os.environ.get("GEPER_INTERPRO_CACHE_ENABLED", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    CACHE_ENABLED: bool = _env_flag("GEPER_INTERPRO_CACHE_ENABLED", True)
     CACHE_MAX_SIZE: int = int(os.environ.get("GEPER_INTERPRO_CACHE_MAX_SIZE", "5000"))
     CACHE_TTL_SECS: float = float(os.environ.get("GEPER_INTERPRO_CACHE_TTL_HOURS", "24")) * 3600
     CACHE_DISK_PATH: str = os.environ.get("GEPER_INTERPRO_CACHE_DISK_PATH", "")
@@ -1967,12 +1752,7 @@ class AlphaFoldConfig:
     InterPro's shape above.
     """
 
-    ENABLED: bool = os.environ.get("GEPER_ENABLE_ALPHAFOLD", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_ENABLE_ALPHAFOLD", True)
 
     LOCAL_DATASET_FILE: str = os.environ.get("GEPER_ALPHAFOLD_LOCAL_FILE", "")
 
@@ -1985,31 +1765,16 @@ class AlphaFoldConfig:
     # network/time cost than a plain JSON lookup, so it's independently
     # toggleable; with it off, GEPER still reports the structural
     # reference (model URL, version) without per-residue confidence.
-    FETCH_STRUCTURE_FILE: bool = os.environ.get("GEPER_ALPHAFOLD_FETCH_STRUCTURE", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    FETCH_STRUCTURE_FILE: bool = _env_flag("GEPER_ALPHAFOLD_FETCH_STRUCTURE", True)
     MAX_STRUCTURE_FILE_BYTES: int = int(os.environ.get("GEPER_ALPHAFOLD_MAX_STRUCTURE_BYTES", str(20 * 1024 * 1024)))
 
-    OFFLINE_MODE: bool = os.environ.get("GEPER_ALPHAFOLD_OFFLINE", "false").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    OFFLINE_MODE: bool = _env_flag("GEPER_ALPHAFOLD_OFFLINE", False)
 
     QUERY_TIMEOUT_SECS: int = int(os.environ.get("GEPER_ALPHAFOLD_TIMEOUT", "30"))
     MAX_RETRIES: int = int(os.environ.get("GEPER_ALPHAFOLD_MAX_RETRIES", "3"))
     RETRY_BACKOFF_SECS: float = float(os.environ.get("GEPER_ALPHAFOLD_RETRY_BACKOFF", "1.5"))
 
-    CACHE_ENABLED: bool = os.environ.get("GEPER_ALPHAFOLD_CACHE_ENABLED", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    CACHE_ENABLED: bool = _env_flag("GEPER_ALPHAFOLD_CACHE_ENABLED", True)
     CACHE_MAX_SIZE: int = int(os.environ.get("GEPER_ALPHAFOLD_CACHE_MAX_SIZE", "2000"))
     CACHE_TTL_SECS: float = float(os.environ.get("GEPER_ALPHAFOLD_CACHE_TTL_HOURS", "24")) * 3600
     CACHE_DISK_PATH: str = os.environ.get("GEPER_ALPHAFOLD_CACHE_DISK_PATH", "")
@@ -2065,12 +1830,18 @@ class APIConfig:
     #   - concurrent submission of distinct sequences
     #   - automatic preference for a local blastn database when present
     # None of them change what a BLAST result contains.
-    BLAST_DISK_CACHE_ENABLED: bool = os.environ.get("GEPER_BLAST_DISK_CACHE", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    BLAST_DISK_CACHE_ENABLED: bool = _env_flag("GEPER_BLAST_DISK_CACHE", True)
+
+    # EVD-26(f): maximum age, in days, of a cached BLAST result the disk cache will still serve. 0 (the default)
+    # means no limit, which is the behaviour before this knob existed; a positive value makes an older row a cache
+    # miss (the search is simply run again). The age of a row is the `created_at` the cache has always stored.
+    # PIPE-16: the default is now 30 days (it was 0 = a persisted result was replayed for ever, across runs and samples, even
+    # after the database behind it changed). An explicit 0 still means "never expires".
+    BLAST_DISK_CACHE_MAX_AGE_DAYS: float = float(os.environ.get("GEPER_BLAST_DISK_CACHE_MAX_AGE_DAYS") or 30)
+
+    # PIPE-16: wall-clock bound, in seconds and across ALL retries, for one remote (NCBI) BLAST search. `NCBIWWW.qblast` polls NCBI
+    # with no bound of its own, so a stuck submission hung the BLAST prefetch's worker thread. 0 = no limit.
+    BLAST_REMOTE_TIMEOUT_SECS: float = float(os.environ.get("GEPER_BLAST_REMOTE_TIMEOUT_SECS") or 900)
 
     # Backend priority for BLASTClient when a caller doesn't explicitly
     # pass mode=... (e.g. the orchestrator/CLI default, or any direct
@@ -2112,12 +1883,7 @@ class APIConfig:
     # in-memory + disk caching, just without the up-front concurrent
     # submission), which is also useful for isolating before/after
     # timing comparisons.
-    BLAST_ENABLE_PREFETCH: bool = os.environ.get("GEPER_BLAST_ENABLE_PREFETCH", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    BLAST_ENABLE_PREFETCH: bool = _env_flag("GEPER_BLAST_ENABLE_PREFETCH", True)
 
 
 @dataclass(frozen=True)
@@ -2131,12 +1897,7 @@ class HealthCheckConfig:
     ultimately returns, only how long it spends finding that out.
     """
 
-    ENABLED: bool = os.environ.get("GEPER_HEALTH_CHECK_ENABLED", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_HEALTH_CHECK_ENABLED", True)
 
     # Deliberately much shorter than any client's own REQUEST_TIMEOUT_SECS
     # (30s) -- this only needs to tell "up" from "down/slow", not complete
@@ -2435,18 +2196,8 @@ class VariantNormalizationConfig:
     for).
     """
 
-    ENABLED: bool = os.environ.get("GEPER_ENABLE_VARIANT_NORMALIZATION", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
-    LEFT_ALIGN_ENABLED: bool = os.environ.get("GEPER_NORMALIZATION_LEFT_ALIGN", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_ENABLE_VARIANT_NORMALIZATION", True)
+    LEFT_ALIGN_ENABLED: bool = _env_flag("GEPER_NORMALIZATION_LEFT_ALIGN", True)
     # Safety bound on how many bases left-alignment will walk left
     # through the reference before giving up -- guards against an
     # absurdly long homopolymer/repeat run (or a reference-fetch bug)
@@ -2530,12 +2281,7 @@ class ReportBrandingConfig:
     raising.
     """
 
-    ENABLED: bool = os.environ.get("GEPER_REPORT_LOGO_ENABLED", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLED: bool = _env_flag("GEPER_REPORT_LOGO_ENABLED", True)
     LOGO_PATH: str = os.environ.get(
         "GEPER_REPORT_LOGO_PATH",
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "logo.png"),
@@ -2595,31 +2341,11 @@ class SplicingConfig:
         pipeline/models/spip_plugin.py for the full writeup.
     """
 
-    ENABLE_ENFORMER: bool = os.environ.get("GEPER_ENABLE_ENFORMER", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
-    ENABLE_BORZOI: bool = os.environ.get("GEPER_ENABLE_BORZOI", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
-    ENABLE_SPLICEFORMER: bool = os.environ.get("GEPER_ENABLE_SPLICEFORMER", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
-    ENABLE_SPLICEBERT: bool = os.environ.get("GEPER_ENABLE_SPLICEBERT", "false").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
-    ENABLE_SPIP: bool = os.environ.get("GEPER_ENABLE_SPIP", "true").strip().lower() not in ("0", "false", "no", "off")
+    ENABLE_ENFORMER: bool = _env_flag("GEPER_ENABLE_ENFORMER", True)
+    ENABLE_BORZOI: bool = _env_flag("GEPER_ENABLE_BORZOI", True)
+    ENABLE_SPLICEFORMER: bool = _env_flag("GEPER_ENABLE_SPLICEFORMER", True)
+    ENABLE_SPLICEBERT: bool = _env_flag("GEPER_ENABLE_SPLICEBERT", False)
+    ENABLE_SPIP: bool = _env_flag("GEPER_ENABLE_SPIP", True)
 
     # -- Enformer --
     # `EleutherAI/enformer-official-rough` mirrors DeepMind's official
@@ -2641,13 +2367,18 @@ class SplicingConfig:
     BORZOI_HF_REPO: str = os.environ.get("GEPER_BORZOI_HF_REPO", "johahi/borzoi-replicate-0")
 
     # -- SpliceFormer --
-    # Pinned to the v1.0.0 GitHub release tag (== the Zenodo-archived
-    # release, DOI 10.5281/zenodo.14019451), not "main", so the exact
-    # source/weights GEPER downloads never silently change underneath
-    # a running deployment -- same rationale as ENFORMER_HF_REPO/
-    # BORZOI_HF_REPO pinning a specific repo id above. See
-    # pipeline/models/spliceformer/loader.py.
-    SPLICEFORMER_SOURCE_REF: str = os.environ.get("GEPER_SPLICEFORMER_SOURCE_REF", "v1.0.0")
+    # Pinned to the IMMUTABLE COMMIT that the v1.0.0 GitHub release tag
+    # named when it was pinned (== the Zenodo-archived release, DOI
+    # 10.5281/zenodo.14019451), not to the tag and not to "main": a git tag
+    # is a movable label (PIPE-12 follow-up; docs/review/
+    # PIPE12_AUTHENTICITY_ASSESSMENT.md). Keep this equal to
+    # pipeline/models/spliceformer/loader.py::DEFAULT_SOURCE_REF (a test
+    # enforces it). The loader REFUSES any other value of this setting
+    # (including GEPER_SPLICEFORMER_SOURCE_REF=v1.0.0) when it is about to
+    # fetch weights; it does not silently use the pinned commit instead.
+    SPLICEFORMER_SOURCE_REF: str = os.environ.get(
+        "GEPER_SPLICEFORMER_SOURCE_REF", "2c225dc23794007d7fc0db6b710b5addf2330303"
+    )
     # One of the ten official "transformer_encoder_45k_171022_*"
     # replicate checkpoints (replicate 0) shipped in the upstream
     # repository's Results/PyTorch_Models/ directory. See
@@ -2729,6 +2460,7 @@ class GeperConfig:
     gnomad: GnomadConfig = field(default_factory=GnomadConfig)
     indigenomes: IndiGenomesConfig = field(default_factory=IndiGenomesConfig)
     thousand_genomes_sas: ThousandGenomesSASConfig = field(default_factory=ThousandGenomesSASConfig)
+    dbsnp: DbSNPConfig = field(default_factory=DbSNPConfig)
     conservation: ConservationConfig = field(default_factory=ConservationConfig)
     clingen: ClinGenConfig = field(default_factory=ClinGenConfig)
     mane: MANEConfig = field(default_factory=MANEConfig)
@@ -2762,12 +2494,7 @@ class GeperConfig:
     # the free declared hash regardless; this only decides whether the bytes
     # are actually read to confirm it. Turn it on when the question is "were
     # these the right weights", not "which weights did we mean to use".
-    VERIFY_MODEL_ARTIFACT_HASHES: bool = os.environ.get("GEPER_VERIFY_MODEL_HASHES", "false").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    VERIFY_MODEL_ARTIFACT_HASHES: bool = _env_flag("GEPER_VERIFY_MODEL_HASHES", False)
 
     # How often (in variants) the orchestrator flushes geper_results.json
     # to disk mid-run. Small enough to survive a Colab disconnect without
@@ -2779,24 +2506,14 @@ class GeperConfig:
     # DNA/RNA/protein foundation models + ClinVar/dbSNP/AlphaMissense
     # for interpretation. Useful when BLAST's remote-queue latency
     # isn't acceptable and no local BLAST+ database is available.
-    AI_ONLY_MODE: bool = os.environ.get("GEPER_AI_ONLY", "false").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    AI_ONLY_MODE: bool = _env_flag("GEPER_AI_ONLY", False, anything_but_off_is_on=True)
 
     # Per-stage wall-clock profiling (sequence context, each model,
     # BLAST, ClinVar, dbSNP). Cheap (a handful of time.perf_counter()
     # calls per variant) and on by default; the resulting benchmark is
     # written to `geper_benchmark.md` / `.json` in the output directory
     # at the end of every run. Never changes any prediction output.
-    ENABLE_PROFILING: bool = os.environ.get("GEPER_ENABLE_PROFILING", "true").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    ENABLE_PROFILING: bool = _env_flag("GEPER_ENABLE_PROFILING", True)
 
     # Codon table used by ProteinTranslator (standard genetic code).
     CODON_TABLE: Dict[str, str] = field(default_factory=lambda: _STANDARD_CODON_TABLE)

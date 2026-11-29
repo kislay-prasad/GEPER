@@ -27,6 +27,7 @@ import os
 import uuid
 
 import pytest
+from tests.signing_helpers import sign as _signed_for_test
 
 from clinical.data_access import (
     AuthorizationError,
@@ -286,6 +287,11 @@ class TestTheCurrentStatusCopyIsNeverMistakenForTheSignedReport:
 def _reviewed_document():
     document = _make_document()
     document["review_status"] = "reviewed"
+    # RPT-22: `approve` writes the content hash into BOTH the document and the manifest; a document beside a manifest without one is
+    # refused by the export gate, so a faithful publication carries it (this fixture used to omit it, which is the defect the gate closes).
+    from report.models import compute_content_hash
+
+    document["content_hash"] = compute_content_hash(document)
     return document
 
 
@@ -309,9 +315,20 @@ def _publish_signed_run(run_dir):
         "pdf_sha256": hashlib.sha256(contents[_signoff.FULL_PDF_FILENAME]).hexdigest(),
         "short_pdf_sha256": hashlib.sha256(contents[_signoff.SHORT_PDF_FILENAME]).hexdigest(),
         "results_json_sha256": hashlib.sha256(contents[_signoff.RESULTS_FILENAME]).hexdigest(),
+        "content_hash": _reviewed_document()["content_hash"],
     }
+    # RPT-22: the manifest is signed (the test's own key; see the autouse fixture in geper/tests/conftest.py).
     with open(os.path.join(run_dir, _signoff.MANIFEST_FILENAME), "w", encoding="utf-8") as fh:
-        json.dump(manifest, fh)
+        json.dump(_signed_for_test(manifest, run_dir), fh)
+
+
+def _with_final_record(status, run_dir):
+    """D-07: a linked run is exported only when the clinical record holds its final artefact; give the status the record whose results
+    hash is the run's published signed results file (the normal case after `finalise`)."""
+    import dataclasses
+
+    with open(os.path.join(run_dir, "geper_results.json"), "rb") as fh:
+        return dataclasses.replace(status, final_report={"results_json_sha256": hashlib.sha256(fh.read()).hexdigest()})
 
 
 def _link_dir(tmp_path, report_id=REPORT, org_id=ORG):
@@ -359,62 +376,61 @@ class TestLimsExportOfALinkedRunCarriesItsStatus:
     def _status(self, revision):
         return _fetch(_Platform(revision))
 
-    def test_a_retracted_report_is_exported_with_its_retraction(self, tmp_path):
+    # FOUNDER DECISION (RPT-12): a retracted report is NEVER exported to a LIMS, whatever its replacement says -- the export
+    # fails closed, writes no file and leaves an `export_blocked` audit entry. These rows used to pin "exported WITH its
+    # retraction banner"; the banner contract is unchanged for every report that can still be exported.
+    @pytest.mark.parametrize(
+        "revision",
+        [
+            dict(RETRACTED, replacement_report_id=str(REPLACEMENT), replacement_retained=True),
+            dict(RETRACTED, replacement_report_id=str(REPLACEMENT), replacement_retained=False),
+            dict(RETRACTED),
+        ],
+        ids=["replacement-retained", "replacement-no-longer-retained", "no-replacement"],
+    )
+    def test_a_retracted_report_is_refused_by_the_json_export(self, tmp_path, revision):
         run_dir = _link_dir(tmp_path)
-        status = self._status(
-            {"retracted": dict(RETRACTED, replacement_report_id=str(REPLACEMENT), replacement_retained=True)}
-        )
-        out = tmp_path / "x.json"
-        lims.export_lims_json(_reviewed_document(), str(out), run_dir=run_dir, report_status=status)
-        data = json.loads(out.read_text(encoding="utf-8"))
-        rs = data["report_status"]
-        assert data["export_format_version"] == "1.1.0"
-        assert rs["is_retracted"] is True and rs["report_id"] == str(REPORT) and rs["source"] == "clinical_platform"
-        assert rs["retraction"]["reason"] == "wrong sample was sequenced"
-        assert rs["retraction"]["replacement"] == {"report_id": str(REPLACEMENT), "retained": True}
-        assert rs["banners"] and rs["banners"][0].startswith("*** THIS REPORT HAS BEEN RETRACTED.")
+        out = os.path.join(run_dir, "x.json")
+        with pytest.raises(LIMSExportBlockedError, match="retracted"):
+            lims.export_lims_json(
+                _reviewed_document(), out, run_dir=run_dir, report_status=self._status({"retracted": revision})
+            )
+        assert not os.path.exists(out)
+        assert _audit_actions(run_dir)[-1]["action"] == "export_blocked"
 
-    def test_a_replacement_no_longer_retained_is_stated_explicitly(self, tmp_path):
+    def test_a_retracted_report_is_refused_by_the_csv_export_too(self, tmp_path):
+        run_dir = _link_dir(tmp_path)
+        out = os.path.join(run_dir, "x.csv")
         status = self._status(
             {"retracted": dict(RETRACTED, replacement_report_id=str(REPLACEMENT), replacement_retained=False)}
         )
-        out = tmp_path / "x.json"
-        lims.export_lims_json(_reviewed_document(), str(out), run_dir=_link_dir(tmp_path), report_status=status)
-        assert json.loads(out.read_text())["report_status"]["retraction"]["replacement"]["retained"] is False
-
-    def test_a_retracted_report_without_a_replacement(self, tmp_path):
-        out = tmp_path / "x.json"
-        lims.export_lims_json(
-            _reviewed_document(),
-            str(out),
-            run_dir=_link_dir(tmp_path),
-            report_status=self._status({"retracted": dict(RETRACTED)}),
-        )
-        assert json.loads(out.read_text())["report_status"]["retraction"]["replacement"] is None
+        with pytest.raises(LIMSExportBlockedError, match="retracted"):
+            lims.export_lims_csv(_reviewed_document(), out, run_dir=run_dir, report_status=status)
+        assert not os.path.exists(out)
+        assert _audit_actions(run_dir)[-1]["action"] == "export_blocked"
 
     def test_an_unrevised_linked_report_exports_with_an_explicit_all_false_status(self, tmp_path):
         out = tmp_path / "x.json"
+        run_dir = _link_dir(tmp_path)
         lims.export_lims_json(
-            _reviewed_document(), str(out), run_dir=_link_dir(tmp_path), report_status=self._status({})
+            _reviewed_document(), str(out), run_dir=run_dir, report_status=_with_final_record(self._status({}), run_dir)
         )
         rs = json.loads(out.read_text())["report_status"]
         assert rs["is_retracted"] is False and rs["retraction"] is None and rs["banners"] == []
 
     def test_csv_gains_the_status_columns_and_keeps_the_original_ones(self, tmp_path):
+        # (Was exercised with a retracted status; a retracted report is no longer exportable -- RPT-12 -- so the column
+        # layout is pinned on the unrevised status, which still exports.)
         out = tmp_path / "x.csv"
-        status = self._status(
-            {"retracted": dict(RETRACTED, replacement_report_id=str(REPLACEMENT), replacement_retained=False)}
-        )
-        lims.export_lims_csv(_reviewed_document(), str(out), run_dir=_link_dir(tmp_path), report_status=status)
+        run_dir = _link_dir(tmp_path)
+        status = _with_final_record(self._status({}), run_dir)
+        lims.export_lims_csv(_reviewed_document(), str(out), run_dir=run_dir, report_status=status)
         with open(out, encoding="utf-8", newline="") as fh:
             reader = csv.DictReader(fh)
             rows = list(reader)
             assert reader.fieldnames[: len(lims._CSV_COLUMNS)] == lims._CSV_COLUMNS
             assert reader.fieldnames[len(lims._CSV_COLUMNS) :] == lims._CSV_STATUS_COLUMNS
-        assert rows and all(
-            r["report_is_retracted"] == "True" and r["report_replacement_retained"] == "False" for r in rows
-        )
-        assert rows[0]["report_replacement_report_id"] == str(REPLACEMENT)
+        assert rows and all(r["report_is_retracted"] == "False" for r in rows)
 
 
 class TestLimsExportOfALinkedRunFailsClosed:

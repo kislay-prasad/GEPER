@@ -11,6 +11,12 @@
 # with pip, setuptools and wheel removed. To change a version: edit requirements-dev.txt,
 # regenerate this file the same way, rebuild, and rerun the clinical suite.
 #
+# RPT-01 addition: reportlab, pillow, requests and their transitive packages (certifi, charset-normalizer, urllib3) were
+# resolved with the same command on CPython 3.12.3 / linux x86_64 (the base image's 3.12.14 was not available to build on
+# here); every previously locked line is unchanged, and `pip check` is clean on both locks. Regenerate on the base image
+# at the next real build. (certifi: 2026.10.18, raised from 2026.7.22 by OPS-N07/N04 because pip-audit reports PYSEC-2026-4320 -- a compromised-intermediate CA entry in the bundle -- fixed in 2026.10.18; a pure-Python bundle with no dependencies, nothing else in either lock moved.)
+# D-07 addition: boto3 (the Amazon S3 provider of the final-artefact store) and botocore, jmespath, s3transfer, python-dateutil and six, resolved the same way
+# on the same interpreter; no previously locked line changed.
 # NOT HASH-PINNED. Versions are fixed but the files are not verified against
 # digests (`--require-hashes`), so a compromised index could still serve altered
 # bytes for a pinned version. Recorded as an unresolved production risk in
@@ -20,8 +26,11 @@ annotated-doc==0.0.5
 annotated-types==0.8.0
 anyio==4.15.1
 bcrypt==5.0.0
-certifi==2026.7.22
+boto3==1.44.13
+botocore==1.44.13
+certifi==2026.10.18
 cffi==2.1.1
+charset-normalizer==3.5.3
 click==8.5.0
 cryptography==50.0.2
 fastapi==0.141.1
@@ -31,7 +40,9 @@ httptools==0.9.0
 httpx==0.28.1
 idna==3.20
 iniconfig==2.3.1
+jmespath==1.1.0
 packaging==26.3
+pillow==13.0.0
 pluggy==1.7.0
 psycopg-binary==3.3.5
 psycopg==3.3.5
@@ -41,11 +52,17 @@ pydantic_core==2.50.1
 Pygments==2.21.0
 PyOTP==2.10.0
 pytest==9.1.1
+python-dateutil==2.9.0.post0
 python-dotenv==1.2.4
 PyYAML==6.0.3
+reportlab==5.1.2
+requests==2.34.2
+s3transfer==0.19.3
+six==1.17.0
 starlette==1.8.0
 typing-inspection==0.4.4
 typing_extensions==4.16.0
+urllib3==2.8.0
 uvicorn==0.52.4
 uvloop==0.23.0
 watchfiles==1.3.0

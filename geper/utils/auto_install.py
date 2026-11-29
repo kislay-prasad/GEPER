@@ -69,6 +69,57 @@ _INSTALL_RESULTS: Dict[str, bool] = {}
 # (see ensure_system_binary_available).
 _SYSTEM_BINARY_INSTALL_RESULTS: Dict[str, bool] = {}
 
+# PIPE-11: runtime installs are an explicit opt-in. A production process that silently runs `pip install` (or `apt-get`)
+# against whatever PyPI/the mirror serves that day makes results depend on network reach and on content outside the image's
+# reproducibility and provenance record. `GEPER_AUTO_INSTALL` = 1/true/yes/on enables, 0/false/no/off disables; UNSET means
+# enabled only inside Colab (the notebook flow that relies on it), and off everywhere else -- a Docker/CI/production image
+# bakes its dependencies in at build time (hash-pinned, see the Dockerfile) and must fail with "package missing" instead.
+AUTO_INSTALL_ENV = "GEPER_AUTO_INSTALL"
+INSTALL_TIMEOUT_ENV = "GEPER_AUTO_INSTALL_TIMEOUT_SECONDS"
+_DEFAULT_INSTALL_TIMEOUT_SECONDS = 600
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+_FALSY = frozenset({"0", "false", "no", "off"})
+
+
+def _pytest_loaded() -> bool:
+    return "pytest" in sys.modules
+
+
+def _in_colab() -> bool:
+    return "google.colab" in sys.modules or bool(os.environ.get("COLAB_RELEASE_TAG") or os.environ.get("COLAB_GPU"))
+
+
+def auto_install_enabled() -> bool:
+    """Whether a runtime `pip install` / `apt-get install` may be attempted in this process (PIPE-11).
+
+    The explicit `GEPER_AUTO_INSTALL` value wins. Unset: on inside Colab, off elsewhere. (Under pytest the unset default is
+    "on" so that `_auto_install_disabled_for_tests`, which is checked FIRST and refuses every install there, stays the only
+    thing that decides in tests -- and the tests that deliberately force the real path past it exercise the real mechanics.)
+    """
+    raw = (os.environ.get(AUTO_INSTALL_ENV) or "").strip().lower()
+    if raw in _TRUTHY:
+        return True
+    if raw in _FALSY:
+        return False
+    return _in_colab() or _pytest_loaded()
+
+
+def install_timeout_seconds() -> int:
+    """Wall-clock bound for one install subprocess (`GEPER_AUTO_INSTALL_TIMEOUT_SECONDS`, default 600)."""
+    try:
+        value = int(os.environ.get(INSTALL_TIMEOUT_ENV, ""))
+    except ValueError:
+        return _DEFAULT_INSTALL_TIMEOUT_SECONDS
+    return value if value > 0 else _DEFAULT_INSTALL_TIMEOUT_SECONDS
+
+
+def installer_refusal_reason(what: str) -> str:
+    return (
+        f"'{what}' is not installed and runtime installation is switched off ({AUTO_INSTALL_ENV} is unset outside Colab, or "
+        "0): install it when the image is built (see the Dockerfile) or set "
+        f"{AUTO_INSTALL_ENV}=1 to allow a runtime install in this environment."
+    )
+
 
 class PackageCheckStatus(str, enum.Enum):
     """
@@ -188,11 +239,9 @@ def check_pip_package_availability(pip_name: str, import_name: Optional[str] = N
     `pip install <pip_name>` -- exactly once per process -- so the
     pipeline can proceed without a manual setup step.
 
-    Handles PEP 668 "externally-managed-environment" refusals (common
-    on Debian/Ubuntu system Python images, some Colab runtimes) by
-    retrying once with --break-system-packages: this process is a
-    disposable pipeline run, not a shared system install a user is
-    curating by hand.
+    PIPE-11: only attempts the install when `auto_install_enabled()` (explicit `GEPER_AUTO_INSTALL`, else Colab only), bounds
+    it with a timeout, and NEVER retries with --break-system-packages: a PEP 668 "externally-managed-environment" refusal is
+    reported and the package stays ABSENT (install it in the image or a virtual environment).
 
     Constrained by `--constraint requirements.txt` (see
     `_REQUIREMENTS_CONSTRAINT_PATH` above) so this can never silently
@@ -237,10 +286,17 @@ def check_pip_package_availability(pip_name: str, import_name: Optional[str] = N
         # read back as a confirmed ABSENT by the lookup above.
         return PackageCheckStatus.NOT_CHECKED
 
+    if not auto_install_enabled():
+        # PIPE-11: nothing is spawned. This IS a determined outcome (it was checked, it is absent, and the policy of this
+        # process is not to install), so it is ABSENT, but it is deliberately NOT written to `_INSTALL_RESULTS`: the cache
+        # records the outcome of a real install attempt only.
+        logger.warning(installer_refusal_reason(pip_name))
+        return PackageCheckStatus.ABSENT
+
     logger.info(
         f"'{import_name}' is not yet installed; installing it "
-        f"automatically now (pip install {pip_name}) so the pipeline "
-        "can proceed without a manual setup step."
+        f"automatically now (pip install {pip_name}) so the "
+        f"pipeline can proceed without a manual setup step ({AUTO_INSTALL_ENV} is enabled here)."
     )
     base_cmd = [
         sys.executable,
@@ -252,10 +308,19 @@ def check_pip_package_availability(pip_name: str, import_name: Optional[str] = N
         _REQUIREMENTS_CONSTRAINT_PATH,
         pip_name,
     ]
-    result = subprocess.run(base_cmd, capture_output=True, text=True)
+    try:
+        result = subprocess.run(base_cmd, capture_output=True, text=True, timeout=install_timeout_seconds())
+    except subprocess.TimeoutExpired:
+        logger.error(f"Automatic '{pip_name}' installation timed out after {install_timeout_seconds()}s and was abandoned.")
+        _INSTALL_RESULTS[pip_name] = False
+        return PackageCheckStatus.ABSENT
     if result.returncode != 0 and "externally-managed-environment" in (result.stderr or ""):
-        logger.info("pip reported an externally-managed environment; retrying with --break-system-packages.")
-        result = subprocess.run(base_cmd + ["--break-system-packages"], capture_output=True, text=True)
+        # PIPE-11: never `--break-system-packages`. An externally-managed interpreter is somebody's system Python; the
+        # right fix is a virtual environment or an image that already contains the package, not overriding the guard.
+        logger.error(
+            f"pip refused to install '{pip_name}': this interpreter is externally managed (PEP 668). GEPER does not "
+            "override that (no --break-system-packages); install the package in the image or a virtual environment."
+        )
 
     if result.returncode != 0:
         logger.error(
@@ -330,6 +395,11 @@ def ensure_system_binary_available(binary_name: str, apt_package: Optional[str] 
     if binary_name in _SYSTEM_BINARY_INSTALL_RESULTS:
         return _SYSTEM_BINARY_INSTALL_RESULTS[binary_name]
 
+    if not auto_install_enabled():
+        # PIPE-11: same policy as the pip path -- nothing is spawned, nothing is cached (the cache records real attempts).
+        logger.warning(installer_refusal_reason(binary_name))
+        return False
+
     if shutil.which("apt-get") is None:
         logger.info(
             f"'{binary_name}' is not installed and 'apt-get' is not "
@@ -348,7 +418,10 @@ def ensure_system_binary_available(binary_name: str, apt_package: Optional[str] 
     )
 
     def _run(cmd):
-        return subprocess.run(cmd, capture_output=True, text=True)
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=install_timeout_seconds())
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(cmd, 124, "", f"timed out after {install_timeout_seconds()}s")
 
     # `apt-get update` failing (e.g. a stale/partial index, a flaky
     # mirror) shouldn't by itself block the install attempt -- the

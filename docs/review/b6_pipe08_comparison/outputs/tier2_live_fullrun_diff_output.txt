@@ -1,0 +1,42 @@
+run_status OFF/ON: {'status': 'complete', 'reasons': [], 'exit_code': 0} {'status': 'complete', 'reasons': [], 'exit_code': 0} | variants 26 26 | code_version 903cade77dd67eace49a7312b5221d84c4715025+dirty
+variants compared: 26
+rsID attributed OFF -> ON: 0 -> 26
+per-criterion cells compared: 728 | criterion STATUS/STRENGTH differs: 0 []
+criterion rationale-text-only differs: [('1-11856378-G-C', 'BP6')]
+ACMG classification differs: 0 of 26 | interpretation_outcome differs: 0
+confidence deltas: {6.25: 18, 5.3125: 7, 4.375: 1} | priority deltas: {0.5515: 18, 0.4219: 7, 0.3088: 1}
+confidence LABEL changes: [('1-11856378-G-A', ('Moderate', 'High'), (60.62499999999999, 66.875)), ('12-25398284-C-A', ('Moderate', 'High'), (58.75, 65.0)), ('12-25398284-C-T', ('Moderate', 'High'), (58.75, 65.0)), ('12-25398284-C-G', ('Moderate', 'High'), (58.75, 65.0)), ('17-7577121-G-A', ('Moderate', 'High'), (58.75, 65.0)), ('17-7577121-G-T', ('Moderate', 'High'), (58.75, 65.0)), ('17-7578406-C-T', ('Moderate', 'High'), (60.62499999999999, 66.875)), ('19-45411941-T-C', ('Low', 'Moderate'), (36.65625, 41.96875))]
+priority CATEGORY changes: []
+priority RANK (case rank) changes: []
+evidence_sources gains dbSNP: 26
+labels OFF: {'Moderate': 24, 'Low': 2} | labels ON: {'High': 7, 'Moderate': 18, 'Low': 1}
+ClinVar PRIMARY record differs: [] | ClinVar candidate set differs: [('1-11856378-G-A', 2, 5), ('1-11856378-G-C', 2, 5)]
+stage coverage (OFF arm):  {'alphamissense_result': 22, 'alphamissense_skipped_or_absent': 4} | gnomAD found: 13 of 26
+stage outputs that differ OFF vs ON (volatile timestamps scrubbed): {'clinvar': 26, 'thousand_genomes_sas': 4}
+per-variant:
+  1-11856378-G-A           rs None       ->rs1801133    ACMG Benign->Benign | conf 60.625->66.875 Moderate->High | prio 37.114->37.665 Moderate->Moderate rank None->None
+  1-11856378-G-C           rs None       ->rs1801133    ACMG Uncertain Significance->Uncertain Significance | conf 46.042->52.292 Moderate->Moderate | prio 52.004->52.555 Moderate->Moderate rank None->None
+  7-117199644-ATCT-A       rs None       ->rs113993960  ACMG Uncertain Significance->Uncertain Significance | conf 48.698->54.010 Moderate->Moderate | prio 46.485->46.907 Critical->Critical rank None->None
+  7-117199644-A-ATCT       rs None       ->rs113993960  ACMG Likely Pathogenic->Likely Pathogenic | conf 42.708->48.958 Moderate->Moderate | prio 64.062->64.614 High->High rank None->None
+  7-140453136-A-C          rs None       ->rs113488022  ACMG Likely Pathogenic->Likely Pathogenic | conf 44.094->49.406 Moderate->Moderate | prio 56.707->57.129 Moderate->Moderate rank None->None
+  7-140453136-A-G          rs None       ->rs113488022  ACMG Likely Pathogenic->Likely Pathogenic | conf 33.469->38.781 Low->Low | prio 55.864->56.286 Moderate->Moderate rank None->None
+  7-140453136-A-T          rs None       ->rs113488022  ACMG Likely Pathogenic->Likely Pathogenic | conf 41.615->46.927 Moderate->Moderate | prio 50.158->50.580 Moderate->Moderate rank None->None
+  11-5248232-T-G           rs None       ->rs334        ACMG Uncertain Significance->Uncertain Significance | conf 45.510->50.823 Moderate->Moderate | prio 39.217->39.639 Moderate->Moderate rank None->None
+  11-5248232-T-C           rs None       ->rs334        ACMG Uncertain Significance->Uncertain Significance | conf 46.042->52.292 Moderate->Moderate | prio 52.004->52.555 Moderate->Moderate rank None->None
+  11-5248232-T-A           rs None       ->rs334        ACMG Likely Benign->Likely Benign | conf 41.125->45.500 Moderate->Moderate | prio 29.021->29.329 Moderate->Moderate rank None->None
+  12-25398284-C-A          rs None       ->rs121913529  ACMG Likely Pathogenic->Likely Pathogenic | conf 58.750->65.000 Moderate->High | prio 69.007->69.559 High->High rank None->None
+  12-25398284-C-T          rs None       ->rs121913529  ACMG Likely Pathogenic->Likely Pathogenic | conf 58.750->65.000 Moderate->High | prio 61.949->62.500 High->High rank None->None
+  12-25398284-C-G          rs None       ->rs121913529  ACMG Likely Pathogenic->Likely Pathogenic | conf 58.750->65.000 Moderate->High | prio 61.949->62.500 High->High rank None->None
+  13-32914437-GT-G         rs None       ->rs80359550   ACMG Uncertain Significance->Uncertain Significance | conf 41.615->46.927 Moderate->Moderate | prio 35.864->36.285 Critical->Critical rank None->None
+  17-7577121-G-A           rs None       ->rs121913343  ACMG Likely Pathogenic->Likely Pathogenic | conf 58.750->65.000 Moderate->High | prio 61.949->62.500 High->High rank None->None
+  17-7577121-G-T           rs None       ->rs121913343  ACMG Likely Pathogenic->Likely Pathogenic | conf 58.750->65.000 Moderate->High | prio 69.007->69.559 High->High rank None->None
+  17-7577121-G-C           rs None       ->rs121913343  ACMG Likely Pathogenic->Likely Pathogenic | conf 56.667->62.917 Moderate->Moderate | prio 61.765->62.316 High->High rank None->None
+  17-7578406-C-T           rs None       ->rs28934578   ACMG Likely Pathogenic->Likely Pathogenic | conf 60.625->66.875 Moderate->High | prio 69.173->69.724 High->High rank None->None
+  17-7578406-C-G           rs None       ->rs28934578   ACMG Likely Pathogenic->Likely Pathogenic | conf 46.042->52.292 Moderate->Moderate | prio 67.886->68.438 High->High rank None->None
+  17-7578406-C-A           rs None       ->rs28934578   ACMG Likely Pathogenic->Likely Pathogenic | conf 58.542->64.792 Moderate->Moderate | prio 66.783->67.335 High->High rank None->None
+  17-41209079-T-TG         rs None       ->rs76171189   ACMG Pathogenic->Pathogenic | conf 57.292->63.542 Moderate->Moderate | prio 67.408->67.960 High->High rank None->None
+  17-41276043-C-T          rs None       ->rs80357198   ACMG Likely Pathogenic->Likely Pathogenic | conf 58.542->64.792 Moderate->Moderate | prio 66.783->67.335 High->High rank None->None
+  17-41276043-C-G          rs None       ->rs80357198   ACMG Pathogenic->Pathogenic | conf 53.542->59.792 Moderate->Moderate | prio 70.754->71.305 High->High rank None->None
+  17-41276044-A-G          rs None       ->rs80357410   ACMG Likely Pathogenic->Likely Pathogenic | conf 56.667->62.917 Moderate->Moderate | prio 61.765->62.316 High->High rank None->None
+  17-41276044-A-T          rs None       ->rs80357410   ACMG Likely Pathogenic->Likely Pathogenic | conf 58.542->64.792 Moderate->Moderate | prio 66.783->67.335 High->High rank None->None
+  19-45411941-T-C          rs None       ->rs429358     ACMG Benign->Benign | conf 36.656->41.969 Low->Moderate | prio 17.205->17.627 High->High rank None->None

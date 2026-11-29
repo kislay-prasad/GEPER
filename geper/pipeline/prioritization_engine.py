@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from config import CONFIG
 from pipeline.confidence_engine import ConfidenceEngine
-from utils.clinvar_records import conflict_clause, context_clause
+from utils.clinvar_records import conflict_clause, context_clause, lookup_failure_detail
 
 _ACMG_DIRECTIONAL_SCORE = {
     "Pathogenic": 1.0,
@@ -259,6 +259,8 @@ class PrioritizationEngine:
                 "No ClinVar record found for this exact variant (other, non-matching variants exist at this position)."
                 + context_clause(clinvar_result)
             )
+        elif (failure := lookup_failure_detail(clinvar_result)) is not None:
+            notes.append(f"ClinVar lookup failed ({failure}); ClinVar evidence unavailable.")
         else:
             notes.append("No ClinVar record found.")
         if clingen_result and clingen_result.get("found"):

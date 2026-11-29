@@ -40,9 +40,22 @@ def _upto(version):
     return tuple(m for m in migrate.discover() if m.version <= version)
 
 
+def _plant_actor(cur, org):
+    """A real user of `org`, for the actor columns migration 0013 keys to users (org_id, user_id)."""
+    actor = uuid.uuid4()
+    cur.execute(
+        "INSERT INTO users (user_id, org_id, email, password_hash, password_changed_at, created_at, updated_at) "
+        "VALUES (%s, %s, %s, 'x', %s, %s, %s)",
+        (actor, org, f"{actor}@w167.example", T, T, T),
+    )
+    return actor
+
+
 def _plant_org(cur, name):
     org = uuid.uuid4()
     cur.execute("INSERT INTO organisations (org_id, name, created_at) VALUES (%s, %s, %s)", (org, name, T))
+    # migration 0013: an actor column names a real user of the organisation, so the fixture plants one
+    actor = _plant_actor(cur, org)
     patient, consent = uuid.uuid4(), uuid.uuid4()
     cur.execute(
         "INSERT INTO patients (patient_id, org_id, name, dob, sex, created_at) VALUES (%s, %s, 'P', '1990-01-01', 'F', %s)",
@@ -51,7 +64,7 @@ def _plant_org(cur, name):
     cur.execute(
         "INSERT INTO consents (consent_id, patient_id, org_id, scope, recorded_by, recorded_at) "
         "VALUES (%s, %s, %s, 'testing', %s, %s)",
-        (consent, patient, org, uuid.uuid4(), T),
+        (consent, patient, org, actor, T),
     )
     return org, patient, consent
 
@@ -70,7 +83,7 @@ def _plant_order(cur, org, patient, consent, test):
     cur.execute(
         "INSERT INTO orders (order_id, patient_id, org_id, test_id, required_scope, ordered_by, consent_id, created_at) "
         "VALUES (%s, %s, %s, %s, 'testing', %s, %s, %s)",
-        (order, patient, org, test, uuid.uuid4(), consent, T),
+        (order, patient, org, test, _plant_actor(cur, org), consent, T),
     )
     return order
 
@@ -108,10 +121,11 @@ class TestTheMigrationsApplyCleanlyAndAreDeclared:
     def test_a_clean_database_migrated_from_nothing_reaches_the_current_version(self):
         with scratch_database("w167") as dsn, connect(dsn) as connection:
             applied = migrate.migrate(connection)
-            assert applied[-5:] == (7, 8, 9, 10, 11)
+            latest = max(m.version for m in migrate.discover())
+            assert applied[-(latest - 6) :] == tuple(range(7, latest + 1))
             state = migrate.inspect_state(connection)
             assert state.ok, (state.reason, state.detail)
-            assert max(state.applied) == 11
+            assert max(state.applied) == max(m.version for m in migrate.discover())
 
     def test_a_database_built_from_schema_sql_is_already_at_the_current_version(self, fresh):
         with connect(fresh) as connection:
@@ -132,7 +146,7 @@ class TestTheMigrationsApplyCleanlyAndAreDeclared:
             # This database HOLDS a consent, so migration 0011 does not build its index: the operator does, first
             # (docs/CLINICAL_DEPLOYMENT.md, "Upgrading to migration 0011"), and the migration adopts it.
             prebuild_consents_index(dsn)
-            assert migrate.migrate(connection) == (7, 8, 9, 10, 11)
+            assert migrate.migrate(connection) == tuple(range(7, max(m.version for m in migrate.discover()) + 1))
             state = migrate.inspect_state(connection)
             assert state.ok, (state.reason, state.detail)
 
@@ -557,7 +571,7 @@ class TestMigration0009:
             assert len(before) == 5
             # 0009 is what is under test; 0010 (call sets) and 0011 (the consents index) are additive and follow
             # it in the same upgrade
-            assert migrate.migrate(connection) == (9, 10, 11)
+            assert migrate.migrate(connection) == tuple(range(9, max(m.version for m in migrate.discover()) + 1))
             assert migrate.inspect_state(connection).ok
             assert _release_rows(connection) == before  # not one row altered, added or removed
 

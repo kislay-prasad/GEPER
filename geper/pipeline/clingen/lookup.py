@@ -82,7 +82,10 @@ class ClinGenLookup:
         info = {k.upper(): v for k, v in (variant.info or {}).items()}
         vcf_gene_hint = info.get("GENE")
         resolution = resolve_gene_symbol_detail(variant.chrom, variant.pos, build=build, vcf_gene_hint=vcf_gene_hint)
-        self._gene_symbol_memo[memo_key] = resolution
+        # A failed lookup is never memoised: the next variant at this position retries instead of inheriting an
+        # outage for the life of the process (EVD-12).
+        if resolution.status is not GeneResolutionStatus.FAILED:
+            self._gene_symbol_memo[memo_key] = resolution
         return resolution
 
     def query_gene(self, gene_symbol: str) -> Dict[str, Any]:
@@ -129,7 +132,13 @@ class ClinGenLookup:
                 "skipped": False,
                 "found": False,
                 "gene_symbol": None,
-                "error": None,
+                # A FAILED gene resolution carries an `error`, so `evidence_queries_completed` is False and the
+                # report cannot present an outage as "no gene overlaps this position" (EVD-12).
+                "error": (
+                    f"gene resolution failed: {resolution.reason}"
+                    if resolution.status == GeneResolutionStatus.FAILED
+                    else None
+                ),
                 "reason": (
                     "gene resolution ambiguous; ClinGen curation is gene-level and refuses to guess "
                     f"among tied candidates: {resolution.reason}"
@@ -189,6 +198,11 @@ class ClinGenLookup:
                         "skipped": False,
                         "found": False,
                         "gene_symbol": None,
+                        "error": (
+                            f"gene resolution failed: {resolution.reason}"
+                            if resolution.status == GeneResolutionStatus.FAILED
+                            else None
+                        ),
                         "reason": (
                             "gene resolution ambiguous; ClinGen curation is gene-level and refuses to "
                             f"guess among tied candidates: {resolution.reason}"

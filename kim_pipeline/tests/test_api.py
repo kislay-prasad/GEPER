@@ -40,7 +40,11 @@ try:
     from api.main import app, _RUNS
 
     _API_AVAILABLE = True
-except ImportError:
+except ModuleNotFoundError as _exc:
+    # TST-N04: ONLY a missing web-framework package means "not installed". An import error raised from INSIDE the application
+    # (a renamed internal module, a missing dependency of the app) is a defect and must fail collection, not skip 61 tests.
+    if (_exc.name or "").split(".")[0] not in {"fastapi", "httpx", "starlette", "anyio"}:
+        raise
     _API_AVAILABLE = False
 
 pytestmark = pytest.mark.skipif(

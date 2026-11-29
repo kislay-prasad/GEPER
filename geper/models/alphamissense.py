@@ -56,7 +56,6 @@ attribution condition is triggered by extracting a single row from
 the ~71M-row catalogue -- that stays a separate, still-open question.
 """
 
-import base64
 import os
 import shutil
 import subprocess
@@ -68,7 +67,8 @@ import torch
 
 from config import CONFIG
 from models.base_model import BaseGenomicModel
-from pipeline.provenance import read_dataset_provenance_sidecar, write_dataset_provenance_sidecar
+from pipeline.models import checkpoint_integrity as integrity
+from pipeline.provenance import write_dataset_provenance_sidecar
 from utils.auto_install import ensure_system_binary_available
 from utils.exceptions import ModelInferenceError, ModelLoadError
 from utils.logger import get_logger
@@ -117,6 +117,8 @@ def ensure_tabix_available() -> bool:
 # don't re-check-or-re-download; keyed and guarded the same "cheap
 # check, do-once, cache the outcome" shape as utils/auto_install.py.
 _RESOLVED_LOCAL_PATH: Dict[str, str] = {}
+# A cached file that failed its pin stays refused for the rest of the process (see `_ensure_local_catalogue`).
+_REFUSED_CATALOGUES: Dict[str, str] = {}
 _DOWNLOAD_LOCK = threading.Lock()
 
 
@@ -132,10 +134,32 @@ _EXPECTED_MIN_COLUMNS = (
 # pin. `md5` is the GCS object's own MD5 (base64, matching the ETag/
 # x-goog-hash format `_download_catalogue` below already reads) -- not
 # recomputed by GEPER, taken directly from the JSON API response.
-_CATALOGUE_PINS: Dict[str, Dict[str, str]] = {
-    "hg38": {"generation": "1691073413649109", "md5": "n9Fnc18Wobh9pus+TCX8tQ=="},
-    "hg19": {"generation": "1691073495414540", "md5": "PxT7oIxgsJqQoq4Ut4AuTA=="},
+#
+# PIPE-12 closure (W4): each pin now also carries the file's SHA-256 and exact size, computed by GEPER over the full bytes of the
+# pinned generation on 2026-11-29 (the same digests are in pipeline/models/checkpoint_manifest.json under
+# `alphamissense.AlphaMissense_<build>.tsv.gz`; a test keeps the two equal). The GCS MD5 above stays as the host's own checksum.
+# Both are checked on a fresh download, and the SHA-256 is re-checked over the BYTES on every process's first reuse of a cached
+# file (see `_ensure_local_catalogue`): a provenance sidecar is a note GEPER wrote, not evidence about the file next to it.
+_CATALOGUE_PINS: Dict[str, Dict[str, Any]] = {
+    "hg38": {
+        "generation": "1691073413649109",
+        "md5": "n9Fnc18Wobh9pus+TCX8tQ==",
+        "sha256": "0516cfd71c0767ac8f9c469252d429000e94e02c008b6e3a46d4b4646fcd3475",
+        "size_bytes": 642961469,
+    },
+    "hg19": {
+        "generation": "1691073495414540",
+        "md5": "PxT7oIxgsJqQoq4Ut4AuTA==",
+        "sha256": "4404a16553e3c878d671b35b1fbd6a7ceb39a9adb2e779e34c22a0d57f366569",
+        "size_bytes": 622293310,
+    },
 }
+
+
+def catalogue_artifact_id(build: str) -> str:
+    """Manifest id of the pinned catalogue of `build` ("hg38"/"hg19")."""
+    return f"alphamissense.AlphaMissense_{build}.tsv.gz"
+
 
 # The pin only applies to GEPER's own default GCS URLs -- an env-var
 # override (GEPER_ALPHAMISSENSE_{HG38,HG19}_URL) is a deployer's explicit
@@ -146,7 +170,7 @@ _CATALOGUE_PINS: Dict[str, Dict[str, str]] = {
 _DEFAULT_URL_ENV_VARS = {"hg38": "GEPER_ALPHAMISSENSE_HG38_URL", "hg19": "GEPER_ALPHAMISSENSE_HG19_URL"}
 
 
-def _pin_for_build(build: str) -> Optional[Dict[str, str]]:
+def _pin_for_build(build: str) -> Optional[Dict[str, Any]]:
     if os.environ.get(_DEFAULT_URL_ENV_VARS.get(build, ""), "").strip():
         return None  # deployer overrode the URL -- pin does not apply
     return _CATALOGUE_PINS.get(build)
@@ -293,6 +317,18 @@ def _download_catalogue(url: str, dest_path: str, build: Optional[str] = None) -
                 f"{build.upper()}_URL to explicitly opt out of pinning."
             )
 
+    if pin:
+        # PIPE-12 (W4): the host's MD5 above is a checksum the host chose; the SHA-256 and size are GEPER's own pin over the bytes. The
+        # downloaded bytes must match them BEFORE they take the real name. A mismatch deletes the temporary download.
+        try:
+            integrity.verify_file(part_path, catalogue_artifact_id(build))
+        except integrity.CheckpointIntegrityError as exc:
+            os.remove(part_path)
+            raise ModelInferenceError(
+                f"AlphaMissense '{build}' catalogue downloaded from '{url}' does not match its pinned SHA-256/size: {exc} "
+                "Refusing to use it; the download was deleted."
+            ) from exc
+
     os.replace(part_path, dest_path)
     # Provenance sidecar (pipeline/provenance.py). The GCS-hosted
     # catalogue's `ETag` is literally the object's own MD5 (verified
@@ -371,36 +407,31 @@ def _ensure_local_catalogue(configured_source: str, build: str, tabix_binary: st
             return cached
 
         if os.path.exists(local_path) and os.path.exists(local_path + ".tbi"):
-            # AM-06: the pin must also cover indefinite cache reuse, not
-            # only a fresh download -- an existing file on disk is
-            # otherwise trusted forever with no remote re-check, which is
-            # exactly the "silently degrades to unpinned" failure mode.
-            # The provenance sidecar already records what was actually
-            # downloaded (`_download_catalogue` above writes it, from the
-            # GCS `ETag`, for every download this module has ever done --
-            # including before this pin existed), so this reads that back
-            # rather than re-deriving anything: a cache written under the
-            # pinned generation passes; a cache from before pinning
-            # existed, from a different generation, or with no sidecar at
-            # all (unverifiable) is refused, same as a fresh-download
-            # mismatch -- silently trusting an unverifiable file would be
-            # no pin at all.
+            # AM-06 + PIPE-12 (W4): the pin must also cover indefinite cache reuse. Until W4 this compared the MD5 written in the
+            # PROVENANCE SIDECAR with the pin: the sidecar is a note GEPER wrote at download time, so a substituted `.tsv.gz` next
+            # to a sidecar carrying the pinned MD5 was accepted (demonstrated by verification worker V4, 2026-11-28). It now hashes the
+            # file's BYTES (size, then streaming SHA-256) against the pin, the first time this process uses the build. Justification
+            # for no cached (size, mtime, hash) shortcut: any record kept next to the file can be rewritten together with the file;
+            # a streaming SHA-256 of 0.6 GB costs about a second per process and a second process start re-checks. The result is
+            # kept in `_RESOLVED_LOCAL_PATH` (success) or `_REFUSED_CATALOGUES` (refusal, so a tampered file is hashed once per
+            # process rather than once per variant). A deployer-provisioned `GEPER_ALPHAMISSENSE_*_LOCAL` file or URL override is
+            # outside the pin by design (the deployer vouches for it).
             pin = _pin_for_build(build)
             if pin:
-                sidecar = read_dataset_provenance_sidecar(local_path)
-                cached_md5_hex = (sidecar or {}).get("content_hash")
-                expected_md5_hex = base64.b64decode(pin["md5"]).hex()
-                if cached_md5_hex != expected_md5_hex:
-                    raise ModelInferenceError(
-                        f"Cached AlphaMissense '{build}' catalogue at '{local_path}' does not match "
-                        f"the pinned content (provenance sidecar recorded "
-                        f"{cached_md5_hex or 'no sidecar / unverifiable'}, pin expects MD5 "
-                        f"'{expected_md5_hex}' for GCS generation {pin['generation']}). Refusing to "
-                        f"silently reuse unverified cached content. Delete '{local_path}' and "
-                        f"'{local_path}.tbi' to force a fresh, pin-verified download, or set "
-                        f"GEPER_ALPHAMISSENSE_{build.upper()}_LOCAL to explicitly vouch for this "
-                        "file instead."
+                refusal = _REFUSED_CATALOGUES.get(build)
+                if refusal is not None:
+                    raise ModelInferenceError(refusal)
+                try:
+                    integrity.verify_file(local_path, catalogue_artifact_id(build))
+                except integrity.CheckpointIntegrityError as exc:
+                    message = (
+                        f"Cached AlphaMissense '{build}' catalogue at '{local_path}' does not match the pinned content "
+                        f"(GCS generation {pin['generation']}): {exc} Refusing to silently reuse unverified cached content. "
+                        f"Delete '{local_path}' and '{local_path}.tbi' to force a fresh, pin-verified download, or set "
+                        f"GEPER_ALPHAMISSENSE_{build.upper()}_LOCAL to explicitly vouch for this file instead."
                     )
+                    _REFUSED_CATALOGUES[build] = message
+                    raise ModelInferenceError(message) from exc
             logger.info(f"Found existing cached AlphaMissense catalogue at '{local_path}'.")
         else:
             logger.info(

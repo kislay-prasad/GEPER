@@ -39,6 +39,7 @@ Alternatively use the top-level ``run_pipeline`` CLI at the repo root::
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -118,6 +119,60 @@ def _load_checkpoint(work_dir: Path) -> dict[str, Any]:
 
 def _save_checkpoint(work_dir: Path, data: dict[str, Any]) -> None:
     _checkpoint_path(work_dir).write_text(json.dumps(data, indent=2))
+
+
+def _sha256_of_file(path: str | None) -> str | None:
+    """Streaming SHA-256 of a file's bytes, or None when there is no path or it cannot be read (the FASTQ validation stage
+    reports an unreadable input with its own error; this must never crash the run before it gets there)."""
+    if not path:
+        return None
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def _hash_inputs(fastq_r1: str, fastq_r2: str | None) -> dict[str, str | None]:
+    """The identity of what this run analyses: the SHA-256 of each FASTQ's bytes."""
+    return {
+        "fastq_r1_sha256": _sha256_of_file(fastq_r1),
+        "fastq_r2_sha256": _sha256_of_file(fastq_r2),
+    }
+
+
+def _verify_input_binding(
+    checkpoint: dict[str, Any],
+    current: dict[str, str | None],
+    completed_stages: set[str],
+    resume: bool,
+    sample_id: str,
+) -> None:
+    """
+    JOB-01 / PIPE-10 (founder decision): a checkpoint is bound to the FASTQ INPUTS it was made from, not merely to a sample
+    id. Resuming completed stages for different FASTQ files under the same `sample_id` would splice one specimen's alignment
+    onto another's reads, so it is REFUSED. A checkpoint with completed stages but no recorded input identity (written
+    before this check existed) cannot be verified and is refused too; restart without --resume.
+    """
+    if not (resume and completed_stages):
+        return  # nothing is being reused: the run records its inputs and starts from stage 1
+    saved = checkpoint.get("input_hashes")
+    if not saved:
+        raise RuntimeError(
+            f"[{sample_id}] Cannot resume: the checkpoint has completed stages but records no input identity (it was written "
+            "before checkpoints were bound to their FASTQ inputs), so it cannot be shown to belong to these reads. Restart "
+            "without --resume."
+        )
+    if saved != current:
+        changed = sorted(k for k in set(saved) | set(current) if saved.get(k) != current.get(k))
+        raise RuntimeError(
+            f"[{sample_id}] Cannot resume: the FASTQ inputs differ from the ones this checkpoint was made from "
+            f"({', '.join(changed)}). A checkpoint belongs to its inputs, not to a sample id. Restart without --resume "
+            "or supply the original files."
+        )
 
 
 def _ensure_analysis_started_at(checkpoint: dict[str, Any]) -> str:
@@ -441,6 +496,14 @@ class PipelineRunner:
                 )
         checkpoint["reference_versions"] = _current_versions
         result.reference_versions = _current_versions
+
+        # JOB-01 / PIPE-10: bind the checkpoint to the FASTQ inputs; refuse to reuse completed stages for different reads.
+        _current_inputs = _hash_inputs(fastq_r1, fastq_r2)
+        _verify_input_binding(
+            checkpoint, _current_inputs, completed_stages, self._resume, sample_id
+        )
+        checkpoint["input_hashes"] = _current_inputs
+        _save_checkpoint(work_dir, checkpoint)
 
         try:
             # ── Stage 1: FASTQ Validation ─────────────────────────────────

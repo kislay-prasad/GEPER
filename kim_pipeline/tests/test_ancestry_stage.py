@@ -15,7 +15,6 @@ Covers:
 from __future__ import annotations
 
 import json
-import math
 import os
 import sys
 import tempfile
@@ -141,7 +140,6 @@ class TestMleAncestry(unittest.TestCase):
         ]
         called = {rsid: True for rsid in eur_rsids}
         probs = _mle_ancestry(called)
-        eur_prob = probs.get("EUR", 0.0)
         self.assertEqual(max(probs, key=probs.__getitem__), "EUR",
                          f"EUR should be primary pop; got {probs}")
 

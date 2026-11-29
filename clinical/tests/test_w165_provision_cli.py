@@ -39,10 +39,15 @@ GOOD_PASSWORD = "correct-horse-battery"
 
 
 class TestInputsAreRefusedBeforeAnyDatabaseWork:
-    @pytest.mark.parametrize("bad", ["", "short", " leading-space-pw", "trailing-space-pw ", "x" * 73])
+    # AUTH-14 (founder decision, long passphrase support) REPLACED the 72-byte ceiling this case pinned ("x" * 73 refused): the ceiling
+    # is now 1024 bytes, so the over-long case is "x" * 1025; a 73-byte passphrase is accepted (see the next test).
+    @pytest.mark.parametrize("bad", ["", "short", " leading-space-pw", "trailing-space-pw ", "x" * 1025])
     def test_weak_passwords_are_refused(self, bad):
         with pytest.raises(provision.ProvisionError):
             provision.validate_password(bad)
+
+    def test_a_passphrase_over_72_bytes_is_accepted_now(self):
+        provision.validate_password("a long passphrase that is well beyond the old seventy-two byte bcrypt limit, 2026")
 
     def test_a_good_password_is_accepted(self):
         provision.validate_password(GOOD_PASSWORD)
@@ -191,9 +196,20 @@ class TestTheCliProducesAWorkingAdministrator:
         assert GOOD_PASSWORD not in out
         org_id = uuid.UUID(out.strip().removeprefix("org_id="))
 
-        with psycopg.connect(app_dsn, connect_timeout=10) as conn:
-            session = DataAccess(conn).login("admin@example.test", org_id, GOOD_PASSWORD)
-            assert [a.role for a in DataAccess(conn).get_user_roles(session, session.user_id)] == ["Administrator"]
+        # DATA-11 cutover: the provisioning role cannot read anything back, so the new administrator logs in the way production does --
+        # through the authenticator role -- and is then served by the request role, which binds the tenant from the session token.
+        from psycopg.conninfo import make_conninfo
+
+        with psycopg.connect(DSN, connect_timeout=10) as admin:
+            for role in ("clinical_auth", "clinical_web"):
+                admin.execute(f"ALTER ROLE {role} LOGIN PASSWORD 'cutover-test-pw'")
+            admin.commit()
+        with psycopg.connect(make_conninfo(DSN, user="clinical_auth", password="cutover-test-pw"), connect_timeout=10) as auth_conn:
+            session = DataAccess(auth_conn, tenant_mode="auth").login("admin@example.test", org_id, GOOD_PASSWORD)
+        with psycopg.connect(make_conninfo(DSN, user="clinical_web", password="cutover-test-pw"), connect_timeout=10) as web_conn:
+            web = DataAccess(web_conn, tenant_mode="web")
+            live = web.session_valid(session.token)
+            assert [a.role for a in web.get_user_roles(live, live.user_id)] == ["Administrator"]
 
     def test_the_audit_row_names_the_operator_and_never_the_password(self, app_dsn, capsys):
         assert provision.main(ARGS) == 0

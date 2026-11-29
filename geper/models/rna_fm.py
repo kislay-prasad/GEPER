@@ -87,6 +87,7 @@ import torch
 
 from config import CONFIG
 from models.base_model import BaseGenomicModel
+from pipeline.models import checkpoint_integrity as integrity
 from utils.auto_install import (
     PackageCheckStatus,
     check_pip_package_availability,
@@ -134,6 +135,28 @@ _HF_MIRROR_FILENAMES = {
     "mrna_fm_t12": "mRNA-FM_pretrained.pth",
 }
 _HF_MIRROR_TIMEOUT_SECONDS = 10.0
+
+# PIPE-12 follow-up: the HuggingFace COMMIT every mirror fetch is pinned to (it used to follow the movable `main` branch). Verified
+# live 2026-11-28: https://huggingface.co/api/models/cuhkaih/rnafm -> sha 91d4a46d... and the tree at that revision lists the LFS
+# oids equal to the manifest digests for both weight files. A different revision needs its own reviewed manifest entries; the
+# tests keep this equal to `provenance.pinned_reference.identifier` of `rna-fm.*` in checkpoint_manifest.json.
+_HF_MIRROR_REVISION = "91d4a46d28d8054a7b429955e8fc0c253ba0afd6"
+_APPROVED_HF_MIRROR_REVISIONS = frozenset({_HF_MIRROR_REVISION})
+
+
+def require_approved_hf_mirror_revision(revision) -> str:
+    """Returns `revision` if it is exactly an approved 40-hex HuggingFace commit; otherwise raises
+    `integrity.CheckpointReferenceNotApprovedError` (a `ModelLoadError`). Never falls back to the pinned revision."""
+    return integrity.require_approved_reference(
+        revision, _APPROVED_HF_MIRROR_REVISIONS, what=f"RNA-FM HuggingFace mirror revision ({_HF_MIRROR_REPO_ID})"
+    )
+
+
+def rna_fm_artifact_id(model_variant: str) -> str:
+    """PIPE-12: manifest id of one RNA-FM/mRNA-FM weight file. The same bytes arrive through the HF mirror, the torch-hub cache
+    (`file_mRNA-FM_pretrained.pth` vs `mRNA-FM_pretrained.pth` differ only in name) and the upstream endpoint, so one digest
+    covers all three routes."""
+    return f"rna-fm.{model_variant}"
 
 
 def is_rna_fm_installed() -> bool:
@@ -184,7 +207,7 @@ def _cached_weights_path(model_variant: str) -> Optional[Path]:
     return path if path.is_file() else None
 
 
-def _fetch_from_official_hf_mirror(model_variant: str, logger) -> Optional[Path]:
+def _fetch_from_official_hf_mirror(model_variant: str, logger, revision: str = _HF_MIRROR_REVISION) -> Optional[Path]:
     """
     Downloads the real, unmodified RNA-FM/mRNA-FM weight file from the
     RNA-FM authors' own official Hugging Face mirror
@@ -199,6 +222,9 @@ def _fetch_from_official_hf_mirror(model_variant: str, logger) -> Optional[Path]
     module docstring); Hugging Face's CDN is a far more reliable
     source for the exact same weights.
 
+    The fetch is pinned to the immutable commit `_HF_MIRROR_REVISION` (`revision=` is passed to `hf_hub_download`); any other
+    revision raises `CheckpointReferenceNotApprovedError` instead of fetching.
+
     Returns the local path on success, or None if this attempt itself
     failed for any reason (huggingface_hub unavailable, network
     error, unrecognized variant, ...) -- callers must treat None as
@@ -208,6 +234,10 @@ def _fetch_from_official_hf_mirror(model_variant: str, logger) -> Optional[Path]
     local_filename = _RNA_FM_CHECKPOINT_FILENAMES.get(model_variant)
     if hf_filename is None or local_filename is None:
         return None
+
+    # PIPE-12 follow-up: an unapproved revision is an ERROR, not "None -> fall through to the next strategy": this sits outside the
+    # best-effort try/except below on purpose, so a bad pin is never converted into a silent fetch from somewhere else.
+    require_approved_hf_mirror_revision(revision)
 
     if not ensure_pip_package_available("huggingface_hub", import_name="huggingface_hub"):
         return None
@@ -221,6 +251,7 @@ def _fetch_from_official_hf_mirror(model_variant: str, logger) -> Optional[Path]
         downloaded_path = huggingface_hub.hf_hub_download(
             repo_id=_HF_MIRROR_REPO_ID,
             filename=hf_filename,
+            revision=revision,
             etag_timeout=_HF_MIRROR_TIMEOUT_SECONDS,
         )
     except Exception as exc:  # noqa: BLE001 - this is a best-effort primary path
@@ -373,6 +404,26 @@ def _allow_argparse_namespace_in_checkpoints() -> None:
     torch.serialization.add_safe_globals([argparse.Namespace])
 
 
+def _fetch_and_verify_hub_checkpoint(url: str, load_kwargs: dict, artifact_id: str) -> None:
+    """PIPE-12: ensure torch.hub's cache holds `url`'s file, and that it is the pinned file. See the caller for why."""
+    import urllib.parse
+
+    model_dir = load_kwargs.get("model_dir")
+    file_name = load_kwargs.get("file_name") or os.path.basename(urllib.parse.urlparse(url).path)
+    checkpoints_dir = Path(model_dir) if model_dir else Path(torch.hub.get_dir()) / "checkpoints"
+    target = checkpoints_dir / file_name
+    if target.is_file():
+        integrity.verify_file(target, artifact_id)
+        return
+    checkpoints_dir.mkdir(parents=True, exist_ok=True)
+    torch.hub.download_url_to_file(url, str(target), None, progress=False)
+    try:
+        integrity.verify_file(target, artifact_id)
+    except integrity.CheckpointIntegrityError:
+        target.unlink(missing_ok=True)
+        raise
+
+
 def _load_local_checkpoint(loader, path: str):
     """
     Loads an already-on-disk RNA-FM checkpoint via the official
@@ -386,7 +437,7 @@ def _load_local_checkpoint(loader, path: str):
     return loader(model_location=path)
 
 
-def _load_hub_download_with_forced_weights_only(loader):
+def _load_hub_download_with_forced_weights_only(loader, artifact_id: str):
     """
     Calls `loader()` -- `fm.pretrained.rna_fm_t12` with no
     `model_location`, i.e. Meta's own `load_hub_workaround` -> REAL
@@ -399,6 +450,12 @@ def _load_hub_download_with_forced_weights_only(loader):
     be refused, not silently accepted through
     `load_state_dict_from_url`'s own hardcoded `weights_only=False`
     default.
+
+    PIPE-12 AMENDMENT (supersedes "without pre-fetching" below for the BYTES, not for the flag): `weights_only=True` limits what a
+    pickle may construct but says nothing about WHICH file it is, and torch.hub downloads and unpickles in one call, so the wrapper
+    now fetches the file to torch.hub's own cache path (the documented `model_dir`/`file_name` convention, nothing invented here),
+    verifies its SHA-256 against the pinned manifest entry, and only then lets torch.hub load it from there. A fetched file that
+    fails verification is deleted; an already-cached one is verified and refused, not replaced.
 
     HOW, WITHOUT PRE-FETCHING OR PRE-PLACING ANYTHING. `load_hub_workaround`
     (fm/pretrained.py, confirmed by reading its installed source) calls
@@ -429,6 +486,14 @@ def _load_hub_download_with_forced_weights_only(loader):
 
     def strict_load_state_dict_from_url(*args, **kwargs):
         kwargs["weights_only"] = True
+        # PIPE-12: make the file's bytes verifiable BEFORE `torch.load` sees them. torch.hub would download and unpickle in one
+        # step, so this fetches to torch.hub's own cache path first (same file name, same directory: torch.hub then finds it and
+        # downloads nothing), verifies it, and only then lets torch.hub load it. An already-cached file is verified, never
+        # replaced; a file fetched here that fails verification is deleted.
+        import inspect
+
+        bound = inspect.signature(real_load_state_dict_from_url).bind(*args, **kwargs)
+        _fetch_and_verify_hub_checkpoint(bound.arguments["url"], bound.arguments, artifact_id)
         return real_load_state_dict_from_url(*args, **kwargs)
 
     torch.hub.load_state_dict_from_url = strict_load_state_dict_from_url
@@ -525,8 +590,16 @@ class RNAFMModel(BaseGenomicModel):
         # official package's own local-file loading path (used
         # verbatim, not reimplemented), so this is guaranteed
         # compatible with whatever format the loader itself produces.
+        # PIPE-12: every route below (cache, HF mirror, upstream endpoint) is verified against the pinned SHA-256 BEFORE the file
+        # reaches `torch.load`; an unpinned variant is refused before anything is read or fetched.
+        artifact_id = rna_fm_artifact_id(model_variant)
+        integrity.require_pinned(artifact_id)
+
         cached_path = _cached_weights_path(model_variant)
         if cached_path is not None:
+            # PIPE-12: a cached file is REUSED only if it still matches. Raises (never quarantines or deletes it): the
+            # quarantine below is for a file that fails to UNPICKLE, and must not be reachable for one that fails to VERIFY.
+            integrity.verify_file(cached_path, artifact_id)
             self.logger.info(
                 f"Using cached RNA-FM weights for '{model_variant}' at '{cached_path}' -- skipping network download."
             )
@@ -579,6 +652,12 @@ class RNAFMModel(BaseGenomicModel):
         if cached_path is None:
             mirror_path = _fetch_from_official_hf_mirror(model_variant, self.logger)
             if mirror_path is not None:
+                # PIPE-12: `mirror_path` is the copy this call just made; a copy that fails verification is deleted, then refused.
+                try:
+                    integrity.verify_file(mirror_path, artifact_id)
+                except integrity.CheckpointIntegrityError:
+                    Path(mirror_path).unlink(missing_ok=True)
+                    raise
                 try:
                     self.logger.info(
                         f"Downloaded RNA-FM weights for '{model_variant}' "
@@ -659,7 +738,7 @@ class RNAFMModel(BaseGenomicModel):
             previous_timeout = socket.getdefaulttimeout()
             socket.setdefaulttimeout(_DOWNLOAD_TIMEOUT_SECONDS)
             try:
-                return _load_hub_download_with_forced_weights_only(loader)
+                return _load_hub_download_with_forced_weights_only(loader, artifact_id)
             except Exception as exc:  # noqa: BLE001 - translate + sanitize below
                 last_exc = exc
                 if isinstance(exc, ModelLoadError):

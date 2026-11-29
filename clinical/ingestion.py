@@ -171,10 +171,19 @@ class FastqScanner:
             # Not an error: an organisation with nothing to ingest is the
             # ordinary case, and creating the directory would be a write.
             return result
+        if not self._is_contained(incoming, self._root / str(org_id)):
+            # JOB-07: `<root>/<org>/incoming` is itself a link to somewhere else (another organisation's directory, say).
+            # Nothing under it is this organisation's, so nothing is read.
+            result.rejected.append(ScanOutcome(reason="incoming_directory_outside_organisation", detail="incoming"))
+            return result
 
-        mates, off_contract = self._group(incoming)
+        mates, off_contract, linked = self._group(incoming)
         for name in off_contract:
             result.rejected.append(ScanOutcome(reason="filename_off_contract", detail=name))
+        for name in linked:
+            # JOB-07: a symlink in an organisation's incoming directory is refused by name, never followed: followed, it lets
+            # one tenant have another tenant's reads (and their checksums) recorded against its own sample.
+            result.rejected.append(ScanOutcome(reason="symlink_not_allowed", detail=name))
 
         for (sample_str, tag), reads in sorted(mates.items()):
             r1, r2 = reads.get("1"), reads.get("2")
@@ -186,7 +195,7 @@ class FastqScanner:
 
         # Only the files seen THIS scan are remembered, so a set that
         # disappears and returns starts its stability clock again.
-        self._last_sizes = {p: p.stat().st_size for p in self._existing(mates)}
+        self._last_sizes = {p: size for p in self._existing(mates) if (size := self._size_or_none(p)) is not None}
         return result
 
     def _consider(self, result: ScanResult, session: Session, sample_str: str, r1: Path, r2: Path) -> None:
@@ -194,21 +203,71 @@ class FastqScanner:
             result.deferred.append(ScanOutcome(reason="awaiting_size_stability", detail=r1.name, sample_id=sample_str))
             return
 
-        for path in (r1, r2):
-            if not self._gzip_readable(path):
-                result.rejected.append(ScanOutcome(reason="gzip_unreadable", detail=path.name, sample_id=sample_str))
-                return
+        sizes_before = (self._size_or_none(r1), self._size_or_none(r2))
+        try:
+            for path in (r1, r2):
+                if not self._gzip_readable(path):
+                    result.rejected.append(
+                        ScanOutcome(reason="gzip_unreadable", detail=path.name, sample_id=sample_str)
+                    )
+                    return
 
-        r1_checksum = self._checksum(r1)
-        r2_checksum = self._checksum(r2)
+            r1_checksum = self._checksum(r1)
+            r2_checksum = self._checksum(r2)
+        except FileNotFoundError:
+            # JOB-07: a file that vanished between the listing and the read is one set's problem, not the whole scan's.
+            result.deferred.append(
+                ScanOutcome(reason="file_vanished_during_scan", detail=r1.name, sample_id=sample_str)
+            )
+            return
+        if (self._size_or_none(r1), self._size_or_none(r2)) != sizes_before or None in sizes_before:
+            # JOB-07: the file grew (or went) while it was being validated and hashed, so the checksum describes a fragment.
+            result.deferred.append(ScanOutcome(reason="changed_during_scan", detail=r1.name, sample_id=sample_str))
+            return
 
         existing = self._dao.find_fastq_set_by_checksums(session, r1_checksum, r2_checksum)
         if existing is not None:
-            # The same two file contents, already recorded. Not an error and
-            # not a re-ingest: the table is append-only, so there is nothing to
-            # update either -- the row already says what this scan would say.
-            result.skipped.append(
-                ScanOutcome(reason="already_recorded", detail=r1.name, sample_id=sample_str, fastq_set_id=existing)
+            # DATA-15. The checksum pair is already recorded -- but for WHICH sample? The same bytes offered again for the SAME
+            # sample are the same observation: not an error and not a re-ingest (the table is append-only, so there is nothing to
+            # update either). The same bytes offered under a DIFFERENT sample id are a sample mix-up or a duplicate submission, and
+            # that must not look like "already recorded": the set is rejected, naming both samples, and an exception is put on the
+            # new sample's order for an operator.
+            holders = self._dao.list_fastq_sets_by_checksums(session, r1_checksum, r2_checksum)
+            try:
+                this_sample = uuid.UUID(sample_str)
+            except ValueError:
+                this_sample = None
+            same = [set_id for set_id, holder in holders if holder == this_sample]
+            if same or not holders:
+                result.skipped.append(
+                    ScanOutcome(
+                        reason="already_recorded",
+                        detail=r1.name,
+                        sample_id=sample_str,
+                        fastq_set_id=same[0] if same else existing,
+                    )
+                )
+                return
+            others = [holder for _, holder in holders]
+            other_sets = [set_id for set_id, _ in holders]
+            exception_note = ""
+            if this_sample is not None:
+                try:
+                    self._dao.flag_fastq_duplicate_content(session, this_sample, others, other_sets)
+                except NotFoundError:
+                    # The sample is not in this organisation (or does not exist): there is no order to put a work item on.
+                    exception_note = "; no exception recorded (sample not found)"
+            result.rejected.append(
+                ScanOutcome(
+                    reason="duplicate_content_other_sample",
+                    detail=(
+                        f"{r1.name}: byte-identical to files already recorded for sample "
+                        f"{', '.join(sorted({str(o) for o in others}))} (FASTQ set {', '.join(sorted(str(o) for o in other_sets))})"
+                        f"{exception_note}"
+                    ),
+                    sample_id=sample_str,
+                    fastq_set_id=other_sets[0],
+                )
             )
             return
 
@@ -249,12 +308,30 @@ class FastqScanner:
 
     # ── the individual checks ────────────────────────────────────────────────
 
-    def _group(self, incoming: Path) -> Tuple[Dict[Tuple[str, str], Dict[str, Path]], list]:
+    @staticmethod
+    def _is_contained(path: Path, parent: Path) -> bool:
+        try:
+            return path.resolve().is_relative_to(parent.resolve()) and not path.is_symlink()
+        except OSError:
+            return False
+
+    @staticmethod
+    def _size_or_none(path: Path) -> Optional[int]:
+        try:
+            return path.stat().st_size
+        except OSError:
+            return None
+
+    def _group(self, incoming: Path) -> Tuple[Dict[Tuple[str, str], Dict[str, Path]], list, list]:
         """Every entry in the directory, sorted into candidate pairs or named
         as off-contract. Nothing is skipped silently."""
         mates: Dict[Tuple[str, str], Dict[str, Path]] = {}
         off_contract = []
+        linked = []
         for path in sorted(incoming.iterdir()):
+            if path.is_symlink():
+                linked.append(path.name)
+                continue
             if not path.is_file():
                 continue
             match = _FASTQ_NAME.match(path.name)
@@ -263,7 +340,7 @@ class FastqScanner:
                 continue
             key = (match.group("sample"), match.group("tag"))
             mates.setdefault(key, {})[match.group("read")] = path
-        return mates, off_contract
+        return mates, off_contract, linked
 
     def _sizes_held(self, *paths: Path) -> bool:
         """True only if EVERY mate was seen at this exact size on the previous
@@ -271,7 +348,7 @@ class FastqScanner:
         set is always deferred once."""
         for path in paths:
             previous = self._last_sizes.get(path)
-            if previous is None or previous != path.stat().st_size:
+            if previous is None or previous != self._size_or_none(path):
                 return False
         return True
 

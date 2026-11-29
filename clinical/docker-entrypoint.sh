@@ -4,7 +4,7 @@
 # Reads file-based secrets into the environment, then runs the command.
 #
 # WHY IT EXISTS. The clinical code reads its credentials from environment
-# variables (CLINICAL_DSN, CLINICAL_TOTP_SECRET_KEYS, ...) and was deliberately
+# variables (CLINICAL_DSN, CLINICAL_WEB_PASSWORD, ...) and was deliberately
 # not changed to read files. Docker and Compose deliver secrets as files under
 # /run/secrets, which keeps them out of `docker inspect`, out of the image and
 # out of the Compose file. This script is the whole adapter: for each variable
@@ -28,12 +28,56 @@ set -eu
 
 SECRET_VARIABLES="
 CLINICAL_DSN
+CLINICAL_WEB_DSN
+CLINICAL_AUTH_DSN
+CLINICAL_WORKER_DSN
 CLINICAL_BOOTSTRAP_DSN
 CLINICAL_APP_PASSWORD
 CLINICAL_RETENTION_PASSWORD
-CLINICAL_TOTP_SECRET_KEYS
+CLINICAL_WEB_PASSWORD
+CLINICAL_WORKER_PASSWORD
+CLINICAL_AUTH_PASSWORD
 CLINICAL_FIRST_ADMIN_PASSWORD
+CLINICAL_PLATFORM_DSN
+CLINICAL_PLATFORM_PASSWORD
 "
+
+# D-09 (two distinct custodians for key access). The TOTP secret-encryption key is NOT in the list above on purpose: it is never turned
+# into an environment variable. The service accepts it ONLY as two shares in two separately mounted files and reads them itself
+# (clinical/key_custody.py); these two variables hold PATHS, not values. The entrypoint refuses, before the service starts:
+#   * the old single-key form (CLINICAL_TOTP_SECRET_KEYS or CLINICAL_TOTP_SECRET_KEYS_FILE)          -> exit 64
+#   * exactly one of the two share variables                                                          -> exit 64
+#   * a share variable naming a file that is missing, unreadable or empty                             -> exit 66
+#   * both variables naming the same file                                                             -> exit 64
+# Whether the two files COMBINE to a valid key is checked by the service itself (it refuses to start, and /readyz fails by name).
+# Neither value nor content is ever printed.
+KEY_SHARE_VARIABLES="
+CLINICAL_TOTP_KEY_SHARE_A_FILE
+CLINICAL_TOTP_KEY_SHARE_B_FILE
+"
+
+if [ -n "${CLINICAL_TOTP_SECRET_KEYS:-}" ] || [ -n "${CLINICAL_TOTP_SECRET_KEYS_FILE:-}" ]; then
+    echo "clinical entrypoint: CLINICAL_TOTP_SECRET_KEYS / CLINICAL_TOTP_SECRET_KEYS_FILE is no longer accepted; supply the key as two shares (CLINICAL_TOTP_KEY_SHARE_A_FILE and CLINICAL_TOTP_KEY_SHARE_B_FILE)." >&2
+    exit 64
+fi
+share_count=0
+for share_var in $KEY_SHARE_VARIABLES; do
+    eval "share_path=\${$share_var:-}"
+    [ -n "$share_path" ] || continue
+    share_count=$((share_count + 1))
+    if [ ! -f "$share_path" ] || [ ! -r "$share_path" ] || [ ! -s "$share_path" ]; then
+        echo "clinical entrypoint: $share_var points at a file that is missing, unreadable or empty." >&2
+        exit 66
+    fi
+done
+if [ "$share_count" -eq 1 ]; then
+    echo "clinical entrypoint: exactly one of CLINICAL_TOTP_KEY_SHARE_A_FILE and CLINICAL_TOTP_KEY_SHARE_B_FILE is set; both shares are required." >&2
+    exit 64
+fi
+if [ "$share_count" -eq 2 ] && [ "$CLINICAL_TOTP_KEY_SHARE_A_FILE" = "$CLINICAL_TOTP_KEY_SHARE_B_FILE" ]; then
+    echo "clinical entrypoint: the two key share variables name the same file; the shares must be two separate files." >&2
+    exit 64
+fi
 
 for name in $SECRET_VARIABLES; do
     file_var="${name}_FILE"

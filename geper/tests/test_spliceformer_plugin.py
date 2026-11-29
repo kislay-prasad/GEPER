@@ -14,6 +14,8 @@ computation, error sanitization) runs for real and is what's actually
 under test.
 """
 
+import _fake_heavy_deps
+import pytest
 import unittest
 from unittest import mock
 
@@ -27,6 +29,16 @@ from pipeline.models.spliceformer_plugin import (
 )
 from utils.exceptions import ModelLoadError
 from utils.auto_install import PackageCheckStatus
+
+
+# TST-N12 (founder decision): the tests marked with this decorator need REAL torch tensor computation. When the fake torch
+# stub is active (the heavy dependencies are not installed, as in a bare local environment) they cannot exercise anything
+# real, so they are SKIPPED with a visible reason instead of failing. With real torch installed (CI) the condition is False and
+# every one of them runs. Only tests that fail under the stub carry it; the rest of each file runs in both environments.
+requires_real_torch = pytest.mark.skipif(
+    "torch" in _fake_heavy_deps.active_stubs(),
+    reason="needs real torch; the fake torch stub is active in this environment (TST-N12)",
+)
 
 
 class _FakeSpliceFormerModel:
@@ -97,6 +109,7 @@ class TestPrepareSequence(unittest.TestCase):
 
 
 class TestOneHotEncode(unittest.TestCase):
+    @requires_real_torch
     def test_known_bases_encode_correctly_on_plus_strand(self):
         tensor = SpliceFormerPlugin._one_hot_encode("ACGT", strand="+")
         self.assertEqual(tuple(tensor.shape), (4, 4))
@@ -112,11 +125,13 @@ class TestOneHotEncode(unittest.TestCase):
         ).T
         self.assertTrue(torch.equal(tensor, expected))
 
+    @requires_real_torch
     def test_n_and_unknown_bases_are_all_zero_column(self):
         tensor = SpliceFormerPlugin._one_hot_encode("ANXG", strand="+")
         self.assertTrue(torch.equal(tensor[:, 1], torch.zeros(4)))  # N
         self.assertTrue(torch.equal(tensor[:, 2], torch.zeros(4)))  # X (unknown)
 
+    @requires_real_torch
     def test_minus_strand_reverse_complements(self):
         # Official convention: reverse the sequence, then complement
         # (A<->T, C<->G) via the (5-code)%5 trick -- see _one_hot_encode's
@@ -125,6 +140,7 @@ class TestOneHotEncode(unittest.TestCase):
         minus = SpliceFormerPlugin._one_hot_encode("AACG", strand="-")
         self.assertTrue(torch.equal(plus, minus))
 
+    @requires_real_torch
     def test_shape_and_dtype(self):
         tensor = SpliceFormerPlugin._one_hot_encode("A" * 100, strand="+")
         self.assertEqual(tuple(tensor.shape), (4, 100))
@@ -139,6 +155,7 @@ class TestSpliceFormerInference(unittest.TestCase):
         instance.model = fake_model
         return instance
 
+    @requires_real_torch
     def test_identical_ref_and_alt_yields_no_significant_effect(self):
         instance = self._make_instance(_FakeSpliceFormerModel(ref_value=0.2, alt_value=0.2))
         result = instance._infer_impl("A" * 10, "A" * 10)
@@ -146,17 +163,20 @@ class TestSpliceFormerInference(unittest.TestCase):
         self.assertEqual(result["classification"], "no_significant_effect")
         self.assertEqual(result["confidence"], 0.0)
 
+    @requires_real_torch
     def test_large_delta_yields_large_effect_classification(self):
         instance = self._make_instance(_FakeSpliceFormerModel(ref_value=0.0, alt_value=0.9))
         result = instance._infer_impl("A" * 10, "T" * 10)
         self.assertAlmostEqual(result["score"], 0.9, places=5)
         self.assertEqual(result["classification"], "large_effect")
 
+    @requires_real_torch
     def test_moderate_delta_yields_moderate_effect_classification(self):
         instance = self._make_instance(_FakeSpliceFormerModel(ref_value=0.0, alt_value=0.3))
         result = instance._infer_impl("A" * 10, "T" * 10)
         self.assertEqual(result["classification"], "moderate_effect")
 
+    @requires_real_torch
     def test_details_report_creation_and_disruption_deltas_and_calibration_status(self):
         instance = self._make_instance(_FakeSpliceFormerModel(ref_value=0.0, alt_value=0.6))
         result = instance._infer_impl("A" * 10, "T" * 10)
@@ -166,6 +186,7 @@ class TestSpliceFormerInference(unittest.TestCase):
         self.assertAlmostEqual(details["donor_creation_delta"], 0.6, places=5)
         self.assertEqual(details["strand"], "+")
 
+    @requires_real_torch
     def test_predict_via_base_class_tags_meta_correctly(self):
         instance = self._make_instance(_FakeSpliceFormerModel(ref_value=0.0, alt_value=0.6))
         instance._loaded = True  # bypass load() since we set self.model manually
@@ -173,6 +194,7 @@ class TestSpliceFormerInference(unittest.TestCase):
         self.assertEqual(result["meta"]["model"], "spliceformer")
         self.assertIn("device", result["meta"])
 
+    @requires_real_torch
     def test_minus_strand_kwarg_is_forwarded_and_recorded(self):
         instance = self._make_instance(_FakeSpliceFormerModel(ref_value=0.0, alt_value=0.6))
         result = instance._infer_impl("A" * 10, "T" * 10, strand="-")
@@ -191,6 +213,7 @@ class TestSpliceFormerLoadImpl(unittest.TestCase):
         fake_cache_dir.__truediv__ = lambda self_, name: mock.Mock(is_file=mock.Mock(return_value=False))
         self.instance._weight_cache.ensure_dir.return_value = fake_cache_dir
 
+    @requires_real_torch
     def test_successful_load_downloads_checkpoint_and_calls_to_and_eval(self):
         fake_model = _FakeSpliceFormerModel(ref_value=0.0, alt_value=1.0)
         with (
@@ -208,6 +231,7 @@ class TestSpliceFormerLoadImpl(unittest.TestCase):
         self.assertEqual(fake_model.to_calls, ["cpu"])
         self.assertTrue(fake_model.eval_called)
 
+    @requires_real_torch
     def test_skips_download_when_checkpoint_already_cached(self):
         fake_model = _FakeSpliceFormerModel(ref_value=0.0, alt_value=1.0)
         cached_path = mock.Mock(is_file=mock.Mock(return_value=True))
@@ -225,6 +249,7 @@ class TestSpliceFormerLoadImpl(unittest.TestCase):
         mock_download.assert_not_called()
         mock_load_state.assert_called_once_with(fake_model, cached_path, "cpu")
 
+    @requires_real_torch
     def test_network_failure_is_sanitized(self):
         with (
             mock.patch(

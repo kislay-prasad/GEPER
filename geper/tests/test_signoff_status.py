@@ -28,6 +28,7 @@ import pytest
 
 from report.models import compute_content_hash
 from review import cli, signoff_status as st
+from tests.signing_helpers import sign as _signed_for_test
 
 ORG = uuid.uuid4()
 INTERP = uuid.uuid4()
@@ -111,7 +112,8 @@ def build_run(
             m["content_hash"] = "2" * 64
         elif manifest == "no_content_hash":
             m["content_hash"] = None
-        text = "{not json" if manifest == "garbage" else json.dumps(m)
+        # RPT-22: a manifest the tool would accept is SIGNED (with this test's own key); "garbage" stays unparseable on purpose.
+        text = "{not json" if manifest == "garbage" else json.dumps(_signed_for_test(m, str(run)))
         (run / "geper_signoff_manifest.json").write_text(text, encoding="utf-8")
     if audit:
         (run / "geper_signoff_audit.log").write_text(json.dumps({"action": "approved"}) + "\n", encoding="utf-8")
@@ -478,7 +480,9 @@ def test_output_never_contains_a_raw_hash_and_always_disclaims_binding(tmp_path,
 def test_output_does_not_claim_the_content_is_verified(tmp_path):
     run = build_run(tmp_path, **SIGNED)
     text = st.format_text(st.classify(LINK_IDS, server("approved", approver=ME), local_of(run), ME)).lower()
-    assert "verified" not in text.replace("not verified", "")
+    # RPT-22 added one TRUE line about the MANIFEST ("manifest signature: verified (key ...)"); it says nothing about the content, so it
+    # is removed before the check, which is still that the content-binding statement never claims verification here.
+    assert "verified" not in text.replace("not verified", "").replace("manifest signature: verified", "")
 
 
 def test_hold_is_stated_in_the_text_and_the_json(tmp_path):
@@ -588,7 +592,7 @@ def test_a_manifest_missing_the_report_or_approver_it_must_name_is_not_consisten
     path = run / "geper_signoff_manifest.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
     del manifest["clinical"][missing]
-    path.write_text(json.dumps(manifest), encoding="utf-8")
+    path.write_text(json.dumps(_signed_for_test(manifest, str(run))), encoding="utf-8")  # RPT-22: re-signed (see signing_helpers)
     result = st.classify(LINK_IDS, server("approved", approver=ME), local_of(run), ME)
     assert (result.group, result.code) == ("INVESTIGATE", "MANIFEST_NOT_LINKED_TO_THIS_REPORT")
 
@@ -749,7 +753,7 @@ def _edit_manifest_clinical(run, edit):
     path = run / "geper_signoff_manifest.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
     edit(manifest["clinical"])
-    path.write_text(json.dumps(manifest), encoding="utf-8")
+    path.write_text(json.dumps(_signed_for_test(manifest, str(run))), encoding="utf-8")  # RPT-22: re-signed, see signing_helpers
 
 
 @pytest.mark.parametrize("state", ["approved", "released"])

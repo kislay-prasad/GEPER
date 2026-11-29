@@ -34,7 +34,7 @@ from api import exception_retry_worker, submission_worker
 def _fake_clinical_data_access():
     """A stand-in for the `clinical.data_access` module (see below)."""
     module = types.ModuleType("clinical.data_access")
-    module.DataAccess = lambda connection: object()
+    module.DataAccess = lambda connection, **_: object()  # the real class also takes tenant_mode (DATA-11 cutover)
     return module
 
 

@@ -27,6 +27,7 @@ from report.clinical_report_builder import (
     _consent_timestamp,
     _consent_value_label,
     _offline_sources_caveat_text,
+    unanalysed_records_caveat_text,
     _variant_hgvs_or_locus,
     _variant_reviewer_flags,
     variant_allele_fraction_text,
@@ -397,6 +398,9 @@ class ReportGenerator:
         offline_caveat = _offline_sources_caveat_text(json_document)
         if offline_caveat:
             attention.append(offline_caveat)
+        unanalysed_caveat = unanalysed_records_caveat_text(json_document)
+        if unanalysed_caveat:
+            attention.append(unanalysed_caveat)
 
         if attention:
             lines.extend(f"- **!** {item}" for item in attention)

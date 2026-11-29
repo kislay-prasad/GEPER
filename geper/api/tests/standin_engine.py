@@ -19,7 +19,12 @@ WHAT IT HONOURS, AND HOW THAT IS KEPT HONEST
 BEHAVIOUR is chosen with environment variables (inherited through `spawn_tracked`):
   STANDIN_MODE  success (default) | exit1 | exit130 | no_output | malformed_json | empty_object | hang | slow |
                 rendezvous | fail_once | partial_fail | incomplete | count_mismatch | claims_review | wrong_vcf |
-                variants_not_a_list | modify_vcf | replace_vcf | delete_vcf
+                variants_not_a_list | modify_vcf | replace_vcf | delete_vcf | degraded | degraded_exit0 |
+                real_writer | real_writer_checkpoint
+  (real_writer writes the document with the REAL report/json_builder.py writer; real_writer_checkpoint is the same with
+   `run_complete` left unset, a mid-run checkpoint: TST-N10, see test_stab_engine_real_writer_handoff.py)
+  (degraded writes a complete document whose `run_status` is "degraded" and exits 3, as geper/main.py does for a run that
+   finished with a required source offline or a failed variant; degraded_exit0 writes the same document and exits 0)
   (modify_vcf appends a line to --vcf, replace_vcf swaps another file in under the same name, delete_vcf removes it;
    each then writes a perfectly valid result, so only the worker's post-run check can catch it)
   STANDIN_LOG   a file; one JSON line per invocation (argv, mode, pid) is appended BEFORE any work, so a test can count
@@ -167,7 +172,8 @@ def _log_invocation(mode: str) -> int:
     if not path:
         return 1
     with open(path, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"argv": sys.argv[1:], "mode": mode, "pid": os.getpid()}) + "\n")
+        # "environ": what this process was actually started with, for the OPS-N01 test (no credential reaches the engine)
+        fh.write(json.dumps({"argv": sys.argv[1:], "mode": mode, "pid": os.getpid(), "environ": dict(os.environ)}) + "\n")
     with open(path, "r", encoding="utf-8") as fh:
         return sum(1 for _ in fh)
 
@@ -194,6 +200,44 @@ def main() -> int:
     if mode == "exit130":
         sys.stderr.write("Interrupted by user.\n")
         return 130
+    if mode in ("degraded", "degraded_exit0"):
+        document = _success_document(args)
+        document["run_status"] = {
+            "status": "degraded",
+            "reasons": ["required_service_offline:Ensembl", "variants_failed"],
+            "exit_code": 3,
+        }
+        _write_results(args.output_dir, json.dumps(document))
+        if mode == "degraded":
+            sys.stderr.write("GEPER run finished DEGRADED -> exit code 3\n")
+            return 3
+        return 0
+    if mode in ("real_writer", "real_writer_checkpoint"):
+        # TST-N10: the document is written by the REAL writer, report/json_builder.py::JSONResultBuilder, the code
+        # `pipeline/orchestrator.py` uses to write geper_results.json, instead of by this file's own dict. Nothing else of the
+        # engine runs. `real_writer_checkpoint` leaves `run_complete` unset, which is what the engine's periodic checkpoint
+        # (a run that died part-way) looks like.
+        sys.path.insert(0, str(REAL_MAIN.parent))
+        from report.json_builder import JSONResultBuilder
+
+        parsed = _vcf_variants(args.vcf)
+        qc_metrics = None
+        if getattr(args, "qc_metrics_json", None):
+            with open(args.qc_metrics_json, "r", encoding="utf-8") as fh:
+                qc_metrics = json.load(fh)
+        builder = JSONResultBuilder(
+            input_vcf_path=args.vcf,
+            assembly=args.assembly,
+            vcf_samples=parsed["vcf_samples"],
+            code_version="standin-real-writer",
+            qc_metrics=qc_metrics,
+        )
+        for entry in parsed["variants"]:
+            builder.add_variant_result(entry)
+        builder.run_complete = mode == "real_writer"
+        os.makedirs(args.output_dir, exist_ok=True)
+        builder.write(os.path.join(args.output_dir, "geper_results.json"))
+        return 0
     if mode == "no_output":
         return 0
     if mode == "malformed_json":
@@ -240,6 +284,8 @@ def main() -> int:
     if mode == "hang":
         # a heartbeat a test can watch: it stops changing the moment this process is really gone
         heartbeat = os.environ.get("STANDIN_HEARTBEAT")
+        if heartbeat:  # TST-N14: the pid, so a test can wait for "this process no longer exists" instead of sleeping
+            Path(heartbeat + ".pid").write_text(str(os.getpid()), encoding="utf-8")
         deadline = time.monotonic() + 300
         while time.monotonic() < deadline:
             if heartbeat:

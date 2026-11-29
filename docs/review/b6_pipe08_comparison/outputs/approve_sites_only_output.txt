@@ -1,0 +1,4 @@
+live engine result, sites-only VCF (no sample column): vcf_samples = [] | run_complete = True | assembly = GRCh37
+structural_completeness_problems: ['sample_identity_missing']
+approve() -> SignoffError : This run cannot be signed off: it is not a complete engine result (sample_identity_missing). A report is never signed from a run that did not finish, that names no reference build or no sample, or whose variant list is inconsistent. Re-run the pipeline to completion and review that run. Nothing has been changed.
+files in the run directory after the refused approve(): ['geper_report.md', 'geper_report_full.pdf', 'geper_report_short.pdf', 'geper_results.json']

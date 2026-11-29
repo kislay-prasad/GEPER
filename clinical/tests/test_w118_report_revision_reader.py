@@ -122,6 +122,11 @@ def _admin_session(dao, conn, org_id, email, name):
             "VALUES (%s, %s, 'Lab technician', %s, %s)",
             (user_id, org_id, user_id, T0),
         )
+        cur.execute(
+            "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
+            "VALUES (%s, %s, 'Interpreter', %s, %s)",
+            (user_id, org_id, user_id, T0),
+        )
         # w129 phase B: create_amendment now requires Approver. This file's
         # subject is the REVISION READER, not authority: it approves by raw
         # UPDATE (see _approve below) and only needs amendments to exist.

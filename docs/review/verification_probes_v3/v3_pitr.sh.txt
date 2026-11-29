@@ -1,0 +1,87 @@
+#!/bin/bash
+# Physical base backup + WAL archive + point-in-time recovery on a SEPARATE scratch PG16 cluster (primary 54370, recovered copy 54371)
+. /tmp/claude-0/-home-user-GEPER/8416f4ea-02fc-517a-b82d-6729309942d3/scratchpad/verify/v3/env.sh
+export PGPASSWORD=stabpw16; B=/usr/lib/postgresql/16/bin; R=/tmp/v3_run; A=$R/archive; PR=$R/pitr_primary; BASE=$R/pitr_base; REC=$R/pitr_recovered
+rm -rf $A $PR $BASE $REC; mkdir -p $A; chown postgres:postgres $A
+as_pg(){ runuser -u postgres -- "$@"; }
+now(){ date +%s.%N; }
+echo "### initdb + start primary (wal_level=replica, archive_mode=on, track_commit_timestamp=on)"
+as_pg $B/initdb -D $PR -U postgres --pwfile=$R/pw -A scram-sha-256 -E UTF8 --locale=C.UTF-8 > $R/pitr.initdb.log 2>&1
+cat >> $PR/postgresql.conf <<CONF
+wal_level = replica
+archive_mode = on
+archive_command = 'test ! -f $A/%f && cp %p $A/%f'
+max_wal_senders = 4
+track_commit_timestamp = on
+listen_addresses = '127.0.0.1'
+port = 54370
+unix_socket_directories = '$R'
+CONF
+as_pg $B/pg_ctl -D $PR -l $R/pitr_primary.log -w start | tail -1
+H="-h 127.0.0.1 -p 54370 -U postgres"
+echo "### load the realistic clinical database (roles from pg_dumpall --globals-only, then the pg_restore of the dump)"
+psql $H -d postgres -v ON_ERROR_STOP=1 -q -f $V3/bk/globals.sql 2>&1 | grep -v "already exists" | head -2
+psql $H -qc "CREATE DATABASE v3_pitr"
+$B/pg_restore $H -d v3_pitr --exit-on-error $V3/bk/src.dump; echo "restore exit $?"
+psql $H -d v3_pitr -v ON_ERROR_STOP=1 -q <<'SQL'
+SELECT format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC, clinical_app, clinical_retention', current_database()) \gexec
+SQL
+echo "migrate --verify on the primary after the documented step 4 (exit): $(CLINICAL_BOOTSTRAP_DSN=postgresql://postgres:stabpw16@127.0.0.1:54370/v3_pitr $PY -m clinical.migrate --verify >/dev/null 2>&1; echo $?)"
+psql $H -d v3_pitr -qc "CREATE TABLE public.v3_marks(id serial primary key, batch text not null, at timestamptz not null default clock_timestamp())"
+CNT_BEFORE=$($PY $V3/snap.py "postgresql://postgres:stabpw16@127.0.0.1:54370/v3_pitr" $V3/bk/snap_pitr_primary.json | tail -1); echo "$CNT_BEFORE"
+psql $H -d postgres -qc "CHECKPOINT"
+echo "### pg_basebackup (-X stream, fast checkpoint)"
+s=$(now); as_pg $B/pg_basebackup -h 127.0.0.1 -p 54370 -U postgres -D $BASE -Fp -X stream -c fast -P -v 2>&1 | tail -2; e=$(now); printf "basebackup elapsed %.2fs\n" $(echo "$e-$s"|bc); du -sh $BASE | sed 's/^/size /'
+as_pg $B/pg_verifybackup $BASE 2>&1 | tail -1
+echo "### workload: batch A (100 single-row transactions), then T, then batch B (100) + a destructive DELETE of 50 batch-A rows"
+for i in $(seq 1 100); do psql $H -d v3_pitr -qAtc "insert into v3_marks(batch) values ('A')"; done
+T=$(psql $H -d v3_pitr -Atc "select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD HH24:MI:SS.US')||'+00'")
+echo "TARGET TIME T (after the last batch-A commit, before any batch-B commit) = $T"
+sleep 2
+for i in $(seq 1 100); do psql $H -d v3_pitr -qAtc "insert into v3_marks(batch) values ('B')"; done
+psql $H -d v3_pitr -qAtc "delete from v3_marks where batch='A' and id <= 50"
+psql $H -d v3_pitr -Atc "select 'primary final state: ' || (select count(*) filter (where batch='A') from v3_marks) || ' A rows, ' || (select count(*) filter (where batch='B') from v3_marks) || ' B rows'"
+MID=$(psql $H -d v3_pitr -Atc "select to_char(at at time zone 'UTC','YYYY-MM-DD HH24:MI:SS.US')||'+00' from v3_marks where batch='B' order by id offset 36 limit 1")
+echo "MID-BATCH-B TARGET (the clock_timestamp stored in the 37th B row; the row's commit follows it by microseconds) = $MID"
+psql $H -d postgres -qc "SELECT pg_switch_wal()" >/dev/null; sleep 3; psql $H -d postgres -qc "SELECT pg_switch_wal()" >/dev/null; sleep 3
+echo "archived WAL segments: $(ls $A | wc -l), $(du -sh $A | cut -f1)"; psql $H -d postgres -Atc "select 'pg_stat_archiver: archived_count='||archived_count||' failed_count='||failed_count from pg_stat_archiver"
+recover(){ # name target [inclusive]
+  name=$1; target=$2; incl=${3:-on}; D=$R/pitr_rec_$name; rm -rf $D; cp -a $BASE $D; chown -R postgres:postgres $D; chmod 700 $D
+  cat >> $D/postgresql.conf <<CONF
+port = 54371
+unix_socket_directories = '$R'
+archive_mode = off
+restore_command = 'cp $A/%f %p'
+recovery_target_time = '$target'
+recovery_target_inclusive = $incl
+recovery_target_action = 'promote'
+CONF
+  touch $D/recovery.signal; rm -f $D/postmaster.pid
+  s=$(now); as_pg $B/pg_ctl -D $D -l $R/pitr_rec_$name.log -w -t 120 start | tail -1; e=$(now); printf "  [%s] recovery+start elapsed %.2fs\n" $name $(echo "$e-$s"|bc)
+  grep -E "recovery stopping|last completed transaction|redo done|consistent recovery state|archive recovery complete|selected new timeline" $R/pitr_rec_$name.log | sed 's/^/    log: /' | cut -c1-200
+  RH="-h 127.0.0.1 -p 54371 -U postgres"
+  psql $RH -d v3_pitr -Atc "select '  [$name] A rows='||count(*) filter (where batch='A')||' B rows='||count(*) filter (where batch='B')||' A ids 1..50 present='||count(*) filter (where batch='A' and id<=50) from v3_marks"
+  psql $RH -d v3_pitr -Atc "select '  [$name] is in recovery: '||pg_is_in_recovery()"
+}
+echo "### RECOVERY 1: recovery_target_time = T (expect exactly 100 A rows incl. the 50 later deleted, 0 B rows)"; recover T "$T"
+$PY $V3/snap.py "postgresql://postgres:stabpw16@127.0.0.1:54371/v3_pitr" $V3/bk/snap_pitr_rec1.json | tail -1
+echo "  clinical tables vs primary-before-workload snapshot:"; $PY $V3/snapdiff.py $V3/bk/snap_pitr_primary.json $V3/bk/snap_pitr_rec1.json server_version | grep -vE "^same" | sed 's/^/    /'
+echo "  roles present in the physically recovered cluster (not in a logical dump): $(psql -h 127.0.0.1 -p 54371 -U postgres -d postgres -Atc "select string_agg(rolname, ',' order by rolname) from pg_roles where rolname like 'clinical%'")"
+echo "  migrate --verify on the PITR-recovered database:"; CLINICAL_BOOTSTRAP_DSN=postgresql://postgres:stabpw16@127.0.0.1:54371/v3_pitr $PY -m clinical.migrate --verify 2>&1 | grep -E "verdict|version" | sed 's/^/    /'; CLINICAL_BOOTSTRAP_DSN=postgresql://postgres:stabpw16@127.0.0.1:54371/v3_pitr $PY -m clinical.migrate --verify >/dev/null 2>&1; echo "    verify exit: $?"
+as_pg $B/pg_ctl -D $R/pitr_rec_T -m fast stop | tail -1
+echo "### RECOVERY 2: target in the middle of batch B (rows committed up to that instant exist, later ones do not)"; recover MID "$MID" off
+psql -h 127.0.0.1 -p 54371 -U postgres -d v3_pitr -Atc "select '  [MID] B rows='||count(*)||' ; expected 36 or 37 by the target (exclusive of the 37th row at target-time as the stored clock_timestamp precedes its commit): max B id commit-ts '||max(pg_xact_commit_timestamp(xmin))::text from v3_marks where batch='B'"
+psql -h 127.0.0.1 -p 54371 -U postgres -d v3_pitr -Atc "select '  [MID] all surviving rows committed before target: '||bool_and(pg_xact_commit_timestamp(xmin) <= '$MID'::timestamptz) from v3_marks where batch='B'"
+psql -h 127.0.0.1 -p 54371 -U postgres -d v3_pitr -Atc "select '  [MID] A ids 1..50 deleted? (delete happened after the target, so they must be PRESENT): '||count(*) from v3_marks where batch='A' and id<=50"
+as_pg $B/pg_ctl -D $R/pitr_rec_MID -m fast stop | tail -1
+echo "### RECOVERY 3 (negative control): restore_command pointing at an empty archive must fail loudly, not silently start"
+D=$R/pitr_rec_bad; rm -rf $D; cp -a $BASE $D; chown -R postgres:postgres $D; chmod 700 $D; rm -f $D/postmaster.pid
+cat >> $D/postgresql.conf <<CONF
+port = 54371
+unix_socket_directories = '$R'
+archive_mode = off
+restore_command = 'cp $R/nonexistent_archive/%f %p'
+recovery_target_time = '$T'
+recovery_target_action = 'promote'
+CONF
+touch $D/recovery.signal; as_pg $B/pg_ctl -D $D -l $R/pitr_rec_bad.log -w -t 30 start 2>&1 | tail -2 | sed 's/^/  /'; grep -E "FATAL|could not|recovery ended before configured recovery target" $R/pitr_rec_bad.log | head -3 | sed 's/^/  log: /' | cut -c1-200

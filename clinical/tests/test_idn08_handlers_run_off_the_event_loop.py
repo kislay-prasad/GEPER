@@ -1,0 +1,192 @@
+"""
+clinical/tests/test_idn08_handlers_run_off_the_event_loop.py
+────────────────────────────────────────────────────────────
+
+IDN-08. Every route handler used to be `async def` but called blocking psycopg and bcrypt directly, so one slow call (a
+bcrypt verify takes ~0.3 s at cost 12) stopped the whole event loop: with one uvicorn worker a single anonymous login
+client made `/healthz` ~130x slower. The handlers are now plain `def`, which FastAPI runs in its thread pool.
+
+WHAT IS TESTED
+  * structurally: the only coroutine endpoints left are `/` and `/healthz` (they touch nothing); every other served route
+    is a plain function (so `/readyz`, which opens a database connection, is off the loop too), and no endpoint module
+    contains `await`;
+  * the route census is unchanged: the same (path, method) set is still served, with the same dependencies;
+  * dynamically: a handler really runs with NO running event loop in its thread (it would have one if it were still
+    `async def`);
+  * concurrency: eight accounts hit concurrently from eight threads keep exact failed-attempt counters and exactly one
+    `login_failed` row per refusal, with no 5xx, so running handlers on pool threads did not break per-request state.
+
+WHAT IS NOT TESTED HERE: latency. The measured thresholds (healthz p99 < 25 ms at 4 clients and < 100 ms at 16, login
+throughput >= 2.5x the single-client rate) are checked by `clinical/tests/idn08_load_harness.py`, an opt-in script that
+needs a throwaway database and a running server.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import inspect
+import pathlib
+import threading
+
+from clinical.tests import test_w136_trends_retraction as _w136
+from clinical.tests.test_w136_trends_retraction import PASSWORD, STAFF_COOKIE, _staff_login  # noqa: F401
+
+client = _w136.client
+clinical_dsn = _w136.clinical_dsn
+conn = _w136.conn
+dao = _w136.dao
+reset_the_login_throttle = _w136.reset_the_login_throttle
+world = _w136.world
+
+CLINICAL = pathlib.Path(__file__).resolve().parent.parent
+ENDPOINT_MODULES = [
+    "admin_endpoints",
+    "auth_endpoints",
+    "clinic_endpoints",
+    "endpoints",
+    "genome_endpoints",
+    "onboarding_endpoints",  # HOSPITAL ONBOARDING (migration 0024, WP4): the Administrator's invitation routes, plain functions like the rest
+    "portal_endpoints",
+    "review_endpoints",
+    "workflow_endpoints",
+]
+# The coroutine endpoints that are allowed to remain: they read nothing and write nothing.
+ALLOWED_ASYNC_PATHS = {"/", "/healthz"}
+
+
+def _routes(application):
+    """Every served (path, methods, endpoint) of the FastAPI app, with included routers flattened."""
+    found = []
+    for route in application.routes:
+        endpoint = getattr(route, "endpoint", None)
+        if endpoint is not None and getattr(route, "methods", None):
+            found.append((route.path, tuple(sorted(route.methods)), endpoint))
+    return found
+
+
+class TestStructure:
+    def test_the_only_coroutine_endpoints_are_the_two_that_touch_nothing(self):
+        from clinical.app import app
+
+        coroutine_paths = {path for path, _m, endpoint in _routes(app) if inspect.iscoroutinefunction(endpoint)}
+        assert coroutine_paths <= ALLOWED_ASYNC_PATHS, (
+            f"{sorted(coroutine_paths - ALLOWED_ASYNC_PATHS)} are `async def` again: a handler that calls the database or "
+            "bcrypt from the event loop stalls the whole service (IDN-08)"
+        )
+        assert (
+            "/healthz" in coroutine_paths
+        )  # liveness is deliberately on the loop: it must answer even when the pool is busy
+
+    def test_readyz_runs_off_the_loop(self):
+        from clinical.app import app
+
+        endpoint = next(e for p, _m, e in _routes(app) if p == "/readyz")
+        assert not inspect.iscoroutinefunction(endpoint)
+
+    def test_no_endpoint_module_awaits_anything_or_defines_an_async_function(self):
+        for name in ENDPOINT_MODULES:
+            tree = ast.parse((CLINICAL / f"{name}.py").read_text(encoding="utf-8"))
+            offenders = [n.name for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef)]
+            awaits = [n for n in ast.walk(tree) if isinstance(n, (ast.Await, ast.AsyncWith, ast.AsyncFor))]
+            assert not offenders and not awaits, f"{name}: async functions {offenders}, awaits {len(awaits)}"
+
+    def test_eighty_handlers_are_plain_functions(self):
+        count = 0
+        for name in ENDPOINT_MODULES:
+            tree = ast.parse((CLINICAL / f"{name}.py").read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef) and any(
+                    isinstance(d, ast.Call)
+                    and isinstance(d.func, ast.Attribute)
+                    and ast.unparse(d.func.value)
+                    in {"router", "session_router", "clinic_genome_router", "portal_genome_router", "_token_router"}
+                    for d in node.decorator_list
+                ):
+                    count += 1
+        # 67 from the overnight sprint (RPT-06/21/11/01): nine more review handlers; 75 with RPT-04/RPT-01 (eight more); 80 with D-07
+        # (four legal-hold routes and the reconciliation route).
+        # 82 with AUTH-15 (mandatory second factor): the two enrolment routes on `auth_endpoints.py` (begin, complete). The three
+        # recovery/enrolment-code routes are on `credential_endpoints.py`'s `admin_router`, which this census does not count.
+        # 83 with RPT-13: the audit-only read path `GET /review/reports/{id}/retracted-final-report/{kind}` on `review_endpoints.py`.
+        # 95 decorated handlers with HOSPITAL ONBOARDING (migration 0024, WP4; extended, never loosened): `PATCH /admin/organisation` (+1 on `admin_endpoints.py`), the eight
+        # routes of `onboarding_endpoints.py` (it joins ENDPOINT_MODULES above: invite, list, revoke, resend, password-reset invitation, identity,
+        # directory, activity), and the four token routes of `auth_endpoints.py` (`/auth/activate/*`, `/auth/password-reset/complete`), which sit on the
+        # route-class router `_token_router` that is merged into `router` (so `_token_router` joins the decorator names counted here). `PATCH /admin/organisation` is registered with `add_api_route` (a route class of its own), so the decorator census sees 95 and not 96: 94 decorated handlers + that one, which the route census above (`test_w132_structural_guards`) counts.
+        # The route CLASS they use (`clinical/route_classes.py`) is a coroutine wrapper and therefore lives OUTSIDE every endpoint module.
+        assert count == 95, f"the census of route handlers changed: {count} (was 95)"
+
+
+class TestTheHandlerReallyRunsOffTheLoop:
+    def test_the_login_handler_has_no_running_event_loop_in_its_thread(self, client, dao, world, monkeypatch):
+        from clinical.data_access import DataAccess
+
+        org = world["a"]
+        seen = {}
+        real_login = DataAccess.login
+
+        def spy(self, *args, **kwargs):
+            try:
+                asyncio.get_running_loop()
+                seen["loop"] = True
+            except RuntimeError:
+                seen["loop"] = False
+            seen["thread"] = threading.current_thread().name
+            return real_login(self, *args, **kwargs)
+
+        monkeypatch.setattr(DataAccess, "login", spy)
+        response = client.post(
+            "/auth/login", json={"email": org["staff_email"], "org_id": str(org["org_id"]), "password": PASSWORD}
+        )
+        assert response.status_code == 204, response.text
+        assert seen["loop"] is False, "the handler ran ON the event loop (async def): IDN-08 is not fixed"
+
+
+class TestConcurrencyKeepsPerRequestState:
+    def test_concurrent_refusals_on_eight_accounts_keep_exact_counters_and_one_row_each(
+        self, dao, conn, world, clinical_dsn
+    ):
+        import psycopg
+        from fastapi.testclient import TestClient
+
+        from clinical.app import app
+
+        org = world["a"]
+        emails = [f"concurrent{i}@a.example" for i in range(8)]
+        for email in emails:
+            dao.create_user(org["org_id"], email, PASSWORD)
+        conn.commit()
+        rounds = 3
+        statuses = []
+        lock = threading.Lock()
+
+        def hammer(email):
+            threaded_client = TestClient(app, client=(f"203.0.113.{hash(email) % 200 + 1}", 40000))
+            for _ in range(rounds):
+                response = threaded_client.post(
+                    "/auth/login", json={"email": email, "org_id": str(org["org_id"]), "password": "definitely wrong"}
+                )
+                with lock:
+                    statuses.append(response.status_code)
+
+        threads = [threading.Thread(target=hammer, args=(email,)) for email in emails]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        assert statuses == [401] * (8 * rounds), sorted(set(statuses))
+        with psycopg.connect(clinical_dsn) as check:
+            with check.cursor() as cur:
+                cur.execute(
+                    "SELECT email, failed_login_attempts FROM users WHERE org_id = %s AND email = ANY(%s) ORDER BY email",
+                    (org["org_id"], emails),
+                )
+                counters = dict(cur.fetchall())
+                cur.execute(
+                    "SELECT count(*) FROM audit_log WHERE org_id = %s AND action = 'login_failed' AND details::text LIKE '%%concurrent%%'",
+                    (org["org_id"],),
+                )
+                rows = cur.fetchone()[0]
+        assert counters == {email: rounds for email in emails}
+        assert rows == 8 * rounds

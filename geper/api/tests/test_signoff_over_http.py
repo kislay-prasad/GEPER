@@ -41,8 +41,12 @@ from clinical.data_access import (
     SessionExpired,
 )
 from review import signoff as s
+from review.report_binding import document_binding_sha256
 from review.clinical_http import ClinicalServiceError, ClinicalWriteOutcomeUnknown, HttpClinicalDataAccess
 from utils.exceptions import SignoffError
+
+# RPT-01: a sign-off presents the hash of the document it was prepared from; the fixture stores the same document the run directory holds.
+DOC_SHA = document_binding_sha256(_base._make_document())
 
 dao = _base.dao
 service = _http.service
@@ -51,6 +55,8 @@ _no_database = _http._no_database
 clinical = _base.clinical
 run_dir = _base.run_dir
 linked_run_dir = _base.linked_run_dir
+draft_linked_run_dir = _base.draft_linked_run_dir
+preparer_creds = _base.preparer_creds
 creds = _base.creds
 
 _report_row = _base._report_row
@@ -106,8 +112,9 @@ class TestApproveOverHttp:
         assert state == "approved" and approved_at is not None and content_hash is not None
         assert approver_id == clinical["signatory"].user_id
         claims = _claims(clinical_conn, clinical["report_id"])
-        assert len(claims) == 1 and claims[0][0] == "sole_signatory" and claims[0][4] == REASON
-        assert claims[0][3] == clinical["signatory"].user_id
+        # Two-person approval: the concurrence is the PREPARER's (recorded by `prepare`, in the fixture), never the approver's.
+        assert len(claims) == 1 and claims[0][0] == "sole_signatory" and claims[0][4] == _base.PREPARER_REASON
+        assert claims[0][3] == clinical["interpreter_only"].user_id != approver_id
 
         document = _document(linked_run_dir)
         assert document["review_status"] == "reviewed"
@@ -126,19 +133,22 @@ class TestApproveOverHttp:
         rows = _audit(clinical_conn, APPROVAL_AUDIT)
         by_action = {action: (user, org, outcome) for action, user, org, outcome in rows if outcome == "success"}
         assert set(by_action) == set(APPROVAL_AUDIT)
-        for user, org, _outcome in by_action.values():
-            assert user == clinical["signatory"].user_id and org == clinical["org_id"]
+        # The preparer (Interpreter) recorded the concurrence and the submission; a DIFFERENT person approved.
+        for action, (user, org, _outcome) in by_action.items():
+            expected = clinical["signatory"] if action == "report_approved" else clinical["interpreter_only"]
+            assert user == expected.user_id and org == clinical["org_id"], action
 
     def test_the_effect_is_the_same_as_the_direct_path(
         self, linked_run_dir, clinical, clinical_conn, service, creds, monkeypatch
     ):
         """The comparable facts agree with the literals test_signoff_clinical_link.py pins for the direct path: the
-        approval is a `sole_signatory` claim with the stated reason by the session user, on a report now 'approved'."""
+        concurrence is the PREPARER's `sole_signatory` claim with the stated reason, on a report now 'approved' by
+        somebody else."""
         _wire(monkeypatch, service)
         s.approve(linked_run_dir, clinical_credentials=creds, clinical_reason=REASON, clinical_url=URL)
         assert _report_row(clinical_conn, clinical["report_id"])[0] == "approved"
         claims = [(c[0], c[1], c[2], c[3], c[4]) for c in _claims(clinical_conn, clinical["report_id"])]
-        assert claims == [("sole_signatory", None, None, clinical["signatory"].user_id, REASON)]
+        assert claims == [("sole_signatory", None, None, clinical["interpreter_only"].user_id, _base.PREPARER_REASON)]
 
     def test_without_credentials_nothing_changes(self, linked_run_dir, clinical, clinical_conn, service, monkeypatch):
         _wire(monkeypatch, service)
@@ -146,7 +156,7 @@ class TestApproveOverHttp:
         with pytest.raises(SignoffError, match="authenticated person"):
             s.approve(linked_run_dir, clinical_reason=REASON, clinical_url=URL)
         assert _directory_state(linked_run_dir) == before
-        assert _report_row(clinical_conn, clinical["report_id"])[0] == "draft"
+        assert _report_row(clinical_conn, clinical["report_id"])[0] == "under_review"
 
     def test_without_a_service_address_it_is_refused_and_does_not_look_for_a_database(
         self, linked_run_dir, clinical, clinical_conn, service, creds, monkeypatch
@@ -158,7 +168,7 @@ class TestApproveOverHttp:
         with pytest.raises(SignoffError, match="never connects to the database"):
             s.approve(linked_run_dir, clinical_credentials=creds, clinical_reason=REASON)
         assert _directory_state(linked_run_dir) == before
-        assert _report_row(clinical_conn, clinical["report_id"])[0] == "draft"
+        assert _report_row(clinical_conn, clinical["report_id"])[0] == "under_review"
 
     def test_a_wrong_password_is_refused_and_nothing_changes(
         self, linked_run_dir, clinical, clinical_conn, service, monkeypatch
@@ -169,15 +179,14 @@ class TestApproveOverHttp:
         with pytest.raises(AuthenticationError):
             s.approve(linked_run_dir, clinical_credentials=bad, clinical_reason=REASON, clinical_url=URL)
         assert _directory_state(linked_run_dir) == before
-        assert _report_row(clinical_conn, clinical["report_id"])[0] == "draft"
-        assert _claims(clinical_conn, clinical["report_id"]) == []
+        assert _report_row(clinical_conn, clinical["report_id"])[0] == "under_review"
+        assert len(_claims(clinical_conn, clinical["report_id"])) == 1  # the preparer's; the refused approve added none
 
     def test_a_signatory_without_the_approver_role_is_refused_at_approval_and_no_file_is_written(
         self, linked_run_dir, clinical, clinical_conn, service, monkeypatch
     ):
-        """The Interpreter-only account may record the concurrence and submit (the Interpreter's acts) but is refused at
-        approval by the domain's own role gate. That is the SAME partial progress the direct path makes; what matters
-        is the refusal and that no signed file exists."""
+        """The Interpreter-only account is refused at approval by the domain's own role gate (the preparation was done
+        by `prepare`, an Interpreter's act). What matters is the refusal and that no signed file exists."""
         _wire(monkeypatch, service)
         before = _directory_state(linked_run_dir)
         with pytest.raises(AuthorizationError):
@@ -207,8 +216,8 @@ class TestApproveOverHttp:
                 clinical_url=URL,
             )
         assert _directory_state(linked_run_dir) == before
-        assert _claims(clinical_conn, clinical["report_id"]) == []
-        assert _report_row(clinical_conn, clinical["report_id"])[0] == "draft"
+        assert len(_claims(clinical_conn, clinical["report_id"])) == 1
+        assert _report_row(clinical_conn, clinical["report_id"])[0] == "under_review"
 
     def test_a_link_naming_another_organisations_report_changes_nothing_anywhere(
         self, linked_run_dir, clinical, clinical_conn, service, creds, dao, monkeypatch
@@ -222,9 +231,10 @@ class TestApproveOverHttp:
         with pytest.raises(SignoffError):
             s.approve(linked_run_dir, clinical_credentials=creds, clinical_reason=REASON, clinical_url=URL)
         assert _directory_state(linked_run_dir) == before
-        for report_id in (other["report_id"], clinical["report_id"]):
-            assert _claims(clinical_conn, report_id) == []
-            assert _report_row(clinical_conn, report_id)[0] == "draft"
+        assert _claims(clinical_conn, other["report_id"]) == []
+        assert _report_row(clinical_conn, other["report_id"])[0] == "draft"
+        assert len(_claims(clinical_conn, clinical["report_id"])) == 1  # ours: only the preparer's concurrence
+        assert _report_row(clinical_conn, clinical["report_id"])[0] == "under_review"
 
     def test_a_report_that_is_not_that_interpretations_changes_nothing(
         self, linked_run_dir, clinical, clinical_conn, service, creds, dao, monkeypatch
@@ -237,7 +247,7 @@ class TestApproveOverHttp:
         with pytest.raises(SignoffError, match="interpretation"):
             s.approve(linked_run_dir, clinical_credentials=creds, clinical_reason=REASON, clinical_url=URL)
         assert _directory_state(linked_run_dir) == before
-        assert _claims(clinical_conn, clinical["report_id"]) == []
+        assert len(_claims(clinical_conn, clinical["report_id"])) == 1
 
     def test_a_retracted_or_unreadable_revision_refuses_before_any_clinical_write(
         self, linked_run_dir, clinical, clinical_conn, service, creds, dao, monkeypatch
@@ -253,8 +263,8 @@ class TestApproveOverHttp:
         with pytest.raises(SignoffError):
             s.approve(linked_run_dir, clinical_credentials=creds, clinical_reason=REASON, clinical_url=URL)
         assert _directory_state(linked_run_dir) == before
-        assert _claims(clinical_conn, clinical["report_id"]) == []
-        assert _report_row(clinical_conn, clinical["report_id"])[0] == "draft"
+        assert len(_claims(clinical_conn, clinical["report_id"])) == 1
+        assert _report_row(clinical_conn, clinical["report_id"])[0] == "under_review"  # nothing approved
 
     def test_a_second_approval_of_the_same_run_is_refused_before_anything_is_written(
         self, linked_run_dir, clinical, clinical_conn, service, creds, dao, monkeypatch
@@ -267,28 +277,40 @@ class TestApproveOverHttp:
         approved = _report_row(clinical_conn, clinical["report_id"])
         files = {k: v for k, v in _directory_state(linked_run_dir).items() if k != s.AUDIT_LOG_FILENAME}
         for kwargs in ({"clinical_url": URL}, {"clinical_data_access": dao}):
-            with pytest.raises(SignoffError, match="not a draft"):
+            with pytest.raises(SignoffError, match="not under review"):
                 s.approve(linked_run_dir, clinical_credentials=creds, clinical_reason="again", **kwargs)
         assert _report_row(clinical_conn, clinical["report_id"]) == approved
         assert len(_claims(clinical_conn, clinical["report_id"])) == 1
         assert {k: v for k, v in _directory_state(linked_run_dir).items() if k != s.AUDIT_LOG_FILENAME} == files
         assert dao.verify_report_integrity(clinical["admin"], clinical["report_id"]) is True
 
-    def test_a_report_left_under_review_by_an_interrupted_attempt_is_not_signed_again(
-        self, linked_run_dir, clinical, clinical_conn, service, creds, dao, monkeypatch
+    def test_the_person_who_prepared_a_run_cannot_approve_it_even_holding_both_roles(
+        self, draft_linked_run_dir, clinical, clinical_conn, service, creds, dao, monkeypatch
     ):
-        """Claim and submission done, approval never reached: another run of the tool must not add a second claim."""
-        dao.record_sole_signatory_claim(
-            clinical["signatory"], clinical["interpretation_id"], clinical["report_id"], REASON
-        )
-        dao.submit_for_review(clinical["signatory"], clinical["report_id"])
+        """MANDATORY TWO-PERSON APPROVAL, end to end through the tool and the service: the signatory (Interpreter AND
+        Approver) prepares the run, then tries to approve their own preparation. The server refuses it (403), nothing is
+        signed, and a DIFFERENT approver can still sign it afterwards."""
         _wire(monkeypatch, service)
-        before = _directory_state(linked_run_dir)
-        with pytest.raises(SignoffError, match="'under_review', not a draft"):
-            s.approve(linked_run_dir, clinical_credentials=creds, clinical_reason=REASON, clinical_url=URL)
-        assert _directory_state(linked_run_dir) == before
-        assert len(_claims(clinical_conn, clinical["report_id"])) == 1
+        s.prepare(draft_linked_run_dir, clinical_credentials=creds, clinical_reason=REASON, clinical_url=URL)
+        before = _directory_state(draft_linked_run_dir)
+        with pytest.raises(AuthorizationError):
+            s.approve(draft_linked_run_dir, clinical_credentials=creds, clinical_url=URL)
+        assert _directory_state(draft_linked_run_dir) == before, "a refused approval writes no signed file"
         assert _report_row(clinical_conn, clinical["report_id"])[0] == "under_review"
+        assert not os.path.exists(os.path.join(draft_linked_run_dir, s.MANIFEST_FILENAME))
+        # the same run, a DIFFERENT Approver (with a recorded identity, which the signed PDF prints):
+        second = _base._login_with_roles(
+            dao, clinical_conn, clinical["org_id"], clinical["admin"], "second-approver@org-a.test", ("Approver",)
+        )
+        dao.set_clinician_identity(
+            clinical["admin"], second.user_id, "Dr. S. Second, MD", "MCI-24680", _base.HOSPITAL_B
+        )
+        manifest = s.approve(
+            draft_linked_run_dir, clinical_credentials=_creds("second-approver@org-a.test"), clinical_url=URL
+        )
+        assert _report_row(clinical_conn, clinical["report_id"])[0] == "approved"
+        assert manifest["clinical"]["approval_model"] == "two_person"
+        assert manifest["clinical"]["approver_user_id"] == str(second.user_id)
 
     def test_the_session_is_ended_after_the_clinical_half(self, linked_run_dir, service, creds, monkeypatch):
         _wire(monkeypatch, service)
@@ -319,17 +341,17 @@ class TestOverrideOverHttp:
     )
 
     def test_it_records_the_disagreement_claim_and_changes_the_files(
-        self, linked_run_dir, clinical, clinical_conn, service, creds, monkeypatch
+        self, draft_linked_run_dir, clinical, clinical_conn, service, creds, monkeypatch
     ):
         _wire(monkeypatch, service)
-        record = s.override(linked_run_dir, *self.ARGS, clinical_credentials=creds, clinical_url=URL)
+        record = s.override(draft_linked_run_dir, *self.ARGS, clinical_credentials=creds, clinical_url=URL)
         rows = _claims(clinical_conn, clinical["report_id"])
         assert len(rows) == 1
         claim_type, variant_key, classification, actor_id, reason = rows[0]
         assert (claim_type, variant_key, classification) == ("disagree", "17-43106534-C-A", "Likely Pathogenic")
         assert actor_id == clinical["signatory"].user_id and reason == self.ARGS[2]
         assert record["clinical"]["claim_type"] == "disagree"
-        assert _document(linked_run_dir)["review_status"] == "overridden"
+        assert _document(draft_linked_run_dir)["review_status"] == "overridden"
         assert _report_row(clinical_conn, clinical["report_id"])[0] == "draft"
         audited = _audit(clinical_conn, ("record_disagreement",))
         assert [(u, o) for _a, u, o, out in audited if out == "success"] == [
@@ -348,43 +370,45 @@ class TestOverrideOverHttp:
         assert len(_claims(clinical_conn, clinical["report_id"])) == 1  # only the sign-off's own claim
 
     def test_unauthenticated_and_unauthorised_callers_write_nothing(
-        self, linked_run_dir, clinical, clinical_conn, service, dao, monkeypatch
+        self, draft_linked_run_dir, clinical, clinical_conn, service, dao, monkeypatch
     ):
         _base._login_with_roles(
             dao, clinical_conn, clinical["org_id"], clinical["admin"], "auditor@org-a.test", ("Auditor",)
         )
         _wire(monkeypatch, service)
-        before = _directory_state(linked_run_dir)
+        before = _directory_state(draft_linked_run_dir)
         bad = s.ClinicalCredentials(email="signatory@org-a.test", password="nope")
         with pytest.raises(AuthenticationError):
-            s.override(linked_run_dir, *self.ARGS, clinical_credentials=bad, clinical_url=URL)
+            s.override(draft_linked_run_dir, *self.ARGS, clinical_credentials=bad, clinical_url=URL)
         with pytest.raises(AuthorizationError):  # an Auditor may READ the report but may not record a claim
-            s.override(linked_run_dir, *self.ARGS, clinical_credentials=_creds("auditor@org-a.test"), clinical_url=URL)
-        assert _directory_state(linked_run_dir) == before
+            s.override(
+                draft_linked_run_dir, *self.ARGS, clinical_credentials=_creds("auditor@org-a.test"), clinical_url=URL
+            )
+        assert _directory_state(draft_linked_run_dir) == before
         assert _claims(clinical_conn, clinical["report_id"]) == []
 
     def test_cross_organisation_link_writes_nothing(
-        self, linked_run_dir, clinical, clinical_conn, service, creds, dao, monkeypatch
+        self, draft_linked_run_dir, clinical, clinical_conn, service, creds, dao, monkeypatch
     ):
         other = _r._second_organisation(dao, clinical_conn)
         _r._write_link(
-            linked_run_dir, report_id=str(other["report_id"]), interpretation_id=str(other["interpretation_id"])
+            draft_linked_run_dir, report_id=str(other["report_id"]), interpretation_id=str(other["interpretation_id"])
         )
         _wire(monkeypatch, service)
-        before = _directory_state(linked_run_dir)
+        before = _directory_state(draft_linked_run_dir)
         with pytest.raises(SignoffError):
-            s.override(linked_run_dir, *self.ARGS, clinical_credentials=creds, clinical_url=URL)
-        assert _directory_state(linked_run_dir) == before
+            s.override(draft_linked_run_dir, *self.ARGS, clinical_credentials=creds, clinical_url=URL)
+        assert _directory_state(draft_linked_run_dir) == before
         assert _claims(clinical_conn, other["report_id"]) == [] and _claims(clinical_conn, clinical["report_id"]) == []
 
     def test_a_malformed_classification_is_refused_by_the_domain_and_nothing_changes(
-        self, linked_run_dir, clinical, clinical_conn, service, creds, monkeypatch
+        self, draft_linked_run_dir, clinical, clinical_conn, service, creds, monkeypatch
     ):
         _wire(monkeypatch, service)
-        before = _directory_state(linked_run_dir)
+        before = _directory_state(draft_linked_run_dir)
         with pytest.raises(Exception):
             s.override(
-                linked_run_dir,
+                draft_linked_run_dir,
                 "17:43106534:C>A",
                 "",
                 "reason",
@@ -392,7 +416,7 @@ class TestOverrideOverHttp:
                 clinical_credentials=creds,
                 clinical_url=URL,
             )
-        assert _directory_state(linked_run_dir) == before
+        assert _directory_state(draft_linked_run_dir) == before
         assert _claims(clinical_conn, clinical["report_id"]) == []
 
 
@@ -464,33 +488,48 @@ class TestAdapterWritesAgainstTheRealService:
         adapter = HttpClinicalDataAccess(client=service)
         return adapter, adapter.login(email, clinical["org_id"], "password")
 
-    def test_the_four_writes_run_the_domain_state_machine(self, service, clinical, clinical_conn):
-        adapter, session = self._login(service, clinical)
+    def test_the_four_writes_run_the_domain_state_machine(self, service, clinical, clinical_conn, dao):
+        adapter, preparer = self._login(service, clinical)
         claim = adapter.record_sole_signatory_claim(
-            session, clinical["interpretation_id"], clinical["report_id"], REASON
+            preparer, clinical["interpretation_id"], clinical["report_id"], REASON
         )
         assert isinstance(claim, uuid.UUID)
-        adapter.submit_for_review(session, clinical["report_id"])
+        adapter.submit_for_review(preparer, clinical["report_id"])
         assert _report_row(clinical_conn, clinical["report_id"])[0] == "under_review"
-        adapter.approve_report(session, clinical["report_id"])
+        # Mandatory two-person approval: the preparer (who holds the Approver role too) is REFUSED...
+        with pytest.raises(
+            AuthorizationError, match="prepared it"
+        ):  # the route answers with the SPECIFIC reason, not a bare 403
+            adapter.approve_report(preparer, clinical["report_id"], DOC_SHA)
+        assert _report_row(clinical_conn, clinical["report_id"])[0] == "under_review"
+        # ...and a DIFFERENT Approver signs it.
+        _base._login_with_roles(
+            dao, clinical_conn, clinical["org_id"], clinical["admin"], "second-approver@org-a.test", ("Approver",)
+        )
+        adapter, approver = self._login(service, clinical, "second-approver@org-a.test")
+        adapter.approve_report(approver, clinical["report_id"], DOC_SHA)
         assert _report_row(clinical_conn, clinical["report_id"])[0] == "approved"
 
     def test_out_of_order_and_repeated_calls_are_the_domains_value_errors_and_change_nothing(
-        self, service, clinical, clinical_conn
+        self, service, clinical, clinical_conn, dao
     ):
         adapter, session = self._login(service, clinical)
         with pytest.raises(ValueError):  # not under review yet
-            adapter.approve_report(session, clinical["report_id"])
+            adapter.approve_report(session, clinical["report_id"], DOC_SHA)
         assert _report_row(clinical_conn, clinical["report_id"])[0] == "draft"
         adapter.record_sole_signatory_claim(session, clinical["interpretation_id"], clinical["report_id"], REASON)
         adapter.submit_for_review(session, clinical["report_id"])
-        adapter.approve_report(session, clinical["report_id"])
+        _base._login_with_roles(
+            dao, clinical_conn, clinical["org_id"], clinical["admin"], "second-approver@org-a.test", ("Approver",)
+        )
+        adapter, approver = self._login(service, clinical, "second-approver@org-a.test")
+        adapter.approve_report(approver, clinical["report_id"], DOC_SHA)
         approved = _report_row(clinical_conn, clinical["report_id"])
         for repeat in (
-            lambda: adapter.approve_report(session, clinical["report_id"]),
-            lambda: adapter.submit_for_review(session, clinical["report_id"]),
+            lambda: adapter.approve_report(approver, clinical["report_id"], DOC_SHA),
+            lambda: adapter.submit_for_review(approver, clinical["report_id"]),
         ):
-            with pytest.raises(ValueError):
+            with pytest.raises((ValueError, AuthorizationError)):
                 repeat()
         assert _report_row(clinical_conn, clinical["report_id"]) == approved  # approver, time and hash are write-once
 
@@ -687,13 +726,15 @@ class TestWriteErrorMapping:
                     json={
                         "report_id": link["report_id"],
                         "interpretation_id": link["interpretation_id"],
-                        "state": "draft",
+                        "state": "under_review",
                         "is_retracted": False,
                         "created_at": "2026-09-13T12:00:00+00:00",
                     },
                 )
             if path.endswith("/revision"):
                 return httpx.Response(200, json={"report_id": link["report_id"], "revision": {}})
+            if path == "/review/final-report/renderer-status":  # RPT-01: asked BEFORE anything is approved
+                return httpx.Response(200, json={"available": True})
             if path.endswith("/concurrence"):
                 return httpx.Response(201, json={"claim_id": str(uuid.uuid4())})
             if path.endswith("/submission"):
@@ -740,7 +781,9 @@ class TestCli:
         )
         assert exit_code == 0
         assert _report_row(clinical_conn, clinical["report_id"])[0] == "approved"
-        assert _claims(clinical_conn, clinical["report_id"])[0][4] == "Sole signatory concurrence, via the CLI."
+        assert (
+            _claims(clinical_conn, clinical["report_id"])[0][4] == _base.PREPARER_REASON
+        )  # the preparer's, not the CLI's
         assert _document(linked_run_dir)["review_status"] == "reviewed"
 
     def test_cli_without_a_service_address_refuses_and_changes_nothing(
@@ -757,7 +800,34 @@ class TestCli:
         )
         assert code == 1
         assert _directory_state(linked_run_dir) == before
-        assert _report_row(clinical_conn, clinical["report_id"])[0] == "draft"
+        assert _report_row(clinical_conn, clinical["report_id"])[0] == "under_review"
+
+    def test_cli_prepare_records_the_interpreters_concurrence_over_https(
+        self, draft_linked_run_dir, clinical, clinical_conn, service, monkeypatch
+    ):
+        from review.cli import main as cli_main
+
+        _wire(monkeypatch, service)
+        monkeypatch.setenv("GEPER_CLINICAL_PASSWORD", "password")
+        exit_code = cli_main(
+            [
+                "prepare",
+                "--output-dir",
+                draft_linked_run_dir,
+                "--clinical-email",
+                "interpreter@org-a.test",
+                "--clinical-url",
+                URL,
+                "--reason",
+                "Re-derived every call, via the CLI.",
+            ]
+        )
+        assert exit_code == 0
+        assert _report_row(clinical_conn, clinical["report_id"])[0] == "under_review"
+        rows = _claims(clinical_conn, clinical["report_id"])
+        assert len(rows) == 1 and rows[0][3] == clinical["interpreter_only"].user_id
+        assert rows[0][4] == "Re-derived every call, via the CLI."
+        assert not os.path.exists(os.path.join(draft_linked_run_dir, s.MANIFEST_FILENAME)), "prepare signs nothing"
 
     @pytest.mark.parametrize("command", ["approve", "override", "withdraw", "refresh-revision"])
     def test_every_clinical_command_takes_the_service_address(self, command):

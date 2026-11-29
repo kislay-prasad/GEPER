@@ -810,7 +810,7 @@ class TestLegacyHashCompatibility(unittest.TestCase):
     def test_an_unknown_or_malformed_declared_version_never_verifies(self):
         document = copy.deepcopy(LEGACY_HASH_FIXTURE["documents"]["matched_with_primary"])
         digest = LEGACY_HASH_FIXTURE["master_digests"]["matched_with_primary"]
-        for bad in (0, 3, 99, "2", 2.0, True, [2]):
+        for bad in (0, 4, 99, "2", 2.0, True, [2]):
             document["content_hash_version"] = bad
             self.assertIsNone(content_hash_version_of(document), bad)
             self.assertFalse(verify_content_hash(document, digest), bad)
@@ -987,7 +987,7 @@ class TestApprovalIsSealedUnderTheCurrentVersion(unittest.TestCase):
             )
             self.assertEqual(manifest["content_hash"], document["content_hash"])
             self.assertTrue(verify_content_hash(document, document["content_hash"]))
-            self.assertEqual(document["content_hash"], compute_content_hash(document, 2))
+            self.assertEqual(document["content_hash"], compute_content_hash(document, CONTENT_HASH_VERSION))  # RPT-20: version 3
             signoff_module.require_reviewed(document, "test consumer")
 
     def test_status_check_reads_an_approved_run_as_self_consistent(self):

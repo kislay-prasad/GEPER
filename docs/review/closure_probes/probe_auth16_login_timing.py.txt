@@ -1,0 +1,87 @@
+# ruff: noqa
+# (evidence script: pytest fixtures are imported from the modules that define them, as elsewhere in this repository)
+"""Closure-review probe (AUTH-16): login latency, known versus unknown address, over-long versus normal wrong password, with the
+OLD verify patched in for comparison and the known user hashed at production cost 12. Needs a disposable PostgreSQL.
+Copy into clinical/tests/ to use that directory's conftest. About 100 seconds."""
+
+import time
+import statistics
+import random
+from clinical.tests.test_w162_registration_and_consent import (
+    clinical_dsn,
+    conn,
+    dao,
+    reader,
+    client,
+    world,
+    reset_the_login_throttle,
+    _staff_cookie,
+    STAFF_COOKIE,
+)  # noqa: F401
+import clinical.data_access as da
+
+
+def _old_verify(self, plaintext, hashed):
+    import bcrypt
+
+    try:
+        return bcrypt.checkpw(plaintext.encode("utf-8"), hashed.encode("ascii"))
+    except (ValueError, TypeError):
+        return False
+
+
+def _sample(client, conn, a, pw, n):
+    from clinical.auth_endpoints import _LOGIN_THROTTLE
+
+    known, unknown = [], []
+    order = [("k", a["orderer_email"]), ("u", "ghost@a.example")] * n
+    random.Random(1).shuffle(order)
+    for kind, email in order:
+        _LOGIN_THROTTLE.reset()
+        with conn.cursor() as cur:
+            cur.execute("update users set failed_login_attempts=0, locked_until=null")
+            conn.commit()
+        s = time.perf_counter()
+        r = client.post("/auth/login", json={"email": email, "org_id": str(a["org_id"]), "password": pw})
+        d = (time.perf_counter() - s) * 1000
+        assert r.status_code == 401
+        (known if kind == "k" else unknown).append(d)
+    return known, unknown
+
+
+def _boot(x, y, reps=2000):
+    rng = random.Random(7)
+    diffs = []
+    for _ in range(reps):
+        bx = [rng.choice(x) for _ in x]
+        by = [rng.choice(y) for _ in y]
+        diffs.append(statistics.median(bx) - statistics.median(by))
+    diffs.sort()
+    return diffs[int(0.025 * reps)], diffs[int(0.975 * reps)]
+
+
+def test_timing(client, world, dao, conn, monkeypatch):
+    a = world["a"]
+    rounds = getattr(dao._hasher, "_rounds", None)
+    print("\nHASHER ROUNDS (this harness):", rounds)
+    N = 100
+    # production cost: the harness hashes its fixture users at 4 rounds, the dummy hash is cost 12 -- rehash the known user at 12
+    h12 = da.BcryptHasher(12).hash("the-real-password")
+    with conn.cursor() as cur:
+        cur.execute("update users set password_hash=%s where email=%s", (h12, a["orderer_email"]))
+        conn.commit()
+    print("known-user hash cost:", h12[:7])
+    res = {}
+    for label, pw, patch in (
+        ("OLD overlong(100B)", "x" * 100, True),
+        ("NEW overlong(100B)", "x" * 100, False),
+        ("NEW normal wrong(12B)", "x" * 12, False),
+    ):
+        with monkeypatch.context() as m:
+            if patch:
+                m.setattr(da.BcryptHasher, "verify", _old_verify)
+            k, u = _sample(client, conn, a, pw, N)
+        lo, hi = _boot(k, u)
+        print(
+            f"{label:24s} known median {statistics.median(k):7.2f} ms  unknown median {statistics.median(u):7.2f} ms  diff {statistics.median(k) - statistics.median(u):6.2f} ms  95% CI [{lo:.2f}, {hi:.2f}]  (n={len(k)}/{len(u)})"
+        )

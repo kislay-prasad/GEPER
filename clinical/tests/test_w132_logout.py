@@ -517,7 +517,11 @@ class TestTheStaffLogoutRoute:
         against the same refusal constant every other anonymous refusal uses.
         """
         session_id = self._login(client, world)
-        assert client.get("/exceptions/worklist?owner=x", cookies={STAFF_COOKIE: session_id}).status_code == 200
+        # AUTH-01: the worklist now needs a staff ROLE and `plain@a.example` holds none, so a live credential is answered 403
+        # ("authenticated, not permitted"), no longer 200. The probe's job is unchanged: 401 (the anonymous refusal) means the
+        # cookie does not authenticate, anything else means it does.
+        before = client.get("/exceptions/worklist?owner=x", cookies={STAFF_COOKIE: session_id})
+        assert (before.status_code, before.content) != THE_REFUSAL and before.status_code == 403, before.text
 
         client.post("/auth/logout", cookies={STAFF_COOKIE: session_id})
 
@@ -537,7 +541,8 @@ class TestTheStaffLogoutRoute:
         client.post("/auth/logout", cookies={STAFF_COOKIE: mine})
 
         after = client.get("/exceptions/worklist?owner=x", cookies={STAFF_COOKIE: theirs})
-        assert after.status_code == 200, after.text
+        # AUTH-01: still authenticated (403 = role-less account, NOT the 401 anonymous refusal); see the note above.
+        assert (after.status_code, after.content) != THE_REFUSAL and after.status_code == 403, after.text
 
     def test_the_response_clears_the_cookie_on_the_same_path_it_was_set(self, client, world):
         """
@@ -815,7 +820,12 @@ class TestNoSchemaChangeWasNeeded:
         schema = SCHEMA_PATH.read_text(encoding="utf-8")
         assert schema.strip(), f"schema.sql at {SCHEMA_PATH} is empty -- this guard would pass vacuously"
 
-        for table in ("sessions", "patient_sessions"):
+        # Migration 0013 (DBP-32) keys STAFF `sessions.terminated_by` to users (org_id, user_id): every writer of that
+        # column stores a staff user id. `patient_sessions.terminated_by` is POLYMORPHIC (a patient_login_id on
+        # self-logout, a staff user id on administrative disable) and stays unkeyed, which is what this guard exists
+        # to protect. DECISION P16 in the review package: key `sessions` and narrow this guard (as here), or leave
+        # `sessions` unkeyed and keep the guard as it was.
+        for table in ("patient_sessions",):
             start = schema.index(f"CREATE TABLE {table} (")
             body = schema[start : schema.index(");", start)]
             assert "terminated_by" in body, table

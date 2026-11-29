@@ -77,6 +77,7 @@ WHAT THIS DOES NOT DO
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import os
 from datetime import datetime, timezone
@@ -96,6 +97,7 @@ from report.summary import _derive_run_id, _derive_sample_id
 from review.revision_status import ReportRevisionStatus
 from review.signoff import read_clinical_link as _read_clinical_link
 from review.signoff import require_complete_publication as _require_complete_publication
+from review.signoff import require_not_recorded_retracted as _require_not_recorded_retracted
 from review.signoff import require_reviewed as _require_reviewed_general
 from utils.clinvar_records import reviewer_attention_text
 from utils.exceptions import LIMSExportBlockedError, SignoffError
@@ -166,6 +168,9 @@ def _require_reviewed(document: Dict[str, Any], run_dir: Optional[str] = None) -
     is never silently swallowed.
     """
     try:
+        if run_dir is not None:
+            # RPT-13: a recorded retraction (the signed revocation notice) is checked FIRST, before anything else on disk is believed.
+            _require_not_recorded_retracted(run_dir, consumer="LIMS export")
         _require_reviewed_general(document, consumer="LIMS export")
         if run_dir is not None:
             _require_complete_publication(document, run_dir, consumer="LIMS export")
@@ -778,6 +783,42 @@ def _require_status_for_linked_run(run_dir: Optional[str], report_status: Option
             "LIMS export refused: the clinical status supplied belongs to a different report or organisation "
             "than this run's link names."
         )
+    if report_status.is_retracted:
+        # FOUNDER DECISION (RPT-12): a retracted report is never exported to a LIMS -- fail closed. (It used to be exported with a
+        # flag only.) This needs the clinical status read at export time, which a linked run already has to supply.
+        raise LIMSExportBlockedError(
+            "LIMS export refused: this report has been retracted by the clinical record. A retracted report is not exported."
+        )
+    if report_status.report_state not in ("approved", "released"):
+        # RPT-15: the server's state was read but only copied into the output. A run whose LOCAL document says "reviewed" while the
+        # clinical record still says draft / under_review (an interrupted sign-off, an edited local file) must not be exported as
+        # a reviewed result.
+        raise LIMSExportBlockedError(
+            f"LIMS export refused: this run is linked to a clinical record whose report is '{report_status.report_state}', "
+            "not approved or released. Complete the sign-off on the clinical record first."
+        )
+    # D-07 (FAIL CLOSED): a report is not delivered to a LIMS unless the clinical record holds its final signed artefact (the server
+    # only records one after the objects were stored and read back), and the signed results file being exported is that artefact's
+    # file. A linked run signed before the server generated final artefacts must be finalised first (`geper-signoff finalise`).
+    final = report_status.final_report
+    if not final or not final.get("results_json_sha256"):
+        raise LIMSExportBlockedError(
+            "LIMS export refused: the clinical record holds no stored final signed artefact for this report, so it cannot be "
+            "delivered. If the report is approved, finalise it first (geper-signoff finalise)."
+        )
+    signed_results = os.path.join(run_dir, "geper_results.json")
+    try:
+        with open(signed_results, "rb") as fh:
+            local_hash = hashlib.sha256(fh.read()).hexdigest()
+    except OSError as exc:
+        raise LIMSExportBlockedError(
+            f"LIMS export refused: the run's signed results file cannot be read to verify it against the clinical record ({exc})."
+        ) from exc
+    if local_hash != str(final["results_json_sha256"]).lower():
+        raise LIMSExportBlockedError(
+            "LIMS export refused: the run's signed results file is not the final signed artefact the clinical record holds "
+            "(its SHA-256 differs from the recorded one). Nothing is exported."
+        )
 
 
 def build_lims_export(
@@ -981,7 +1022,26 @@ def _csv_status_cells(status: LIMSReportStatus) -> Dict[str, Any]:
     }
 
 
+_CSV_FORMULA_TRIGGERS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe(value: Any) -> Any:
+    """
+    RPT-17. A spreadsheet treats a TEXT cell that starts with `= + - @` (or a tab / CR) as a formula, and the sample id comes
+    from the VCF header, i.e. from whoever produced the file. Text cells that start with one of those are prefixed with an
+    apostrophe so they display as text. Only `str` values: numbers (a negative AF is a number, not a formula), bools and None
+    are untouched. The JSON export is not affected.
+    """
+    if isinstance(value, str) and value.startswith(_CSV_FORMULA_TRIGGERS):
+        return "'" + value
+    return value
+
+
 def _csv_row(run: LIMSRun, finding: LIMSFinding) -> Dict[str, Any]:
+    return {key: _csv_safe(value) for key, value in _csv_row_raw(run, finding).items()}
+
+
+def _csv_row_raw(run: LIMSRun, finding: LIMSFinding) -> Dict[str, Any]:
     v, c, conf, p = finding.variant, finding.classification, finding.confidence, finding.priority
     cp = finding.case_prioritization
     pop, cdb = finding.population_frequency, finding.clinical_database
@@ -1115,6 +1175,16 @@ def _status_for_cli_export(run_dir: str, args: Any, credentials_of: Any, documen
         status, _actor = fetch_linked_revision_status(
             link, credentials_of(args), clinical_url=getattr(args, "clinical_url", None)
         )
+        if status.is_retracted:
+            # RPT-13 (Option A): the refresh is AUTOMATIC. A credentialed export that learns of a retraction persists it next to the
+            # run (signed revocation notice) so every later local gate refuses without needing the server; the export itself is
+            # refused below (RPT-12). A failure to write the notice does not stop the refusal.
+            from review.signoff import record_revocation_from_status
+
+            try:
+                record_revocation_from_status(run_dir, status, str(_actor) if _actor else None)
+            except SignoffError:
+                pass
         return status
     except Exception as exc:
         _append_export_audit_log(

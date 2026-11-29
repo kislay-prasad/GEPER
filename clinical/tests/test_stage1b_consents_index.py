@@ -43,6 +43,7 @@ from clinical.tests.test_w126m_schema_equivalence import catalog_of
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 MIGRATION = {m.version: m for m in migrate.discover()}[11]
+FRONTIER = max(m.version for m in migrate.discover())  # derived: 0011 is not the last migration any more
 ASSERTION = MIGRATION.assertions[0]
 
 # ─── THE SPECIFICATION ───────────────────────────────────────────────────────
@@ -283,7 +284,7 @@ def fresh():
 def migrated_from_empty():
     with scratch_database("stage1b") as dsn:
         with connect(dsn) as c:
-            assert migrate.migrate(c)[-1] == 11
+            assert migrate.migrate(c)[-1] == FRONTIER
         yield dsn
 
 
@@ -294,7 +295,7 @@ class TestBothInstallPathsSatisfyOneSpecification:
             assert assertion_holds(c) is True
             state = migrate.inspect_state(c)
             assert state.ok, (state.reason, state.detail)
-            assert max(state.applied) == 11
+            assert max(state.applied) == FRONTIER
             assert migrate.migrate(c) == ()
 
     def test_a_database_migrated_from_empty(self, migrated_from_empty):
@@ -322,7 +323,7 @@ class TestBothInstallPathsSatisfyOneSpecification:
                 migrate.migrate(c, _upto(10))
                 c.commit()
                 assert describe(c) is None
-                assert migrate.migrate(c) == (11,)
+                assert migrate.migrate(c, _upto(11)) == (11,)
                 assert describe(c) == SPEC
 
 
@@ -344,7 +345,7 @@ class TestAdoptionOfAPrebuiltIndex:
                     (CONSENTS_INDEX_NAME,),
                 )
                 assert describe(c) == SPEC
-                assert migrate.migrate(c) == (11,)
+                assert migrate.migrate(c, _upto(11)) == (11,)
                 after = _rows(
                     c,
                     "SELECT oid::bigint, relfilenode::bigint FROM pg_class WHERE relname = %s",
@@ -352,9 +353,10 @@ class TestAdoptionOfAPrebuiltIndex:
                 )
                 assert before == after and len(after) == 1, "the pre-built index must be adopted in place, not rebuilt"
                 assert assertion_holds(c) is True
-                state = migrate.inspect_state(c)
+                # bounded to 0011: the planted consents carry synthetic actor ids, which 0013 (DBP-32) refuses by design
+                state = migrate.inspect_state(c, _upto(11))
                 assert state.ok, (state.reason, state.detail)
-                assert migrate.migrate(c) == ()
+                assert migrate.migrate(c, _upto(11)) == ()
 
     def test_a_prebuild_is_valid_ready_and_live_before_adoption(self):
         with scratch_database("stage1b") as dsn:
@@ -675,7 +677,7 @@ class TestReadiness:
                     state = migrate.inspect_state(c)
                     assert c.execute("SELECT current_user").fetchone()[0] == role
                     assert state.ok, (state.reason, state.detail)
-                    assert max(state.applied) == 11
+                    assert max(state.applied) == FRONTIER
             finally:
                 c.execute("RESET ROLE")
             assert c.execute("SELECT current_user = session_user").fetchone()[0] is True
@@ -714,6 +716,14 @@ class TestTheConsentQueryAndTheIndexStayCoupled:
         with connect(dsn, autocommit=True) as c:
             c.execute("SET session_replication_role = replica")  # superuser-only; throwaway database
             c.execute("INSERT INTO organisations(org_id,name,created_at) VALUES (md5('org')::uuid,'o',now())")
+            for actor in (
+                "md5('u')::uuid",
+                "'00000000-0000-0000-0000-0000000000ff'::uuid",
+            ):  # migration 0013: actors are real users of the organisation
+                c.execute(
+                    "INSERT INTO users(user_id,org_id,email,password_hash,password_changed_at,created_at,updated_at) "
+                    f"VALUES ({actor}, md5('org')::uuid, {actor}::text || '@x.example', 'x', now(), now(), now())"
+                )
             c.execute(
                 "INSERT INTO tests(test_id,org_id,name,assembly,status) "
                 "VALUES (md5('t')::uuid, md5('org')::uuid,'t','GRCh38','active')"

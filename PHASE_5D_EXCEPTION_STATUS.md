@@ -3,6 +3,11 @@
 **Date**: 2026-09-03  
 **Status**: ✅ TESTS PASS | ✅ ENDPOINTS READY | ⏳ WIRING PENDING
 
+> **Historical snapshot (DBP-33).** The status line above and the "Next Steps" list describe 2026-09-03 and are out of
+> date. Since then the exception router has been mounted (`clinical/app.py`: `app.include_router(router)`), and the
+> schema admits an `escalated` exception status (`clinical/schema.sql`) that the Python `ExceptionStatus` enum
+> (`clinical/models/exception.py`) does not list. Read the code, not this file, for what is wired today.
+
 ## Verification: 10 Exception Tests Against PostgreSQL
 
 All tests pass against real PostgreSQL (postgresql://postgres:test@localhost:5433/postgres):

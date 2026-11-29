@@ -100,6 +100,11 @@ def _admin_session(dao, conn, org_id, email):
             "VALUES (%s, %s, 'Lab technician', %s, %s)",
             (user_id, org_id, user_id, datetime.datetime(2026, 9, 1, tzinfo=timezone.utc)),
         )
+        cur.execute(
+            "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
+            "VALUES (%s, %s, 'Interpreter', %s, %s)",
+            (user_id, org_id, user_id, datetime.datetime(2026, 9, 1, tzinfo=timezone.utc)),
+        )
     conn.commit()
     return dao.login(email, org_id, "password")
 
@@ -348,11 +353,16 @@ class TestSubmitForReviewRolePrecondition:
     """Precondition 1: the Interpreter role, on the session invoking this."""
 
     def test_requires_interpreter_role(self, dao, session_a, interp_a, draft_report_a):
-        """An Administrator session holds no Interpreter role and is refused."""
+        """A session without the Interpreter role (here an Orderer only) is refused. The Administrator fixture session
+        holds Interpreter since DATA-02 (the shared fixture grants it so reports can be created), so a separate
+        user without it is used."""
         _add_claim(dao, session_a, interp_a, draft_report_a, session_a.user_id)
+        uid = dao.create_user(session_a.org_id, "orderer-only@org-a.test", "password")
+        dao.assign_role(session_a, uid, "Orderer")
+        orderer = dao.login("orderer-only@org-a.test", session_a.org_id, "password")
 
         with pytest.raises(AuthorizationError, match="Interpreter"):
-            dao.submit_for_review(session_a, draft_report_a)
+            dao.submit_for_review(orderer, draft_report_a)
 
     def test_approver_role_is_not_enough(self, dao, conn, session_a, approver_a, interp_a, draft_report_a):
         """Approving is a different action from submitting; the roles do not substitute."""

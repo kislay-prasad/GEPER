@@ -1,0 +1,227 @@
+"""EMULATED (moto server), not real S3. The repository's own ArtifactStoreContract against S3ObjectStore, both lock modes,
+plus Object-Lock behaviour probes. Run from /home/user/GEPER with PYTHONPATH=/home/user/GEPER."""
+import datetime as dt
+import os
+import uuid
+
+import boto3
+import pytest
+from botocore.exceptions import ClientError
+
+from clinical.artifact_store import (
+    ArtifactObjectCorrupt, ArtifactObjectMissing, ArtifactRetentionError, S3ObjectStore, sha256_hex, verified_put, verified_read,
+    settings_from_environment, ArtifactStoreUnavailable,
+)
+from clinical.tests.artifact_store_contract import ArtifactStoreContract, BODY, FAR, FARTHER
+
+ENDPOINT = os.environ["V3_S3_ENDPOINT"]
+
+
+def client():
+    return boto3.client("s3", endpoint_url=ENDPOINT, region_name="us-east-1", aws_access_key_id="testing", aws_secret_access_key="testing")
+
+
+def new_bucket(lock=True, versioning=True):
+    c = client()
+    b = "v3-" + uuid.uuid4().hex[:14]
+    if lock:
+        c.create_bucket(Bucket=b, ObjectLockEnabledForBucket=True)
+    else:
+        c.create_bucket(Bucket=b)
+        if versioning:
+            c.put_bucket_versioning(Bucket=b, VersioningConfiguration={"Status": "Enabled"})
+    return b
+
+
+class _Base(ArtifactStoreContract):
+    MODE = "GOVERNANCE"
+
+    def make_store(self):
+        return S3ObjectStore(new_bucket(), self.MODE, prefix="contract-" + uuid.uuid4().hex, client=client())
+
+
+class TestEmulatedS3GovernanceMeetsTheContract(_Base):
+    MODE = "GOVERNANCE"
+
+
+class TestEmulatedS3ComplianceMeetsTheContract(_Base):
+    MODE = "COMPLIANCE"
+
+
+@pytest.mark.parametrize("mode", ["GOVERNANCE", "COMPLIANCE"])
+class TestEmulatedObjectLockBehaviour:
+    def _store(self, mode):
+        b = new_bucket()
+        return b, S3ObjectStore(b, mode, client=client())
+
+    def test_bucket_has_object_lock_and_versioning(self, mode):
+        b, st = self._store(mode)
+        cfg = client().get_object_lock_configuration(Bucket=b)["ObjectLockConfiguration"]
+        assert cfg["ObjectLockEnabled"] == "Enabled"
+        assert client().get_bucket_versioning(Bucket=b)["Status"] == "Enabled"
+        print(f"EMULATED[{mode}] object lock config:", cfg, "versioning Enabled")
+
+    def test_write_records_mode_and_retention_on_the_version(self, mode):
+        b, st = self._store(mode)
+        o = verified_put(st, "k/a", BODY, FAR)
+        h = client().head_object(Bucket=b, Key="k/a", VersionId=o.version_id)
+        assert h["ObjectLockMode"] == mode and h["ObjectLockRetainUntilDate"].year == 2040
+        print(f"EMULATED[{mode}] head:", h["ObjectLockMode"], h["ObjectLockRetainUntilDate"], h.get("ObjectLockLegalHoldStatus"))
+
+    def test_delete_of_a_locked_version_is_refused(self, mode):
+        b, st = self._store(mode)
+        o = verified_put(st, "k/a", BODY, FAR)
+        c = client()
+        with pytest.raises(ClientError) as e:
+            c.delete_object(Bucket=b, Key="k/a", VersionId=o.version_id)
+        print(f"EMULATED[{mode}] delete version (no bypass):", e.value.response["Error"]["Code"], e.value.response["Error"]["Message"][:80])
+        if mode == "COMPLIANCE":
+            with pytest.raises(ClientError) as e2:
+                c.delete_object(Bucket=b, Key="k/a", VersionId=o.version_id, BypassGovernanceRetention=True)
+            print(f"EMULATED[{mode}] delete version (BypassGovernanceRetention=True) -> refused:", e2.value.response["Error"]["Code"])
+            assert st.read("k/a", o.version_id) == BODY
+
+    def test_governance_bypass_can_remove_but_compliance_cannot(self, mode):
+        b, st = self._store(mode)
+        o = verified_put(st, "k/a", BODY, FAR)
+        c = client()
+        try:
+            c.delete_object(Bucket=b, Key="k/a", VersionId=o.version_id, BypassGovernanceRetention=True)
+            removed = True
+        except ClientError:
+            removed = False
+        print(f"EMULATED[{mode}] bypass delete succeeded:", removed)
+        assert removed == (mode == "GOVERNANCE")
+        if removed:
+            with pytest.raises(ArtifactObjectMissing):
+                verified_read(st, "k/a", o.version_id, sha256_hex(BODY), len(BODY))
+
+    def test_plain_delete_adds_a_marker_and_the_version_stays_readable(self, mode):
+        b, st = self._store(mode)
+        o = verified_put(st, "k/a", BODY, FAR)
+        client().delete_object(Bucket=b, Key="k/a")  # no VersionId: a delete marker only
+        assert st.read("k/a", o.version_id) == BODY
+        vers = client().list_object_versions(Bucket=b, Prefix="k/a")
+        print(f"EMULATED[{mode}] after unversioned delete: versions", len(vers.get("Versions", [])), "delete markers", len(vers.get("DeleteMarkers", [])))
+
+    def test_overwrite_makes_a_new_version_and_both_stay(self, mode):
+        b, st = self._store(mode)
+        a = verified_put(st, "k/a", BODY, FAR)
+        d = verified_put(st, "k/a", BODY + b"2", FAR)
+        assert a.version_id != d.version_id
+        assert st.read("k/a", a.version_id) == BODY and st.read("k/a", d.version_id) == BODY + b"2"
+
+    def test_shortening_retention_is_refused_by_the_client_guard_and_extension_works(self, mode):
+        b, st = self._store(mode)
+        o = verified_put(st, "k/a", BODY, FAR)
+        st.extend_retention("k/a", o.version_id, FARTHER)
+        with pytest.raises(ArtifactRetentionError):
+            st.extend_retention("k/a", o.version_id, FAR)
+        # does the EMULATOR itself refuse a shortening when the client guard is bypassed? (a real-S3 property: COMPLIANCE refuses always)
+        try:
+            client().put_object_retention(Bucket=b, Key="k/a", VersionId=o.version_id, Retention={"Mode": mode, "RetainUntilDate": FAR})
+            raw = "accepted"
+        except ClientError as e:
+            raw = "refused " + e.response["Error"]["Code"]
+        print(f"EMULATED[{mode}] raw put_object_retention SHORTENING (bypassing the client guard):", raw)
+
+    def test_legal_hold_blocks_delete_and_is_independent_of_retention(self, mode):
+        b, st = self._store(mode)
+        o = verified_put(st, "k/a", BODY, FAR)
+        st.set_legal_hold("k/a", o.version_id, True)
+        h = st.head("k/a", o.version_id)
+        assert h.legal_hold is True and h.lock_mode == mode
+        with pytest.raises(ClientError) as e:
+            client().delete_object(Bucket=b, Key="k/a", VersionId=o.version_id, BypassGovernanceRetention=True)
+        print(f"EMULATED[{mode}] delete with legal hold ON (+bypass):", e.value.response["Error"]["Code"])
+        st.set_legal_hold("k/a", o.version_id, False)
+        assert st.head("k/a", o.version_id).legal_hold is False
+
+    def test_server_side_checksum_on_write_is_enforced_or_not(self, mode):
+        """The client sends ChecksumSHA256; does the emulator refuse a body that does not match it? (the closure review said it does not)"""
+        import base64, hashlib
+        b, st = self._store(mode)
+        wrong = base64.b64encode(hashlib.sha256(b"other").digest()).decode()
+        try:
+            r = client().put_object(Bucket=b, Key="k/bad", Body=BODY, ChecksumAlgorithm="SHA256", ChecksumSHA256=wrong)
+            print(f"EMULATED[{mode}] put with WRONG ChecksumSHA256: ACCEPTED (emulator does not enforce; real S3 answers BadDigest) version", r.get("VersionId"))
+            enforced = False
+        except ClientError as e:
+            print(f"EMULATED[{mode}] put with WRONG ChecksumSHA256: refused", e.response["Error"]["Code"])
+            enforced = True
+        # whatever the emulator does, the repository's own read-back verification is what protects us:
+        assert enforced in (True, False)
+
+    def test_a_bucket_without_versioning_or_lock_is_refused_by_the_store(self, mode):
+        b = new_bucket(lock=False, versioning=False)
+        st = S3ObjectStore(b, mode, client=client())
+        with pytest.raises(Exception) as e:
+            st.put_immutable("k/a", BODY, sha256_hex(BODY), FAR)
+        print(f"EMULATED[{mode}] write to a bucket WITHOUT object lock:", type(e.value).__name__, str(e.value)[:120])
+
+    def test_list_versions_and_prefix_isolation(self, mode):
+        b, st = self._store(mode)
+        a = verified_put(st, "p/one", BODY, FAR)
+        verified_put(st, "q/two", BODY, FAR)
+        assert [(k, v) for k, v, _ in st.list_versions("p/")] == [("p/one", a.version_id)]
+
+    def test_missing_bucket_is_a_loud_unavailable_not_a_silent_pass(self, mode):
+        st = S3ObjectStore("v3-nonexistent-" + uuid.uuid4().hex[:8], mode, client=client())
+        with pytest.raises(ArtifactStoreUnavailable) as e:
+            st.put_immutable("k/a", BODY, sha256_hex(BODY), FAR)
+        print(f"EMULATED[{mode}] missing bucket ->", type(e.value).__name__, e.value)
+
+
+    def test_a_corrupted_read_path_is_detected_by_verified_read(self, mode):
+        """Integrity verification on READ: the store hands back altered bytes (a faulty proxy / bit rot on the path); the repo's own
+        verified_read refuses to serve them."""
+        b, st = self._store(mode)
+        o = verified_put(st, "k/a", BODY, FAR)
+
+        class Lying(S3ObjectStore):
+            def read(self, key, version_id):
+                good = super().read(key, version_id)
+                return bytes([good[0] ^ 1]) + good[1:]
+
+        liar = Lying(b, mode, client=client())
+        with pytest.raises(ArtifactObjectCorrupt):
+            verified_read(liar, "k/a", o.version_id, sha256_hex(BODY), len(BODY))
+        with pytest.raises(ArtifactObjectCorrupt):
+            verified_put(liar, "k/b", BODY, FAR)
+        print(f"EMULATED[{mode}] altered bytes on read: verified_read and verified_put both refused (ArtifactObjectCorrupt)")
+
+    def test_production_configuration_path_via_environment_reaches_the_emulator(self, mode, monkeypatch):
+        """settings_from_environment (the production code path). VF-11 (W6) CHANGED THIS TEST: it used to rely on boto3's ambient
+        AWS_ENDPOINT_URL, which the store now REFUSES. The only way to point the store at an emulator is the explicit test-only variable
+        CLINICAL_ARTIFACT_S3_TEST_ENDPOINT_URL together with the module pin (the repository's conftest fixture `emulated_s3_endpoint_pin`
+        does this; here the pin is set directly). The recorded store identity is marked `s3-emulated:`."""
+        import clinical.artifact_store as astore
+
+        b = new_bucket()
+        monkeypatch.setattr(astore, "TEST_ENDPOINT_OVERRIDE_ENABLED", True)
+        monkeypatch.setenv("CLINICAL_ARTIFACT_S3_TEST_ENDPOINT_URL", ENDPOINT)
+        monkeypatch.setenv("CLINICAL_ARTIFACT_STORE", "s3")
+        monkeypatch.setenv("CLINICAL_ARTIFACT_S3_BUCKET", b)
+        monkeypatch.setenv("CLINICAL_ARTIFACT_S3_REGION", "us-east-1")
+        monkeypatch.setenv("CLINICAL_ARTIFACT_LOCK_MODE", mode)
+        monkeypatch.setenv("CLINICAL_ARTIFACT_STAGING_RETENTION_DAYS", "30")
+        s = settings_from_environment()
+        assert s.store.lock_mode == mode and s.staging_retention_days == 30 and s.store.store_id.startswith("s3-emulated:")
+        o = verified_put(s.store, "k/env", BODY, FAR)
+        assert s.store.head("k/env", o.version_id).lock_mode == mode
+        print(f"EMULATED[{mode}] settings_from_environment + explicit test endpoint -> store", s.store.store_id, "write+lock OK")
+
+    def test_ambient_endpoint_is_refused_and_the_override_needs_the_pin(self, mode, monkeypatch):
+        """VF-11 negative controls (added by W6): the V3 finding (AWS_ENDPOINT_URL silently redirects the store) is closed."""
+        import clinical.artifact_store as astore
+
+        b = new_bucket()
+        base = {"CLINICAL_ARTIFACT_STORE": "s3", "CLINICAL_ARTIFACT_S3_BUCKET": b, "CLINICAL_ARTIFACT_S3_REGION": "us-east-1",
+                "CLINICAL_ARTIFACT_LOCK_MODE": mode, "CLINICAL_ARTIFACT_STAGING_RETENTION_DAYS": "30"}
+        with pytest.raises(astore.ArtifactStoreNotConfigured):
+            settings_from_environment({**base, "AWS_ENDPOINT_URL": ENDPOINT})
+        with pytest.raises(astore.ArtifactStoreNotConfigured):  # the explicit override without the pin
+            settings_from_environment({**base, "CLINICAL_ARTIFACT_S3_TEST_ENDPOINT_URL": ENDPOINT})
+        # and a store that built its own client ignores an ambient endpoint altogether (it would talk to AWS, not to the emulator)
+        monkeypatch.setenv("AWS_ENDPOINT_URL", ENDPOINT)
+        assert S3ObjectStore(b, mode, region="us-east-1")._s3().meta.endpoint_url.endswith("amazonaws.com")

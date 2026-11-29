@@ -1,0 +1,67 @@
+========== A_no_identifier (default today)
+-- full PDF header:
+   Patient                                           De-identified / Research Sample
+   Sample ID                                         SAMPLE01
+   Run ID                                            BIJ-RUN-20260806T00000
+   Genome Reference Build                            GRCh38
+-- short PDF header:
+  Patient                       De-identified / Research Sample               Sample ID                  SAMPLE01
+  Run ID                        BIJ-RUN-20260806T00000                        Reference Build            GRCh38
+  Variants Reported             3                                             Report Generated           2026-08-06 05:30 IST
+  PDF Rendered                  2026-11-29 08:29 IST
+========== B_platform_sample_uuid (flag ON; the only implemented identifier)
+-- full PDF header:
+   Patient                                           De-identified / Research Sample
+   Sample ID                                         SAMPLE01
+   Platform Sample ID                                7d3c1c3e-5a52-4a0e-9b0b-0d8f3f2b6a11
+   Run ID                                            BIJ-RUN-20260806T00000
+-- short PDF header:
+  Patient                       De-identified / Research Sample               Sample ID                  SAMPLE01
+  Platform Sample ID            7d3c1c3e-5a52-4a0e-9b0b-0d8f3f2b6a11
+  Run ID                        BIJ-RUN-20260806T00000                        Reference Build            GRCh38
+  Variants Reported             3                                             Report Generated           2026-08-06 05:30 IST
+========== C_pseudonymous_code (illustrative string in the same row)
+-- full PDF header:
+   Patient                                           De-identified / Research Sample
+   Sample ID                                         SAMPLE01
+   Platform Sample ID                                GP-7F3K-9Q2M
+   Run ID                                            BIJ-RUN-20260806T00000
+-- short PDF header:
+  Patient                       De-identified / Research Sample               Sample ID                  SAMPLE01
+  Platform Sample ID            GP-7F3K-9Q2M
+  Run ID                        BIJ-RUN-20260806T00000                        Reference Build            GRCh38
+  Variants Reported             3                                             Report Generated           2026-08-06 05:30 IST
+========== D_hospital_number (illustrative string)
+-- full PDF header:
+   Patient                                           De-identified / Research Sample
+   Sample ID                                         SAMPLE01
+   Platform Sample ID                                MRN 00123456
+   Run ID                                            BIJ-RUN-20260806T00000
+-- short PDF header:
+  Patient                       De-identified / Research Sample               Sample ID                  SAMPLE01
+  Platform Sample ID            MRN 00123456
+  Run ID                        BIJ-RUN-20260806T00000                        Reference Build            GRCh38
+  Variants Reported             3                                             Report Generated           2026-08-06 05:30 IST
+========== E_initials_plus_year (illustrative string)
+-- full PDF header:
+   Patient                                           De-identified / Research Sample
+   Sample ID                                         SAMPLE01
+   Platform Sample ID                                A.K. / 1990
+   Run ID                                            BIJ-RUN-20260806T00000
+-- short PDF header:
+  Patient                       De-identified / Research Sample               Sample ID                  SAMPLE01
+  Platform Sample ID            A.K. / 1990
+  Run ID                        BIJ-RUN-20260806T00000                        Reference Build            GRCh38
+  Variants Reported             3                                             Report Generated           2026-08-06 05:30 IST
+========== F_local_unlinked_path_with_patient_meta (EXISTS TODAY; synthetic name)
+-- full PDF header:
+  Patient Name                                    SYNTHETIC Example Name
+  Date of Birth                                   1990-01-01
+  Gender                                          F
+  Referring Physician                             Dr Identity Check
+-- short PDF header:
+  Patient Name                  SYNTHETIC Example Name                        Date of Birth               1990-01-01
+  Gender                        F                                             Referring Physician         Dr Identity Check
+  Sample ID                     SAMPLE01                                      Run ID                      BIJ-RUN-20260806T00000
+  Reference Build               GRCh38                                        Variants Reported           3
+  Report Generated              2026-08-06 05:30 IST                          PDF Rendered                2026-11-29 08:29 IST

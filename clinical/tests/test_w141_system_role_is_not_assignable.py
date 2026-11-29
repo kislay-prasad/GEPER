@@ -280,18 +280,26 @@ class TestThePositiveTwins:
         Catches: a fix that refuses every role, or that refuses one by typo.
         VACUOUS AGAINST: the f89766a version, which assigns all seven.
         """
-        from clinical.data_access import HUMAN_ASSIGNABLE_ROLES
+        from clinical.data_access import HUMAN_ASSIGNABLE_ROLES, StepUpVerificationError
 
-        for role in HUMAN_ASSIGNABLE_ROLES:
+        # WP9 (founder decision 2026-11-29): the Administrator role is granted ONLY with the caller's fresh second-factor confirmation
+        # (`assign_role_confirmed`; proved, with the ticket, in test_onb_stepup_admin_grant_dao.py). The plain method refuses it, and this world's Administrator has
+        # no enrolled factor, so the positive twin covers every OTHER assignable role and pins the refusal of that one.
+        plain = [role for role in HUMAN_ASSIGNABLE_ROLES if role != "Administrator"]
+        assert "Administrator" in HUMAN_ASSIGNABLE_ROLES
+        for role in plain:
             basis = "GMC 1234567, consultant" if role == "Approver" else None
             dao.assign_role(world["admin"], world["target_id"], role, basis=basis)
+        with pytest.raises(StepUpVerificationError):
+            dao.assign_role(world["admin"], world["target_id"], "Administrator")
+        conn.rollback()
         conn.commit()
 
         target_session = dao.login("human@w141.test", world["org_id"], PASSWORD)
         conn.commit()
         held = {a.role for a in dao.get_user_roles(target_session)}
-        assert set(HUMAN_ASSIGNABLE_ROLES) <= held, held
-        assert "System" not in held, held
+        assert set(plain) <= held, held
+        assert "Administrator" not in held and "System" not in held, held
 
     def test_the_real_system_principal_still_records_a_fastq_set(self, dao, conn, world):
         """
@@ -321,7 +329,7 @@ class TestThePositiveTwins:
 
 
 class TestTheVocabularyIsUnchangedAndTheSplitIsExplicit:
-    def test_ROLES_still_holds_all_seven_because_the_schema_CHECK_does(self):
+    def test_ROLES_holds_all_eight_because_the_schema_CHECK_does(self):
         """
         NO SCHEMA CHANGE AND NO ROLE REMOVED. `role_assignments.role` has a
         CHECK constraint enumerating all seven names, and
@@ -332,10 +340,10 @@ class TestTheVocabularyIsUnchangedAndTheSplitIsExplicit:
         """
         from clinical.data_access import HUMAN_ASSIGNABLE_ROLES, ROLES
 
-        assert len(ROLES) == 7, ROLES
+        assert len(ROLES) == 8, ROLES  # seven, plus 'Legal and Privacy' (D-07, migration 0020)
         assert "System" in ROLES
         assert set(ROLES) - set(HUMAN_ASSIGNABLE_ROLES) == {"System"}
-        assert len(HUMAN_ASSIGNABLE_ROLES) == 6, HUMAN_ASSIGNABLE_ROLES
+        assert len(HUMAN_ASSIGNABLE_ROLES) == 7, HUMAN_ASSIGNABLE_ROLES
 
     def test_the_schema_CHECK_still_accepts_System(self, conn, clinical_dsn):
         """

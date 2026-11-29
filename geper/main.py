@@ -34,6 +34,7 @@ from component_identity import COMPONENT_NAME, SHORT_NAME  # noqa: E402
 from config import CONFIG  # noqa: E402
 from pipeline.hpo.utils import build_phenotype_result  # noqa: E402
 from pipeline.orchestrator import GeperPipeline  # noqa: E402
+from pipeline.run_status import EXIT_OK, degraded_reasons, exit_code_for_document  # noqa: E402
 from utils.exceptions import PipelineError  # noqa: E402
 from utils.logger import get_logger  # noqa: E402
 from utils.service_health import HEALTH, default_service_checks  # noqa: E402
@@ -260,7 +261,7 @@ def main() -> int:
 
         HEALTH.run_startup_checks(default_service_checks())
 
-        pipeline.run(args.vcf, max_variants=args.max_variants, resume=not args.no_resume)
+        document = pipeline.run(args.vcf, max_variants=args.max_variants, resume=not args.no_resume)
     except PipelineError as exc:
         logger.error(f"{SHORT_NAME} pipeline aborted: {exc}")
         return 1
@@ -275,7 +276,14 @@ def main() -> int:
         HEALTH.measure_latched_services()
         HEALTH.print_summary()
 
-    return 0
+    # PIPE-13: a run that finished but is degraded (a required source offline, failed variants, a report that could not be
+    # rendered) is not a success at the process boundary. The outputs stay on disk as an audit trail.
+    exit_code = exit_code_for_document(document)
+    if exit_code != EXIT_OK:
+        logger.error(
+            f"{SHORT_NAME} run finished DEGRADED -> exit code {exit_code}: {', '.join(degraded_reasons(document))}"
+        )
+    return exit_code
 
 
 if __name__ == "__main__":

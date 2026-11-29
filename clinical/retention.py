@@ -161,10 +161,27 @@ DEFAULT_MINOR_VCF_RETENTION_DAYS = 10 * 365  # 3650
 MINOR_AGE_THRESHOLD_YEARS = 18
 
 
+class ManualReviewRequiredError(ValueError):
+    """
+    FOUNDER DECISION (DATA-01): a 29-February birth date is NOT resolved automatically. Which day is the 18th birthday of a
+    patient born on 29 February (28 February or 1 March) is an age-calculation POLICY that Clinical and Legal/Privacy have not
+    yet approved, so the age-conditional retention rule refuses to guess and the case goes to manual review. A ValueError (the
+    exception this arithmetic used to raise, obscurely, for these patients), so existing handlers still see one; the message says
+    what to do.
+    """
+
+
 def is_minor_at(dob: date, at: date) -> bool:
     """Whether a patient born `dob` had not yet reached MINOR_AGE_THRESHOLD_YEARS
     as of date `at` (e.g. a sample's collection date). Pure and DB-free so the
-    age-conditional branch itself is unit-testable without a connection."""
+    age-conditional branch itself is unit-testable without a connection.
+
+    Raises `ManualReviewRequiredError` for a 29-February birth date (founder decision, DATA-01)."""
+    if dob.month == 2 and dob.day == 29:
+        raise ManualReviewRequiredError(
+            "A patient born on 29 February needs manual review: the age-calculation policy for that birth date has not "
+            "been approved, so the minor/adult retention window is not decided automatically."
+        )
     threshold_birthday = date(dob.year + MINOR_AGE_THRESHOLD_YEARS, dob.month, dob.day)
     return at < threshold_birthday
 
@@ -212,6 +229,12 @@ class PurgeResult:
     unresolved_ids: List[uuid.UUID] = field(default_factory=list)
 
 
+# DATA-10: an overflow guard, NOT a retention policy. `retention_days` is an INTEGER and every purge statement multiplies it into an
+# interval and adds that to a release time; a stored value near the INTEGER maximum (about 5.9 million years) overflows the timestamp
+# range, and the statement then raised for the WHOLE organisation, so no row of that class could ever be purged. Each statement now
+# reads `LEAST(retention_days, 3650000)` (3,650,000 days, 10,000 years): a larger stored value is treated as 10,000 years, which is
+# "never" for every practical purpose, and it can no longer break the purge of other rows. The minimum and maximum values an
+# organisation MAY set are policy numbers still pending counsel (see `set_retention_policy`); this changes none of them.
 class RetentionPrincipal:
     """
     Wraps a connection opened as the clinical_retention role. See this
@@ -220,9 +243,19 @@ class RetentionPrincipal:
     connection.
     """
 
-    def __init__(self, connection: Any, clock: Optional[Any] = None) -> None:
+    def __init__(self, connection: Any, clock: Optional[Any] = None, tenant_mode: str = "bound") -> None:
+        # DATA-11 cutover (migration 0023). "bound" (the default): every purge binds ITS ORGANISATION through the database
+        # (`bind_retention_tenant`, executable only by `clinical_retention`) before it reads or writes, so the role acts on one
+        # organisation per transaction instead of all of them; "legacy" binds nothing (the pre-cutover role, or a test as the owner).
+        if tenant_mode not in ("bound", "legacy"):
+            raise ValueError(f"unknown tenant_mode {tenant_mode!r}")
         self.__connection = connection
         self._clock = clock
+        self._tenant_mode = tenant_mode
+
+    def _bind(self, org_id: uuid.UUID) -> None:
+        if self._tenant_mode == "bound":
+            self._execute("SELECT public.bind_retention_tenant(%s)", (org_id,))
 
     def _now(self) -> datetime:
         if self._clock is not None:
@@ -283,6 +316,8 @@ class RetentionPrincipal:
 
     def list_configured_policies(self) -> List[tuple]:
         """All (org_id, artefact_class, retention_days) rows -- what a scheduler would iterate."""
+        if self._tenant_mode == "bound":
+            return self._query("SELECT org_id, artefact_class, retention_days FROM public.retention_policy_schedule()")
         return self._query("SELECT org_id, artefact_class, retention_days FROM retention_policies")
 
     def purge_expired(self, org_id: uuid.UUID, artefact_class: str, now: Optional[datetime] = None) -> PurgeResult:
@@ -299,6 +334,8 @@ class RetentionPrincipal:
         eligible; the queries below all filter on retention_days IS NOT NULL.
         """
         when = now if now is not None else self._now()
+        if artefact_class in ("report", "run_document", "vcf", "call_set"):
+            self._bind(org_id)
 
         if artefact_class == "report":
             return self._purge_reports(org_id, when)
@@ -331,6 +368,16 @@ class RetentionPrincipal:
             WHERE r.org_id = %s
               AND r.tombstoned_at IS NULL
               AND r.retention_days IS NOT NULL
+              -- D-07: a LEGAL HOLD SUSPENDS DELETION. A report with a hold in force (placed and not yet released) is never
+              -- tombstoned, whatever its retention clock says; the hold is released only through the authorised review workflow.
+              AND NOT EXISTS (
+                  SELECT 1 FROM report_legal_hold_events hp
+                  WHERE hp.org_id = r.org_id AND hp.report_id = r.id AND hp.event = 'placed'
+                    AND NOT EXISTS (
+                        SELECT 1 FROM report_legal_hold_events hr
+                        WHERE hr.org_id = hp.org_id AND hr.hold_id = hp.hold_id AND hr.event = 'released'
+                    )
+              )
               AND (
                   SELECT MIN(re.released_at) FROM release_events re
                   WHERE re.org_id = r.org_id AND re.report_id = r.id
@@ -338,7 +385,7 @@ class RetentionPrincipal:
               AND (
                   SELECT MIN(re.released_at) FROM release_events re
                   WHERE re.org_id = r.org_id AND re.report_id = r.id
-              ) + (r.retention_days * INTERVAL '1 day') <= %s
+              ) + (LEAST(r.retention_days, 3650000) * INTERVAL '1 day') <= %s
               AND NOT EXISTS (
                   SELECT 1 FROM amendments a
                   JOIN reports r2 ON r2.org_id = a.org_id AND r2.id = a.amendment_report_id
@@ -418,6 +465,12 @@ class RetentionPrincipal:
                 "UPDATE report_retractions SET tombstoned_at = %s, tombstoned_by = %s WHERE org_id = %s AND id = %s",
                 (now, actor_id, org_id, retraction_id),
             )
+            # RPT-04 (migration 0018): the post-retraction clinical review (opened, assigned, completed) goes with the retraction.
+            self._execute(
+                "UPDATE retraction_review_events SET tombstoned_at = %s, tombstoned_by = %s "
+                "WHERE org_id = %s AND retraction_id = %s AND tombstoned_at IS NULL",
+                (now, actor_id, org_id, retraction_id),
+            )
             notification_debt_rows = self._query(
                 "SELECT id FROM retraction_notifications "
                 "WHERE org_id = %s AND retraction_id = %s AND tombstoned_at IS NULL",
@@ -429,6 +482,22 @@ class RetentionPrincipal:
                     "WHERE org_id = %s AND id = %s",
                     (now, actor_id, org_id, debt_id),
                 )
+                # RPT-11 (migration 0015): the delivery / acknowledgement / completion events recorded against the debt
+                # have no standing without it.
+                self._execute(
+                    "UPDATE retraction_notification_events SET tombstoned_at = %s, tombstoned_by = %s "
+                    "WHERE org_id = %s AND notification_id = %s AND tombstoned_at IS NULL",
+                    (now, actor_id, org_id, debt_id),
+                )
+
+        # RPT-21 / RPT-01 (migrations 0014, 0016): a return of THIS report and the record of the artefacts presented for it
+        # are artefacts of this report and of nothing else.
+        for table in ("report_returns", "report_presented_artifacts", "report_final_artifacts"):
+            self._execute(
+                f"UPDATE {table} SET tombstoned_at = %s, tombstoned_by = %s "  # noqa: S608 -- constant table names
+                "WHERE org_id = %s AND report_id = %s AND tombstoned_at IS NULL",
+                (now, actor_id, org_id, report_id),
+            )
 
         release_event_rows = self._query(
             "SELECT id FROM release_events WHERE org_id = %s AND report_id = %s AND tombstoned_at IS NULL",
@@ -511,7 +580,7 @@ class RetentionPrincipal:
                   SELECT MAX(re.released_at) FROM reports r
                   JOIN release_events re ON re.org_id = r.org_id AND re.report_id = r.id
                   WHERE r.org_id = i.org_id AND r.interpretation_id = i.id
-              ) + (i.retention_days * INTERVAL '1 day') <= %s
+              ) + (LEAST(i.retention_days, 3650000) * INTERVAL '1 day') <= %s
               AND NOT EXISTS (
                   SELECT 1 FROM reports r
                   WHERE r.org_id = i.org_id AND r.interpretation_id = i.id AND r.tombstoned_at IS NULL
@@ -555,6 +624,12 @@ class RetentionPrincipal:
                 "UPDATE reviewer_claims SET tombstoned_at = %s, tombstoned_by = %s WHERE org_id = %s AND id = %s",
                 (now, actor_id, org_id, claim_id),
             )
+            # RPT-06 (migration 0014): the acknowledgement / resolution of a claim goes with the claim.
+            self._execute(
+                "UPDATE claim_resolutions SET tombstoned_at = %s, tombstoned_by = %s "
+                "WHERE org_id = %s AND claim_id = %s AND tombstoned_at IS NULL",
+                (now, actor_id, org_id, claim_id),
+            )
 
     def _purge_vcfs(self, org_id: uuid.UUID, now: datetime) -> PurgeResult:
         """
@@ -590,7 +665,7 @@ class RetentionPrincipal:
                   JOIN reports r ON r.org_id = i.org_id AND r.interpretation_id = i.id
                   JOIN release_events re ON re.org_id = r.org_id AND re.report_id = r.id
                   WHERE i.org_id = v.org_id AND i.vcf_id = v.id
-              ) + (v.retention_days * INTERVAL '1 day') <= %s
+              ) + (LEAST(v.retention_days, 3650000) * INTERVAL '1 day') <= %s
               AND NOT EXISTS (
                   SELECT 1 FROM interpretations i
                   WHERE i.org_id = v.org_id AND i.vcf_id = v.id AND i.tombstoned_at IS NULL
@@ -665,7 +740,7 @@ class RetentionPrincipal:
             + self._CALLSET_ANCHOR_SQL
             + " IS NOT NULL AND "
             + self._CALLSET_ANCHOR_SQL
-            + " + (cs.retention_days * INTERVAL '1 day') <= %s "
+            + " + (LEAST(cs.retention_days, 3650000) * INTERVAL '1 day') <= %s "
             "AND NOT EXISTS (SELECT 1 FROM call_sets s WHERE s.org_id = cs.org_id AND s.supersedes_id = cs.id "
             "                 AND s.tombstoned_at IS NULL)"
         )

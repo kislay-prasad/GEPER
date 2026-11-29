@@ -488,7 +488,7 @@ class TestRetentionRedactedEvidenceIsNotNeverAttached:
         validated(su, dao, world)
         release(su, world, world.run, datetime.datetime(2030, 1, 1, tzinfo=datetime.timezone.utc))
         system_principal(dao, world.org)
-        RetentionPrincipal(ret_conn).purge_expired(
+        RetentionPrincipal(ret_conn, tenant_mode="legacy").purge_expired(
             world.org, "call_set", now=datetime.datetime(2060, 1, 1, tzinfo=datetime.timezone.utc)
         )
         ret_conn.commit()

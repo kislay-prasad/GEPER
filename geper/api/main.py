@@ -61,22 +61,25 @@ from __future__ import annotations
 
 import enum
 from contextlib import asynccontextmanager
+import json
 import logging
 import os
+import re
 import sys
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Response, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Path as PathParam, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 from component_identity import COMPONENT_NAME, SHORT_NAME
 from pipeline.alphafold.lookup import AlphaFoldLookup
+from pipeline.assembly_validator import canonical_assembly
 
 from . import service_health
-from .submission_store import SubmissionStore
+from .submission_store import SubmissionKeyConflictError, SubmissionStore
 from .vcf_paths import VcfPathError, resolve_vcf_path
 
 logger = logging.getLogger("geper.structures_api")
@@ -141,6 +144,15 @@ def _load_api_keys() -> Optional[Dict[str, uuid.UUID]]:
 
 _API_KEYS: Optional[Dict[str, uuid.UUID]] = _load_api_keys()
 _CORS_ORIGINS_ENV: Optional[str] = os.getenv("GEPER_CORS_ORIGINS")  # None if unset; "*" applied later
+
+
+def _parse_cors_origins(raw: Optional[str]) -> List[str]:
+    """OPS-N09: comma-separated origins, whitespace-tolerant, empties dropped. `"a, b"` used to leave `" b"` (never matching)
+    and `""` used to count as "set" and then become `"*"`."""
+    return [origin.strip() for origin in (raw or "").split(",") if origin.strip()]
+
+
+_CORS_ORIGIN_LIST: List[str] = _parse_cors_origins(_CORS_ORIGINS_ENV)
 _DEV_INSECURE: bool = os.getenv("GEPER_DEV_INSECURE", "") == "1"
 
 if _API_KEYS is None:
@@ -170,10 +182,18 @@ def _refuse_insecure_defaults_unless_opted_in() -> None:
         name
         for name, value in (
             ("GEPER_API_KEYS", _API_KEYS),
-            ("GEPER_CORS_ORIGINS", _CORS_ORIGINS_ENV),
+            # OPS-N09: an empty/blank value is "not set", not a wildcard.
+            ("GEPER_CORS_ORIGINS", _CORS_ORIGIN_LIST or None),
         )
         if value is None
     ]
+    if not missing and "*" in _CORS_ORIGIN_LIST:
+        sys.stderr.write(
+            "ERROR: refusing to start with GEPER_CORS_ORIGINS containing '*' (any website could call this API with the "
+            "caller's credentials). List the real origins, or set GEPER_DEV_INSECURE=1 to run insecurely on purpose "
+            "(dev/test only).\n"
+        )
+        sys.exit(1)
     if missing:
         sys.stderr.write(
             "ERROR: refusing to start with insecure defaults -- "
@@ -270,7 +290,7 @@ app = FastAPI(
 )
 
 # CORS — restrict origins in production via GEPER_CORS_ORIGINS env var
-_cors_origins = (_CORS_ORIGINS_ENV or "*").split(",")
+_cors_origins = _CORS_ORIGIN_LIST or ["*"]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
@@ -309,14 +329,26 @@ class MappingStatus(str, enum.Enum):
     NOT_MAPPABLE = "not_mappable"
 
 
+# OPS-14: bounds on the free-text fields of a submission. Generous (an identifier, a path, a reference), but finite, so
+# an authenticated caller cannot make the service store or forward an arbitrarily large or control-character string.
+_MAX_KEY_CHARS = 256
+_MAX_REF_CHARS = 256
+_MAX_PATH_CHARS = 4096
+_MAX_STRUCTURED_BYTES = 64 * 1024
+_CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
+
+# The UniProt accession format (https://www.uniprot.org/help/accession_numbers), upper-case.
+_UNIPROT_ACCESSION = re.compile(r"^([OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9]([A-Z][A-Z0-9]{2}[0-9]){1,2})$")
+
+
 class InterpretationSubmissionRequest(BaseModel):
     """Request body for POST /interpretations."""
 
-    submission_key: str
-    vcf_path: str
+    submission_key: str = Field(min_length=1, max_length=_MAX_KEY_CHARS)
+    vcf_path: str = Field(max_length=_MAX_PATH_CHARS)
     assembly: str
-    sample_ref: str
-    consent_ref: str
+    sample_ref: str = Field(max_length=_MAX_REF_CHARS)
+    consent_ref: str = Field(max_length=_MAX_REF_CHARS)
     # The clinical order and sample this run interprets (2026-09-12, D0).
     # Required: the worker writes the result as a clinical interpretation of
     # this sample, and a run it cannot attribute to one is not run. The
@@ -325,6 +357,29 @@ class InterpretationSubmissionRequest(BaseModel):
     sample_id: uuid.UUID
     hpo_terms: Optional[Dict[str, Any]] = None
     qc_metrics: Optional[Dict[str, Any]] = None
+
+    @field_validator("submission_key", "vcf_path", "sample_ref", "consent_ref")
+    @classmethod
+    def _no_control_characters(cls, value: str) -> str:
+        if _CONTROL_CHARACTERS.search(value):
+            raise ValueError("must not contain control characters")
+        return value
+
+    @field_validator("assembly")
+    @classmethod
+    def _assembly_is_recognised(cls, value: str) -> str:
+        # The value is stored as given (a replay of the same submission_key must stay a replay); only a value the engine
+        # would refuse (EVD-06) is refused here, at the door, instead of failing the job later.
+        if canonical_assembly(value) is None:
+            raise ValueError("assembly must be GRCh37 or GRCh38 (or a recognised spelling of one)")
+        return value
+
+    @field_validator("hpo_terms", "qc_metrics")
+    @classmethod
+    def _structured_input_is_bounded(cls, value: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if value is not None and len(json.dumps(value, default=str)) > _MAX_STRUCTURED_BYTES:
+            raise ValueError(f"must not exceed {_MAX_STRUCTURED_BYTES} bytes when serialised")
+        return value
 
 
 class InterpretationSubmissionResponse(BaseModel):
@@ -501,9 +556,11 @@ def readyz(response: Response) -> Dict[str, Any]:
     """200 only when the configuration the API needs to take a submission safely is in place. Reports problem CODES
     only: this route is unauthenticated, and the messages name paths."""
     problems = service_health.validate("api")
-    if problems:
+    # JOB-11: what configuration cannot see (a queue nobody is working, a worker that stopped beating, a full volume), as codes.
+    codes = [code for code, _message in problems] + service_health.runtime_problems()
+    if codes:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-        return {"status": "not_ready", "problems": [code for code, _message in problems]}
+        return {"status": "not_ready", "problems": codes}
     return {"status": "ready"}
 
 
@@ -514,7 +571,7 @@ def readyz(response: Response) -> Dict[str, Any]:
     summary="AlphaFold DB structural annotation for one variant's mapped residue",
 )
 def get_structure_annotation(
-    accession: str,
+    accession: str = PathParam(max_length=16),
     protein_position: Optional[int] = None,
     lookup: AlphaFoldLookup = Depends(get_alphafold_lookup),
     _auth: None = Depends(_require_api_key),
@@ -525,6 +582,10 @@ def get_structure_annotation(
     an error -- it produces `mapping_status: no_position` with a reason
     naming exactly that.
     """
+    # OPS-14: the accession goes into an upstream URL, so it must BE an accession and nothing else (no path segments,
+    # query strings or encoded separators). Case is normalised first, as the lookup does.
+    if not _UNIPROT_ACCESSION.match(accession.strip().upper()):
+        raise HTTPException(status_code=422, detail="accession is not a valid UniProt accession")
     raw = lookup.query_variant({"accession": accession}, protein_position=protein_position)
     return _map_to_response(raw)
 
@@ -577,18 +638,22 @@ def post_interpretation(
             status_code=503 if exc.code == "vcf_root_not_configured" else 400, detail=exc.public_message
         ) from None
 
-    submission, replayed = store.create_or_replay_submission(
-        org_id=str(org_id),
-        order_id=str(req.order_id),
-        sample_id=str(req.sample_id),
-        submission_key=req.submission_key,
-        vcf_path=str(approved_vcf),
-        assembly=req.assembly,
-        sample_ref=req.sample_ref,
-        consent_ref=req.consent_ref,
-        hpo_terms=req.hpo_terms,
-        qc_metrics=req.qc_metrics,
-    )
+    try:
+        submission, replayed = store.create_or_replay_submission(
+            org_id=str(org_id),
+            order_id=str(req.order_id),
+            sample_id=str(req.sample_id),
+            submission_key=req.submission_key,
+            vcf_path=str(approved_vcf),
+            assembly=req.assembly,
+            sample_ref=req.sample_ref,
+            consent_ref=req.consent_ref,
+            hpo_terms=req.hpo_terms,
+            qc_metrics=req.qc_metrics,
+        )
+    except SubmissionKeyConflictError as exc:
+        # JOB-05: a key replayed with DIFFERENT work is a client error, not an idempotent replay.
+        raise HTTPException(status_code=409, detail=str(exc)) from None
 
     if replayed:
         # Already on file for this organisation: nothing was accepted here, so

@@ -1,0 +1,33 @@
+unpaired GRCh37 variant: ('17', 41276044, 'A', 'T') ('rs80357410', 'SNV', 'T')
+unpaired GRCh37 variant: ('17', 41276043, 'C', 'T') ('rs80357198', 'SNV', 'T')
+unpaired GRCh37 variant: ('17', 41276043, 'C', 'G') ('rs80357198', 'SNV', 'G')
+unpaired GRCh37 variant: ('17', 41276044, 'A', 'G') ('rs80357410', 'SNV', 'G')
+variants paired: 22 of 26 GRCh37 / 22 GRCh38
+confidence GRCh37-OFF == GRCh38: 0 | GRCh37-ON == GRCh38: 3 | ACMG classification GRCh37 == GRCh38: 21 of 22
+mean |GRCh37-OFF minus GRCh38|: 9.934 | mean |GRCh37-ON minus GRCh38|: 4.636
+GRCh37-OFF lower than GRCh38 in: 21 | GRCh37-ON lower than GRCh38 in: 18 | ON higher than GRCh38 in: 1
+label agreement with GRCh38: OFF 11 | ON 19 of 22
+distribution of (GRCh38 - GRCh37-OFF): {-5.05: 1, 5.31: 2, 6.25: 1, 7.88: 1, 9.56: 4, 11.25: 10, 11.33: 1, 13.33: 2}
+distribution of (GRCh38 - GRCh37-ON): {-11.3: 1, 0.0: 3, 3.5: 1, 4.25: 4, 5.0: 10, 6.02: 1, 7.08: 2}
+  rs76171189    insertion    GRCh37 17:41209079  conf OFF  57.292 ON  63.542 GRCh38  52.240 | labels Moderate/Moderate/Moderate | ACMG Pathogenic/Uncertain Significance
+  rs28934578    SNV       A  GRCh37 17:7578406   conf OFF  58.542 ON  64.792 GRCh38  69.792 | labels Moderate/Moderate/High | ACMG Likely Pathogenic/Likely Pathogenic
+  rs28934578    SNV       G  GRCh37 17:7578406   conf OFF  46.042 ON  52.292 GRCh38  59.375 | labels Moderate/Moderate/Moderate | ACMG Likely Pathogenic/Likely Pathogenic
+  rs28934578    SNV       T  GRCh37 17:7578406   conf OFF  60.625 ON  66.875 GRCh38  71.875 | labels Moderate/High/High | ACMG Likely Pathogenic/Likely Pathogenic
+  rs113993960   deletion     GRCh37 7:117199644 conf OFF  48.698 ON  54.010 GRCh38  54.010 | labels Moderate/Moderate/Moderate | ACMG Uncertain Significance/Uncertain Significance
+  rs113993960   insertion    GRCh37 7:117199644 conf OFF  42.708 ON  48.958 GRCh38  48.958 | labels Moderate/Moderate/Moderate | ACMG Likely Pathogenic/Likely Pathogenic
+  rs334         SNV       A  GRCh37 11:5248232   conf OFF  41.125 ON  45.500 GRCh38  49.000 | labels Moderate/Moderate/Moderate | ACMG Likely Benign/Likely Benign
+  rs334         SNV       C  GRCh37 11:5248232   conf OFF  46.042 ON  52.292 GRCh38  57.292 | labels Moderate/Moderate/Moderate | ACMG Uncertain Significance/Uncertain Significance
+  rs334         SNV       G  GRCh37 11:5248232   conf OFF  45.510 ON  50.823 GRCh38  56.844 | labels Moderate/Moderate/Moderate | ACMG Uncertain Significance/Uncertain Significance
+  rs429358      SNV       C  GRCh37 19:45411941  conf OFF  36.656 ON  41.969 GRCh38  46.219 | labels Low/Moderate/Moderate | ACMG Benign/Benign
+  rs1801133     SNV       A  GRCh37 1:11856378  conf OFF  60.625 ON  66.875 GRCh38  71.875 | labels Moderate/High/High | ACMG Benign/Benign
+  rs1801133     SNV       C  GRCh37 1:11856378  conf OFF  46.042 ON  52.292 GRCh38  57.292 | labels Moderate/Moderate/Moderate | ACMG Uncertain Significance/Uncertain Significance
+  rs80359550    deletion     GRCh37 13:32914437  conf OFF  41.615 ON  46.927 GRCh38  46.927 | labels Moderate/Moderate/Moderate | ACMG Uncertain Significance/Uncertain Significance
+  rs121913529   SNV       A  GRCh37 12:25398284  conf OFF  58.750 ON  65.000 GRCh38  70.000 | labels Moderate/High/High | ACMG Likely Pathogenic/Likely Pathogenic
+  rs121913529   SNV       G  GRCh37 12:25398284  conf OFF  58.750 ON  65.000 GRCh38  70.000 | labels Moderate/High/High | ACMG Likely Pathogenic/Likely Pathogenic
+  rs121913529   SNV       T  GRCh37 12:25398284  conf OFF  58.750 ON  65.000 GRCh38  70.000 | labels Moderate/High/High | ACMG Likely Pathogenic/Likely Pathogenic
+  rs113488022   SNV       C  GRCh37 7:140453136 conf OFF  44.094 ON  49.406 GRCh38  53.656 | labels Moderate/Moderate/Moderate | ACMG Likely Pathogenic/Likely Pathogenic
+  rs113488022   SNV       G  GRCh37 7:140453136 conf OFF  33.469 ON  38.781 GRCh38  43.031 | labels Low/Low/Moderate | ACMG Likely Pathogenic/Likely Pathogenic
+  rs113488022   SNV       T  GRCh37 7:140453136 conf OFF  41.615 ON  46.927 GRCh38  51.177 | labels Moderate/Moderate/Moderate | ACMG Likely Pathogenic/Likely Pathogenic
+  rs121913343   SNV       A  GRCh37 17:7577121   conf OFF  58.750 ON  65.000 GRCh38  70.000 | labels Moderate/High/High | ACMG Likely Pathogenic/Likely Pathogenic
+  rs121913343   SNV       C  GRCh37 17:7577121   conf OFF  56.667 ON  62.917 GRCh38  70.000 | labels Moderate/Moderate/High | ACMG Likely Pathogenic/Likely Pathogenic
+  rs121913343   SNV       T  GRCh37 17:7577121   conf OFF  58.750 ON  65.000 GRCh38  70.000 | labels Moderate/High/High | ACMG Likely Pathogenic/Likely Pathogenic

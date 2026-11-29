@@ -25,7 +25,11 @@
 # PROFILES
 #   with-db   the bundled PostgreSQL 16. Omit it to use an external database
 #             (point clinical_dsn / clinical_bootstrap_dsn at it).
-#   ops       one-shot operator jobs (first-administrator provisioning).
+#   ops       one-shot operator jobs (first-administrator provisioning; the platform operators' two-person bootstrap).
+#   platform  the PLATFORM PLANE (hospital onboarding, migration 0024): a SECOND service `clinical-platform`, its own listener and DSN, serving the platform
+#             operators only, plus the one-shot `clinical-platform-init` that gives the role `clinical_platform` its LOGIN. Omit it entirely for a deployment
+#             that has no platform plane (a hospital on premises): nothing else needs it, the role stays NOLOGIN, and the two platform secret files
+#             (`scripts/clinical-secrets.sh --no-platform`) need not exist.
 #   test      the clinical test suite and its own disposable database.
 #
 # WHAT IS PUBLISHED: only the API, only on 127.0.0.1. The database publishes
@@ -60,6 +64,14 @@ x-clinical-hardening: &clinical-hardening
   security_opt:
     - no-new-privileges:true
 
+# RESOURCE LIMITS (OPS-N05). Every service below sets mem_limit, memswap_limit (equal: no swap, a container over its limit is
+# killed instead of pushing the host into swap), cpus and pids_limit, so one runaway container cannot take the host (and a
+# co-located bundled database) down. THE NUMBERS ARE UNMEASURED STARTING POINTS chosen from the service's shape (the API's
+# thread pool opens up to 40 database connections; the database's shared buffers and shm), not capacity figures from a load
+# test. Size the API and the database to your host and load through CLINICAL_API_MEM_LIMIT / CLINICAL_DB_MEM_LIMIT in
+# .env.clinical (docs/CLINICAL_DEPLOYMENT.md, "Resource limits"); a memory limit set below a service's real peak turns into an
+# out-of-memory kill and a restart loop, which is why the defaults err high.
+
 # Bounded container logs. Docker's default json-file driver has NO size limit, so
 # an access log (client addresses, record UUIDs in request paths) would grow
 # without bound and be kept for as long as the container exists. Five files of
@@ -91,6 +103,12 @@ services:
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
     secrets:
       - postgres_password
+    mem_limit: ${CLINICAL_DB_MEM_LIMIT:-2g}
+    memswap_limit: ${CLINICAL_DB_MEM_LIMIT:-2g}
+    cpus: ${CLINICAL_DB_CPUS:-1.0}
+    pids_limit: 256
+    # PostgreSQL's parallel queries and sorts use /dev/shm; Docker's default (64 MB) is too small for them.
+    shm_size: 256m
     volumes:
       - clinical-pgdata:/var/lib/postgresql/data
     networks:
@@ -119,14 +137,28 @@ services:
       - sh
       - -c
       - python -m clinical.bootstrap && python -m clinical.migrate --migrate && python -m clinical.migrate --verify
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
     environment:
       CLINICAL_BOOTSTRAP_DSN_FILE: /run/secrets/clinical_bootstrap_dsn
       CLINICAL_APP_PASSWORD_FILE: /run/secrets/clinical_app_password
       CLINICAL_RETENTION_PASSWORD_FILE: /run/secrets/clinical_retention_password
+      # DATA-11 cutover: the three roles the running application connects as (all three, or none)
+      CLINICAL_WEB_PASSWORD_FILE: /run/secrets/clinical_web_password
+      CLINICAL_WORKER_PASSWORD_FILE: /run/secrets/clinical_worker_password
+      CLINICAL_AUTH_PASSWORD_FILE: /run/secrets/clinical_auth_password
+      # MIGRATION 0024 (hospital onboarding): the operator plane's login role `clinical_platform` is created NOLOGIN by the migration and is deliberately NOT
+      # touched here: this job never sees the platform password, so a deployment that does not use the platform plane keeps the role NOLOGIN (decision D12:
+      # a hospital on premises may omit the profile). `clinical-platform-init` below, which exists only in the `platform` profile, gives it LOGIN.
     secrets:
       - clinical_bootstrap_dsn
       - clinical_app_password
       - clinical_retention_password
+      - clinical_web_password
+      - clinical_worker_password
+      - clinical_auth_password
     networks:
       - db
       - app
@@ -140,8 +172,11 @@ services:
   # clinical-api -- the service
   # ---------------------------------------------------------------------------
   # One uvicorn worker (the image default). The login throttle is per process, so
-  # more workers multiply its limits; and handlers block the event loop, so one
-  # worker serves one request at a time. See the document before raising it.
+  # more workers multiply its limits. Route handlers are plain `def` and run in the
+  # framework's thread pool (IDN-08), so one worker serves many requests at once
+  # (default pool: 40 threads, so up to 40 database connections); the liveness probe
+  # stays on the event loop and answers while logins are being verified. See the
+  # document before raising the worker count.
   #
   # FORWARDED_ALLOW_IPS is uvicorn's own setting: the addresses whose
   # X-Forwarded-* headers are believed. The default, 127.0.0.1, believes nobody
@@ -150,13 +185,43 @@ services:
   # proxy's explicit address (CLINICAL_FORWARDED_ALLOW_IPS) and only then.
   clinical-api:
     <<: [*clinical-image, *clinical-hardening, *clinical-logging]
+    mem_limit: ${CLINICAL_API_MEM_LIMIT:-1g}
+    memswap_limit: ${CLINICAL_API_MEM_LIMIT:-1g}
+    cpus: ${CLINICAL_API_CPUS:-1.0}
+    pids_limit: 256
     environment:
-      CLINICAL_DSN_FILE: /run/secrets/clinical_dsn
-      CLINICAL_TOTP_SECRET_KEYS_FILE: /run/secrets/clinical_totp_secret_keys
+      # DATA-11 cutover: the API connects as `clinical_web` (requests; the database binds the tenant from the session token) and,
+      # for the two login routes only, as `clinical_auth`. There is no CLINICAL_DSN here: the shared DSN is not a fallback.
+      CLINICAL_WEB_DSN_FILE: /run/secrets/clinical_web_dsn
+      CLINICAL_AUTH_DSN_FILE: /run/secrets/clinical_auth_dsn
+      # D-09 (two distinct custodians for key access): the TOTP secret-encryption key is accepted ONLY as TWO SHARES, two separately
+      # mounted secret files held by two different people (python -m clinical.key_custody; docs/CLINICAL_DEPLOYMENT.md). The service
+      # reads the two files itself (these are paths, not values) and refuses to start / fails /readyz if only one is present or they do
+      # not combine to a valid key. The single-key CLINICAL_TOTP_SECRET_KEYS(_FILE) form is NOT accepted any more.
+      CLINICAL_TOTP_KEY_SHARE_A_FILE: /run/secrets/clinical_totp_key_share_a
+      CLINICAL_TOTP_KEY_SHARE_B_FILE: /run/secrets/clinical_totp_key_share_b
       FORWARDED_ALLOW_IPS: ${CLINICAL_FORWARDED_ALLOW_IPS:-127.0.0.1}
+      # VF-07 / B8: the application's OWN trust list for X-Forwarded-For (login throttle key, audit and session ip_address):
+      # the reverse proxy's explicit address or network, comma-separated. EMPTY (default) = nothing trusted, the header is ignored.
+      # `*`, `0.0.0.0/0` or a malformed entry REFUSES TO START the service and fails /readyz by name (docs/DEPLOYMENT_SECURITY_HEADERS.md).
+      CLINICAL_TRUSTED_PROXIES: ${CLINICAL_TRUSTED_PROXIES:-}
+      # D-07 final-artefact store (docs/CLINICAL_DEPLOYMENT.md, "The final-artefact store"). NON-SECRET settings only, each
+      # EMPTY by default: with no store configured every report release fails closed. There is deliberately no default for the
+      # object-lock mode or the staging retention -- both are founder/Legal decisions. Storage credentials are never put here;
+      # use the platform's own mechanism (instance/workload role).
+      CLINICAL_ARTIFACT_STORE: ${CLINICAL_ARTIFACT_STORE:-}
+      CLINICAL_ARTIFACT_S3_BUCKET: ${CLINICAL_ARTIFACT_S3_BUCKET:-}
+      CLINICAL_ARTIFACT_S3_PREFIX: ${CLINICAL_ARTIFACT_S3_PREFIX:-}
+      CLINICAL_ARTIFACT_S3_REGION: ${CLINICAL_ARTIFACT_S3_REGION:-}
+      CLINICAL_ARTIFACT_LOCK_MODE: ${CLINICAL_ARTIFACT_LOCK_MODE:-}
+      CLINICAL_ARTIFACT_STAGING_RETENTION_DAYS: ${CLINICAL_ARTIFACT_STAGING_RETENTION_DAYS:-}
+      # RPT-02: print the platform sample id on the final signed report. OFF (empty) until Clinical has reviewed the change.
+      CLINICAL_REPORT_PLATFORM_SAMPLE_ID: ${CLINICAL_REPORT_PLATFORM_SAMPLE_ID:-}
     secrets:
-      - clinical_dsn
-      - clinical_totp_secret_keys
+      - clinical_web_dsn
+      - clinical_auth_dsn
+      - clinical_totp_key_share_a
+      - clinical_totp_key_share_b
     ports:
       - "127.0.0.1:${CLINICAL_API_PORT:-8000}:8000"
     networks:
@@ -181,6 +246,10 @@ services:
     profiles: ["ops"]
     entrypoint: ["docker-entrypoint.sh", "python", "-m", "clinical.provision"]
     command: ["--help"]
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
     environment:
       CLINICAL_DSN_FILE: /run/secrets/clinical_dsn
       CLINICAL_FIRST_ADMIN_PASSWORD_FILE: /run/secrets/clinical_first_admin_password
@@ -194,6 +263,174 @@ services:
       clinical-db:
         condition: service_healthy
         required: false
+    restart: "no"
+
+  # ---------------------------------------------------------------------------
+  # clinical-platform-init -- gives the operator plane's database role its LOGIN (profile: platform ONLY)
+  # ---------------------------------------------------------------------------
+  # Runs after `clinical-init` (so migration 0024 has created the role NOLOGIN) and only when the platform profile is started: `bootstrap` then does
+  # `ALTER ROLE clinical_platform LOGIN PASSWORD <verifier>` from the platform password file. WITHOUT this profile no container ever holds that password
+  # and the role stays NOLOGIN, which is what decision D12 and the hospital runbook promise for an on-premises deployment. It passes the legacy roles'
+  # passwords again only because `bootstrap` requires them (it re-sets the same values, as `clinical-init` does on every run) and passes NONE of the three
+  # application-role passwords, so those roles are left exactly as `clinical-init` set them. Idempotent, one-shot, same hardening as `clinical-init`.
+  clinical-platform-init:
+    <<: [*clinical-image, *clinical-hardening, *clinical-logging]
+    profiles: ["platform"]
+    command:
+      - python
+      - -m
+      - clinical.bootstrap
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    environment:
+      CLINICAL_BOOTSTRAP_DSN_FILE: /run/secrets/clinical_bootstrap_dsn
+      CLINICAL_APP_PASSWORD_FILE: /run/secrets/clinical_app_password
+      CLINICAL_RETENTION_PASSWORD_FILE: /run/secrets/clinical_retention_password
+      CLINICAL_PLATFORM_PASSWORD_FILE: /run/secrets/clinical_platform_password
+    secrets:
+      - clinical_bootstrap_dsn
+      - clinical_app_password
+      - clinical_retention_password
+      - clinical_platform_password
+    networks:
+      - db
+    depends_on:
+      clinical-init:
+        condition: service_completed_successfully
+    restart: "no"
+
+  # ---------------------------------------------------------------------------
+  # clinical-platform -- the PLATFORM PLANE (profile: platform; hospital onboarding, migration 0024)
+  # ---------------------------------------------------------------------------
+  #   docker compose -f docker-compose.clinical.yml --env-file .env.clinical --profile platform up -d clinical-platform
+  # A SECOND ASGI app (`clinical.platform_app:app`), the same image, its OWN listener and its OWN database credential (`clinical_platform_dsn`): the platform
+  # operators register, suspend and reactivate hospitals and invite each hospital's first administrator. It has NO tenant route, reads NO tenant table and
+  # holds NO tenant DSN; the public `clinical-api` holds no platform DSN and mounts no platform route. It is published on 127.0.0.1 ONLY and is meant to be
+  # reached over the operators' VPN or bastion through a TLS proxy ON ITS OWN HOST NAME (cookies are per host, not per port: a shared host name would share
+  # cookie jars) that is NOT the hospitals' public proxy. Its session cookie is `__Host-platform_session`, `Secure`, so it works only over https or localhost.
+  # One uvicorn worker (its login throttle is per process). The TOTP key shares are the same two custody files as the API's: operator authenticators are
+  # encrypted under the same D-09 key. Its trusted-proxy lists are its own variables (the platform proxy is not the hospitals' proxy).
+  clinical-platform:
+    <<: [*clinical-image, *clinical-hardening, *clinical-logging]
+    profiles: ["platform"]
+    command:
+      - python
+      - -m
+      - uvicorn
+      - clinical.platform_app:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8001"
+      - --workers
+      - "1"
+      - --no-server-header
+      - --log-config
+      - /app/clinical/log_config.json
+    # The image's own check probes port 8000 (the tenant API); this service listens on 8001 and reports readiness from ITS OWN database role.
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import sys,urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8001/readyz', timeout=4); sys.exit(0 if r.status==200 else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    mem_limit: ${CLINICAL_PLATFORM_MEM_LIMIT:-512m}
+    memswap_limit: ${CLINICAL_PLATFORM_MEM_LIMIT:-512m}
+    cpus: ${CLINICAL_PLATFORM_CPUS:-0.5}
+    pids_limit: 128
+    environment:
+      # ONLY the platform role's DSN: there is no CLINICAL_DSN, CLINICAL_WEB_DSN or CLINICAL_AUTH_DSN here, and the platform app never falls back to one.
+      CLINICAL_PLATFORM_DSN_FILE: /run/secrets/clinical_platform_dsn
+      CLINICAL_TOTP_KEY_SHARE_A_FILE: /run/secrets/clinical_totp_key_share_a
+      CLINICAL_TOTP_KEY_SHARE_B_FILE: /run/secrets/clinical_totp_key_share_b
+      FORWARDED_ALLOW_IPS: ${CLINICAL_PLATFORM_FORWARDED_ALLOW_IPS:-127.0.0.1}
+      CLINICAL_TRUSTED_PROXIES: ${CLINICAL_PLATFORM_TRUSTED_PROXIES:-}
+      # An origin (scheme://host[:port]) the operators' console is served from when it is NOT the host the API is reached on. It can only ADD an allowed
+      # origin; the same-host rule and SameSite=Strict stay. Empty by default.
+      CLINICAL_PLATFORM_ALLOWED_ORIGINS: ${CLINICAL_PLATFORM_ALLOWED_ORIGINS:-}
+    secrets:
+      - clinical_platform_dsn
+      - clinical_totp_key_share_a
+      - clinical_totp_key_share_b
+    ports:
+      - "127.0.0.1:${CLINICAL_PLATFORM_PORT:-8001}:8001"
+    networks:
+      - db
+      - app
+    depends_on:
+      clinical-init:
+        condition: service_completed_successfully
+      clinical-platform-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # clinical-platform-bootstrap -- the two-person operator bootstrap (profile: ops)
+  # ---------------------------------------------------------------------------
+  #   docker compose -f docker-compose.clinical.yml --env-file .env.clinical --profile platform --profile ops run --rm clinical-platform-bootstrap \
+  #     --email custodian@example.org --display-name "Custodian One" --operating-context "who, why, from where" --yes
+  # Run ONCE by EACH of TWO custodians, separately. Creates one `operator_admin` in the state `pending_activation` and prints that operator's ONE-TIME
+  # ACTIVATION CODE ONCE, to standard error; the custodian then activates through the running platform service (choosing their OWN password and enrolling
+  # their OWN authenticator). It refuses for good after two. NO password secret exists for this job and no production credential is kept in the repository:
+  # the only secret it reads is the platform role's own DSN. Nothing to delete afterwards.
+  clinical-platform-bootstrap:
+    <<: [*clinical-image, *clinical-hardening, *clinical-logging]
+    profiles: ["ops"]
+    entrypoint: ["docker-entrypoint.sh", "python", "-m", "clinical.platform_bootstrap"]
+    command: ["--help"]
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    environment:
+      CLINICAL_PLATFORM_DSN_FILE: /run/secrets/clinical_platform_dsn
+    secrets:
+      - clinical_platform_dsn
+    networks:
+      - db
+    depends_on:
+      clinical-init:
+        condition: service_completed_successfully
+      # the operator plane's role has LOGIN only after this job ran: start the bootstrap with BOTH profiles (`--profile platform --profile ops`)
+      clinical-platform-init:
+        condition: service_completed_successfully
+        required: false
+    restart: "no"
+
+  # ---------------------------------------------------------------------------
+  # clinical-platform-recovery -- BREAK-GLASS re-issue of a lapsed bootstrap activation code (profile: ops)
+  # ---------------------------------------------------------------------------
+  # Only for the case where the first platform operators' activation codes lapsed before anyone activated and NO operator_admin is active
+  # (docs/onboarding/PLATFORM_OPERATOR_GUIDE.md section 4.4). It is a SEPARATE one-shot job from clinical-platform-bootstrap on purpose: it needs the
+  # administrative (owner) DSN, which the routine custodian job must never hold. It needs the hospital authorisation and the independent GEPER
+  # Security verification as named, referenced arguments; it is audited; the new code is printed once on stderr:
+  #   docker compose -f docker-compose.clinical.yml --env-file .env.clinical --profile ops run --rm clinical-platform-recovery \
+  #     --email EMAIL --operating-context TEXT --hospital-authoriser NAME --hospital-authorisation-reference REF \
+  #     --geper-security-verifier NAME --geper-security-verification-reference REF --yes
+  clinical-platform-recovery:
+    <<: [*clinical-image, *clinical-hardening, *clinical-logging]
+    profiles: ["ops"]
+    entrypoint: ["docker-entrypoint.sh", "python", "-m", "clinical.platform_bootstrap", "reissue-code"]
+    command: ["--help"]
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    environment:
+      CLINICAL_BOOTSTRAP_DSN_FILE: /run/secrets/clinical_bootstrap_dsn
+    secrets:
+      - clinical_bootstrap_dsn
+    networks:
+      - db
+    depends_on:
+      clinical-init:
+        condition: service_completed_successfully
     restart: "no"
 
   # ---------------------------------------------------------------------------
@@ -214,6 +451,12 @@ services:
     image: ${CLINICAL_POSTGRES_IMAGE:-postgres:16@sha256:f1c3376c26f2609ab9f29f71f824103fe2fcd8ee0346485cb6122a4f93df6f94}
     environment:
       POSTGRES_HOST_AUTH_METHOD: trust
+    # The data directory is a tmpfs, which counts against the memory limit: the suite's schema and rows must fit in it.
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 1.0
+    pids_limit: 256
+    shm_size: 256m
     tmpfs:
       - /var/lib/postgresql/data
     networks:
@@ -224,6 +467,43 @@ services:
       timeout: 3s
       retries: 20
       start_period: 5s
+
+  # OPS-N13: the runner below bind-mounts the WHOLE checkout, and in the documented default layout ./secrets (the real database
+  # passwords and the MFA key) is inside it. This one-shot job refuses to let the runner start while any secret-named file is
+  # present anywhere under the checkout (3 levels deep; .git is skipped). It prints the PATH of the first one it finds, never a
+  # content. Fix: point CLINICAL_SECRETS_DIR outside the repository (scripts/clinical-secrets.sh --dir DIR) and use that for the
+  # real stack; the suite needs no secret. The runner `depends_on` this job completing successfully.
+  clinical-test-guard:
+    <<: *clinical-hardening
+    profiles: ["test"]
+    image: ${CLINICAL_TEST_IMAGE:-geper-clinical:slim-test}
+    entrypoint: ["python", "-c"]
+    command:
+      - |
+        import os, sys
+        names = ("postgres_password", "clinical_totp_secret_keys", "clinical_totp_key_share_a", "clinical_totp_key_share_b")
+        root = "/repo"
+        for here, dirs, files in os.walk(root):
+            if ".git" in dirs:
+                dirs.remove(".git")
+            if here[len(root):].count("/") >= 3:
+                dirs[:] = []
+            for f in files:
+                if f in names or (f.startswith("clinical_") and (f.endswith("_password") or f.endswith("dsn"))):
+                    sys.stderr.write("REFUSING to start the clinical test runner: a secret file is inside the checkout it mounts: " + os.path.join(here, f) + "\n")
+                    sys.stderr.write("Move the secrets outside the repository (CLINICAL_SECRETS_DIR=/path/outside, then scripts/clinical-secrets.sh --dir that path).\n")
+                    sys.exit(1)
+    mem_limit: 64m
+    memswap_limit: 64m
+    cpus: 0.25
+    pids_limit: 32
+    volumes:
+      - type: bind
+        source: .
+        target: /repo
+        read_only: true
+    network_mode: none
+    restart: "no"
 
   clinical-test:
     <<: *clinical-hardening
@@ -240,6 +520,10 @@ services:
     # an internal network with a read-only root filesystem, so this costs little.
     tmpfs:
       - /tmp:exec
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 1.0
+    pids_limit: 512
     environment:
       CLINICAL_TEST_DSN: postgresql://postgres@clinical-test-db:5432/postgres
       CLINICAL_TEST_DB_DISPOSABLE: "1"
@@ -254,6 +538,8 @@ services:
     depends_on:
       clinical-test-db:
         condition: service_healthy
+      clinical-test-guard:
+        condition: service_completed_successfully
     restart: "no"
 
 networks:
@@ -278,9 +564,30 @@ secrets:
     file: ${CLINICAL_SECRETS_DIR:-./secrets}/clinical_retention_password
   clinical_first_admin_password:
     file: ${CLINICAL_SECRETS_DIR:-./secrets}/clinical_first_admin_password
-  clinical_totp_secret_keys:
-    file: ${CLINICAL_SECRETS_DIR:-./secrets}/clinical_totp_secret_keys
+  # D-09: the two halves of the TOTP key, created by the TWO custodians with `python -m clinical.key_custody split` (NOT by
+  # scripts/clinical-secrets.sh, which never sees the key). Keep the two files in two separate secret stores until deployment.
+  clinical_totp_key_share_a:
+    file: ${CLINICAL_SECRETS_DIR:-./secrets}/clinical_totp_key_share_a
+  clinical_totp_key_share_b:
+    file: ${CLINICAL_SECRETS_DIR:-./secrets}/clinical_totp_key_share_b
+  clinical_web_password:
+    file: ${CLINICAL_SECRETS_DIR:-./secrets}/clinical_web_password
+  clinical_worker_password:
+    file: ${CLINICAL_SECRETS_DIR:-./secrets}/clinical_worker_password
+  clinical_auth_password:
+    file: ${CLINICAL_SECRETS_DIR:-./secrets}/clinical_auth_password
+  # MIGRATION 0024: the operator plane's role (`clinical_platform`) password and its DSN.
+  clinical_platform_password:
+    file: ${CLINICAL_SECRETS_DIR:-./secrets}/clinical_platform_password
+  clinical_platform_dsn:
+    file: ${CLINICAL_SECRETS_DIR:-./secrets}/clinical_platform_dsn
   clinical_dsn:
     file: ${CLINICAL_SECRETS_DIR:-./secrets}/clinical_dsn
+  clinical_web_dsn:
+    file: ${CLINICAL_SECRETS_DIR:-./secrets}/clinical_web_dsn
+  clinical_auth_dsn:
+    file: ${CLINICAL_SECRETS_DIR:-./secrets}/clinical_auth_dsn
+  clinical_worker_dsn:
+    file: ${CLINICAL_SECRETS_DIR:-./secrets}/clinical_worker_dsn
   clinical_bootstrap_dsn:
     file: ${CLINICAL_SECRETS_DIR:-./secrets}/clinical_bootstrap_dsn

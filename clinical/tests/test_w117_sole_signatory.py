@@ -113,6 +113,11 @@ def _admin_session(dao, conn, org_id, email):
             "VALUES (%s, %s, 'Lab technician', %s, %s)",
             (user_id, org_id, user_id, datetime.datetime(2026, 9, 1, tzinfo=timezone.utc)),
         )
+        cur.execute(
+            "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
+            "VALUES (%s, %s, 'Interpreter', %s, %s)",
+            (user_id, org_id, user_id, datetime.datetime(2026, 9, 1, tzinfo=timezone.utc)),
+        )
     conn.commit()
     return dao.login(email, org_id, "password")
 
@@ -422,12 +427,14 @@ class TestTheWrappersAuditOnceAndOnlyOnce:
     audit reads.
     """
 
-    def test_approve_report_writes_one_report_approved_entry(self, dao, conn, signatory_a, interp_a, report_a):
+    def test_approve_report_writes_one_report_approved_entry(
+        self, dao, conn, signatory_a, approver_a, interp_a, report_a
+    ):
         dao.record_sole_signatory_claim(
             signatory_a, interpretation_id=interp_a, report_id=report_a, reason="Sole signatory concurrence."
         )
         dao.submit_for_review(signatory_a, report_a)
-        dao.approve_report(signatory_a, report_a)
+        dao.approve_report(approver_a, report_a)  # two-person approval: a SEPARATE Approver signs
         assert _audit_actions(conn, "report_approved") == 1
 
     def test_record_disagreement_claim_writes_one_entry(self, dao, conn, signatory_a, interp_a, report_a):
@@ -449,16 +456,16 @@ class TestTheWrappersAuditOnceAndOnlyOnce:
 
 
 class TestApproveReportWrapper:
-    def test_records_the_session_user_as_approver(self, dao, conn, signatory_a, interp_a, report_a):
+    def test_records_the_session_user_as_approver(self, dao, conn, signatory_a, approver_a, interp_a, report_a):
         dao.record_sole_signatory_claim(
             signatory_a, interpretation_id=interp_a, report_id=report_a, reason="Sole signatory concurrence."
         )
         dao.submit_for_review(signatory_a, report_a)
-        dao.approve_report(signatory_a, report_a)
+        dao.approve_report(approver_a, report_a)  # two-person approval: the approver is NOT the claimant
 
         state, approver_id, approved_at, content_hash = _report_row(conn, report_a)
         assert state == "approved"
-        assert approver_id == signatory_a.user_id
+        assert approver_id == approver_a.user_id
         assert approved_at is not None
         assert content_hash is not None
 
@@ -539,13 +546,13 @@ class TestGetReportReportsItsState:
     def test_state_is_returned(self, dao, signatory_a, report_a):
         assert dao.get_report(signatory_a, report_a)["state"] == "draft"
 
-    def test_state_tracks_the_workflow(self, dao, signatory_a, interp_a, report_a):
+    def test_state_tracks_the_workflow(self, dao, signatory_a, approver_a, interp_a, report_a):
         dao.record_sole_signatory_claim(
             signatory_a, interpretation_id=interp_a, report_id=report_a, reason="Sole signatory concurrence."
         )
         dao.submit_for_review(signatory_a, report_a)
         assert dao.get_report(signatory_a, report_a)["state"] == "under_review"
-        dao.approve_report(signatory_a, report_a)
+        dao.approve_report(approver_a, report_a)  # two-person approval: a SEPARATE Approver signs
         assert dao.get_report(signatory_a, report_a)["state"] == "approved"
 
 

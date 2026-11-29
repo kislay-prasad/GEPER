@@ -9,6 +9,9 @@
 #   scripts/clinical-secrets.sh --db-host H --db-name N
 #                                               host/database written into the two DSNs
 #                                               (defaults: clinical-db, clinical)
+#   scripts/clinical-secrets.sh --no-platform   a deployment WITHOUT the platform plane (Compose profile `platform` never
+#                                               started; decision D12, a hospital on premises): do not create or require
+#                                               clinical_platform_password / clinical_platform_dsn. The role then stays NOLOGIN.
 #
 # GUARANTEES, each of which is tested (clinical/tests/test_w171_secrets_script.py):
 #   * IT NEVER OVERWRITES. A file that already exists is left exactly as it is,
@@ -28,9 +31,21 @@
 #   postgres_password             bundled database's superuser password
 #   clinical_app_password         clinical_app login role (set by the init job)
 #   clinical_retention_password   clinical_retention login role (set by the init job)
+#   clinical_web_password         clinical_web login role (request handling; set by the init job)
+#   clinical_worker_password      clinical_worker login role (background workers)
+#   clinical_auth_password        clinical_auth login role (credential checks and session minting only)
+#   clinical_platform_password    clinical_platform login role (hospital onboarding, migration 0024: the platform operators' service ONLY; set by the init job)
 #   clinical_first_admin_password the first administrator; delete after provisioning
-#   clinical_totp_secret_keys     Fernet key list that encrypts stored MFA secrets
-#   clinical_dsn                  postgresql://clinical_app:<pw>@HOST:5432/NAME
+#   (NOT made here) clinical_totp_key_share_a / clinical_totp_key_share_b -- D-09, two distinct custodians. The Fernet key that
+#                                 encrypts stored MFA secrets exists ONLY as these two shares; this script never sees the key. The two
+#                                 custodians create them with `python -m clinical.key_custody split --generate --share-a ... --share-b ...`
+#                                 (docs/CLINICAL_DEPLOYMENT.md, "Multi-factor authentication key: two custodians"); the script only
+#                                 CHECKS that both are present, well-formed, 0600 and not the same file.
+#   clinical_dsn                  postgresql://clinical_app:<pw>@HOST:5432/NAME   (operator provisioning only; INSERT-only role)
+#   clinical_web_dsn              postgresql://clinical_web:<pw>@HOST:5432/NAME   (the API)
+#   clinical_auth_dsn             postgresql://clinical_auth:<pw>@HOST:5432/NAME  (the API's two login routes)
+#   clinical_worker_dsn           postgresql://clinical_worker:<pw>@HOST:5432/NAME (the two workers; docker-compose.processing.yml)
+#   clinical_platform_dsn         postgresql://clinical_platform:<pw>@HOST:5432/NAME (the platform operators' service and its two-person bootstrap job; Compose profile `platform`)
 #   clinical_bootstrap_dsn        postgresql://postgres:<pw>@HOST:5432/NAME   (init job only)
 #
 # USING AN EXTERNALLY MANAGED POSTGRESQL: replace clinical_dsn and
@@ -49,19 +64,21 @@ DIR="${CLINICAL_SECRETS_DIR:-secrets}"
 DB_HOST="clinical-db"
 DB_NAME="clinical"
 MODE="create"
+PLATFORM="yes"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'clinical-secrets: %s\n' "$*" >&2; exit "${2:-1}"; }
 
 usage() {
     cat <<'USAGE'
-usage: clinical-secrets.sh [--check] [--dir DIR] [--db-host HOST] [--db-name NAME]
+usage: clinical-secrets.sh [--check] [--dir DIR] [--db-host HOST] [--db-name NAME] [--no-platform]
 
   (no flags)  create whatever secret files are missing; never overwrite or print
   --check     verify the files and change nothing
   --dir DIR   secrets directory (default: ./secrets, or $CLINICAL_SECRETS_DIR)
   --db-host   host written into the two connection strings (default: clinical-db)
   --db-name   database written into the two connection strings (default: clinical)
+  --no-platform  skip the two files of the platform plane (clinical_platform_password, clinical_platform_dsn)
 USAGE
 }
 
@@ -71,6 +88,7 @@ while [ $# -gt 0 ]; do
         --dir) [ $# -ge 2 ] || die "--dir needs a value" 2; DIR="$2"; shift ;;
         --db-host) [ $# -ge 2 ] || die "--db-host needs a value" 2; DB_HOST="$2"; shift ;;
         --db-name) [ $# -ge 2 ] || die "--db-name needs a value" 2; DB_NAME="$2"; shift ;;
+        --no-platform) PLATFORM="no" ;;
         -h | --help) usage; exit 0 ;;
         *) usage >&2; die "unknown argument: $1" 2 ;;
     esac
@@ -84,15 +102,20 @@ case "$DB_HOST$DB_NAME" in
 esac
 [ -n "$DB_HOST" ] && [ -n "$DB_NAME" ] || die "--db-host/--db-name must not be empty" 2
 
-PASSWORD_FILES="postgres_password clinical_app_password clinical_retention_password clinical_first_admin_password"
-ALL_FILES="$PASSWORD_FILES clinical_totp_secret_keys clinical_dsn clinical_bootstrap_dsn"
+PASSWORD_FILES="postgres_password clinical_app_password clinical_retention_password clinical_web_password clinical_worker_password clinical_auth_password clinical_first_admin_password"
+if [ "$PLATFORM" = yes ]; then
+    PASSWORD_FILES="$PASSWORD_FILES clinical_platform_password"
+fi
+ALL_FILES="$PASSWORD_FILES clinical_dsn clinical_web_dsn clinical_auth_dsn clinical_worker_dsn clinical_bootstrap_dsn"
+if [ "$PLATFORM" = yes ]; then
+    ALL_FILES="$ALL_FILES clinical_platform_dsn"
+fi
 
 mode_of() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null || echo unknown; }
 owner_of() { stat -c '%u' "$1" 2>/dev/null || stat -f '%u' "$1" 2>/dev/null || echo unknown; }
 
 rand_hex() { head -c "$1" /dev/urandom | od -An -v -tx1 | tr -d ' \n'; }
-# Fernet: 32 random bytes, URL-safe base64 with padding = 44 characters.
-rand_fernet() { head -c 32 /dev/urandom | base64 | tr -d '\n' | tr '+/' '-_'; }
+# (D-09: no Fernet key is made here any more; the TOTP key exists only as two custodian-held shares, see the header.)
 
 # ── git: never create secrets where they could be committed ────────────────────
 # prints one of: ignored | not-ignored | tracked | outside | no-git
@@ -168,16 +191,45 @@ verify() {
         owners="$owners $(owner_of "$f")"
     done
 
-    # Content shape and cross-file consistency: still no secret is printed.
-    if [ -s "$DIR/clinical_totp_secret_keys" ]; then
-        # Every comma-separated entry must look like a Fernet key.
-        bad=0
-        for key in $(tr ',' ' ' < "$DIR/clinical_totp_secret_keys"); do
-            printf '%s' "$key" | grep -Eq '^[A-Za-z0-9_-]{43}=$' || bad=1
-        done
-        if [ "$bad" = 0 ]; then ok "clinical_totp_secret_keys has the shape of Fernet keys"; else fail "clinical_totp_secret_keys is not a list of Fernet keys"; fi
+    if [ "$PLATFORM" = no ]; then
+        say "  note        --no-platform: clinical_platform_password and clinical_platform_dsn are neither required nor checked (the platform plane is not used)"
     fi
-    for pair in "clinical_dsn:clinical_app_password" "clinical_bootstrap_dsn:postgres_password"; do
+
+    # D-09: the TOTP key shares (made by the two custodians, never by this script). Neither present is a NOTE (the key custody is not set
+    # up yet, and the stack will not start without it); exactly one is a FAIL; both must be well-formed, different files, 0600/0400.
+    share_a="$DIR/clinical_totp_key_share_a"
+    share_b="$DIR/clinical_totp_key_share_b"
+    if [ ! -e "$share_a" ] && [ ! -e "$share_b" ]; then
+        say "  note        the two TOTP key shares are not present: the two custodians create them (python -m clinical.key_custody split); the API will not start without both"
+    elif [ ! -s "$share_a" ] || [ ! -s "$share_b" ]; then
+        fail "exactly one of clinical_totp_key_share_a and clinical_totp_key_share_b is present (or one is empty); both shares are required"
+    else
+        for pair in "clinical_totp_key_share_a:A" "clinical_totp_key_share_b:B"; do
+            share_name="${pair%%:*}"
+            letter="${pair##*:}"
+            share_file="$DIR/$share_name"
+            if [ "$(head -n 1 "$share_file")" = "GEPER-KEY-SHARE v1" ] && grep -qx "share=$letter" "$share_file"; then
+                ok "$share_name is a well-formed share $letter"
+            else
+                fail "$share_name is not a key share $letter (header or share letter wrong)"
+            fi
+            if [ "$enforced" = yes ]; then
+                fm=$(mode_of "$share_file")
+                case "$fm" in
+                    600 | 400) ok "$share_name mode $fm" ;;
+                    *) fail "$share_name mode is $fm, expected 600 (or 400)" ;;
+                esac
+            fi
+        done
+        if [ "$(grep -x 'set=.*' "$share_a")" = "$(grep -x 'set=.*' "$share_b")" ]; then
+            ok "the two shares are from the same split (their set ids agree)"
+        else
+            fail "the two key shares are from different splits (their set ids differ)"
+        fi
+    fi
+
+    # Content shape and cross-file consistency: still no secret is printed.
+    for pair in "clinical_dsn:clinical_app_password" "clinical_web_dsn:clinical_web_password" "clinical_auth_dsn:clinical_auth_password" "clinical_worker_dsn:clinical_worker_password" "clinical_platform_dsn:clinical_platform_password" "clinical_bootstrap_dsn:postgres_password"; do
         dsn_file="$DIR/${pair%%:*}"
         pw_file="$DIR/${pair##*:}"
         [ -s "$dsn_file" ] && [ -s "$pw_file" ] || continue
@@ -192,7 +244,11 @@ verify() {
 
     first=""
     for o in $owners; do first="$o"; break; done
-    if [ -n "$first" ] && [ "$first" != unknown ]; then
+    if [ "$first" = "0" ]; then
+        # OPS-N10: files created with sudo are owned by root, and "set CLINICAL_UID=0" would run the service as root. Never
+        # suggest it: the fix is to give the files to the unprivileged service user.
+        say "  note        files are owned by root (uid 0): do NOT set CLINICAL_UID=0 (that would run the service as root); chown them to the service user instead (default uid 10001) or re-run this script as that user"
+    elif [ -n "$first" ] && [ "$first" != unknown ]; then
         say "  note        files are owned by uid $first: set CLINICAL_UID=$first (and CLINICAL_GID) in .env.clinical so the container user can read them"
     fi
 }
@@ -240,20 +296,29 @@ create() { # name, content
 for name in $PASSWORD_FILES; do
     create "$name" "$(rand_hex 24)"
 done
-create clinical_totp_secret_keys "$(rand_fernet)"
 
 # The DSNs are derived from the password FILES (new or pre-existing), so they
 # stay consistent with whatever is on disk. Reading a password here never prints it.
 app_pw=$(cat "$DIR/clinical_app_password")
 pg_pw=$(cat "$DIR/postgres_password")
+web_pw=$(cat "$DIR/clinical_web_password")
+worker_pw=$(cat "$DIR/clinical_worker_password")
+auth_pw=$(cat "$DIR/clinical_auth_password")
+if [ "$PLATFORM" = yes ]; then platform_pw=$(cat "$DIR/clinical_platform_password"); else platform_pw=""; fi
 create clinical_dsn "postgresql://clinical_app:${app_pw}@${DB_HOST}:5432/${DB_NAME}"
+create clinical_web_dsn "postgresql://clinical_web:${web_pw}@${DB_HOST}:5432/${DB_NAME}"
+create clinical_auth_dsn "postgresql://clinical_auth:${auth_pw}@${DB_HOST}:5432/${DB_NAME}"
+create clinical_worker_dsn "postgresql://clinical_worker:${worker_pw}@${DB_HOST}:5432/${DB_NAME}"
+if [ "$PLATFORM" = yes ]; then create clinical_platform_dsn "postgresql://clinical_platform:${platform_pw}@${DB_HOST}:5432/${DB_NAME}"; fi
 create clinical_bootstrap_dsn "postgresql://postgres:${pg_pw}@${DB_HOST}:5432/${DB_NAME}"
-unset app_pw pg_pw
+unset app_pw pg_pw web_pw worker_pw auth_pw platform_pw
 
 say ""
 say "verifying:"
 verify
 if [ "$FAILS" -gt 0 ]; then say "result: $FAILS problem(s); see above"; exit 1; fi
 say "result: ok"
-say "Back these files up somewhere other than this machine (see docs/CLINICAL_DEPLOYMENT.md):"
-say "losing clinical_totp_secret_keys locks every enrolled user out of their second factor."
+say "Back these files up somewhere other than this machine (see docs/CLINICAL_DEPLOYMENT.md)."
+say "Next, D-09: the TWO CUSTODIANS create the TOTP key shares (this script never sees that key):"
+say "  python -m clinical.key_custody split --generate --share-a $DIR/clinical_totp_key_share_a --share-b $DIR/clinical_totp_key_share_b"
+say "then each custodian keeps one share in a separate store. Losing BOTH copies of either share locks every enrolled user out of their second factor."

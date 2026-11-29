@@ -96,7 +96,8 @@ def _admin_session(dao, conn, org_id, email):
         # registration and consent are now the ordering clinician's (human
         # ruling 2026-09-19). Nothing here is weakened: this file's subject is
         # the APPROVER gate on release, and the Administrator is still not one.
-        for role in ("Administrator", "Orderer"):
+        # "Interpreter" (founder decision DATA-02): the account that PREPARES the report; it is still not an Approver.
+        for role in ("Administrator", "Orderer", "Interpreter"):
             cur.execute(
                 "INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at) "
                 "VALUES (%s, %s, %s, %s, %s)",

@@ -1,0 +1,67 @@
+"""After a database restore: do the report chain and the artifact store verify? EMULATED S3 (moto), real DataAccess on the RESTORED database.
+usage: restore_chain.py DSN META.json RUNDIR [--copy-to-new-bucket]"""
+import hashlib, json, os, sys, uuid
+sys.path.insert(0, "/home/user/GEPER"); sys.path.insert(0, "/home/user/GEPER/geper")
+os.environ["CLINICAL_TENANT_MODE"] = "legacy"
+import boto3, psycopg
+import clinical.data_access as da
+da._STAFF_MFA_MANDATORY = False
+from clinical.data_access import DataAccess, SystemClock
+from clinical import artifact_store as astore
+from clinical.final_report import renderer_available
+ENDPOINT = os.environ["V3_S3_ENDPOINT"]
+dsn, meta_p, rundir = sys.argv[1:4]
+meta = json.load(open(meta_p))
+class H:
+    def hash(self, p): return "plain$" + p
+    def verify(self, p, h): return h == "plain$" + p
+def P(*a): print("RESTORECHECK", *a, flush=True)
+sha = lambda b: hashlib.sha256(b).hexdigest()
+bucket = meta["bucket"]
+if "--copy-to-new-bucket" in sys.argv:
+    c = boto3.client("s3", endpoint_url=ENDPOINT, region_name="us-east-1", aws_access_key_id="testing", aws_secret_access_key="testing")
+    nb = "v3-restore-" + uuid.uuid4().hex[:10]
+    c.create_bucket(Bucket=nb, ObjectLockEnabledForBucket=True)
+    n = 0
+    for v in c.list_object_versions(Bucket=bucket).get("Versions", []):
+        body = c.get_object(Bucket=bucket, Key=v["Key"], VersionId=v["VersionId"])["Body"].read()
+        c.put_object(Bucket=nb, Key=v["Key"], Body=body, ObjectLockMode="GOVERNANCE", ObjectLockRetainUntilDate=__import__("datetime").datetime(2037, 1, 1, tzinfo=__import__("datetime").timezone.utc))
+        n += 1
+    P(f"manual copy of {n} object versions into NEW bucket {nb} (hash-identical bytes, new version ids)")
+    bucket = nb
+os.environ.update(AWS_ENDPOINT_URL=ENDPOINT, AWS_ACCESS_KEY_ID="testing", AWS_SECRET_ACCESS_KEY="testing", AWS_DEFAULT_REGION="us-east-1",
+                  CLINICAL_ARTIFACT_STORE="s3", CLINICAL_ARTIFACT_S3_BUCKET=bucket, CLINICAL_ARTIFACT_S3_REGION="us-east-1",
+                  CLINICAL_ARTIFACT_LOCK_MODE=meta["lock_mode"], CLINICAL_ARTIFACT_STAGING_RETENTION_DAYS="7")
+os.environ.pop("AWS_CA_BUNDLE", None)
+org = uuid.UUID(meta["org_id"]); rid = uuid.UUID(meta["report_id"])
+conn = psycopg.connect(dsn, autocommit=False)
+dao = DataAccess(conn, clock=SystemClock(), password_hasher=H())
+s_sig = dao.login(meta["signatory"], org, "password")
+s_admin = dao.login("admin@org-a.test", org, "password")
+P("login on the restored database OK as", meta["signatory"], "and admin")
+P("store:", dao._artifact_settings()[0].store_id, "(EMULATED moto)")
+P("verify_report_integrity:", dao.verify_report_integrity(s_sig, rid))
+rec = dao.get_final_report_record(s_sig, rid)
+P("final record present:", rec is not None, "| verified_at:", rec and str(rec["verified_at"])[:19])
+for kind, name in (("results-json", "geper_results.json"), ("full-pdf", "geper_report_full.pdf"), ("short-pdf", "geper_report_short.pdf")):
+    try:
+        data, digest = dao.get_final_report_artifact(s_sig, rid, kind)
+        disk = open(os.path.join(rundir, name), "rb").read()
+        P("served", kind, "== run-dir file:", bytes(data) == disk, "| sha256 matches recorded:", sha(bytes(data)) == digest)
+    except Exception as e:
+        P("served", kind, "REFUSED:", type(e).__name__, str(e)[:160])
+disk = {n: sha(open(os.path.join(rundir, f), "rb").read()) for n, f in (("results_json_sha256", "geper_results.json"), ("full_pdf_sha256", "geper_report_full.pdf"), ("short_pdf_sha256", "geper_report_short.pdf"))}
+P("verify_presented_artifacts(run dir hashes):", dao.verify_presented_artifacts(s_sig, rid, **disk))
+P("reconcile_final_artifacts:", dao.reconcile_final_artifacts(s_admin))
+try:
+    dao._require_final_artifact_verified(s_sig, rid, None)
+    P("fail-closed gate _require_final_artifact_verified: PASSES (all 3 objects re-read and re-hashed)")
+except Exception as e:
+    P("fail-closed gate REFUSES:", type(e).__name__, str(e)[:200])
+from review import signoff as s
+d = json.load(open(os.path.join(rundir, "geper_results.json")))
+try:
+    s.require_complete_publication(d, rundir, "restore check"); P("run-dir manifest vs files (require_complete_publication): consistent")
+except Exception as e:
+    P("run-dir publication check:", str(e)[:200])
+conn.close()

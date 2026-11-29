@@ -34,6 +34,7 @@ Design constraints (deliberate, do not "fix"):
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -65,6 +66,34 @@ def _abs(path: Optional[str]) -> Optional[str]:
     if path is None:
         return None
     return str(Path(path).expanduser().resolve())
+
+
+STAGE_TIMEOUT_ENV = "GEPER_BRIDGE_STAGE_TIMEOUT_SECONDS"
+DEFAULT_STAGE_TIMEOUT_SECONDS = 6 * 3600
+
+
+def _stage_timeout_seconds() -> float:
+    """JOB-15: the longest one stage may run. A malformed or non-positive value is refused loudly, not defaulted."""
+    raw = os.environ.get(STAGE_TIMEOUT_ENV)
+    if raw is None or not raw.strip():
+        return float(DEFAULT_STAGE_TIMEOUT_SECONDS)
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 0.0
+    if not value > 0:
+        raise BridgeError("config", f"{STAGE_TIMEOUT_ENV} must be a positive number of seconds, got {raw!r}")
+    return value
+
+
+def _run_stage(stage: str, cmd, cwd: Path) -> "subprocess.CompletedProcess":
+    """Run one stage with a timeout (JOB-15): a hung child no longer blocks the caller for ever. On expiry the child is killed
+    (`subprocess.run` does that) and the stage fails with a named error."""
+    timeout = _stage_timeout_seconds()
+    try:
+        return subprocess.run(cmd, cwd=str(cwd), timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise BridgeError(stage, f"{stage} stage timed out after {timeout:g}s (cmd={' '.join(map(str, cmd))})") from exc
 
 
 class BridgeError(RuntimeError):
@@ -351,7 +380,7 @@ def run_kim_fastq_to_vcf(
     if extra_args:
         cmd += list(extra_args)
 
-    proc = subprocess.run(cmd, cwd=str(kim_root))
+    proc = _run_stage("kim", cmd, kim_root)
     if proc.returncode != 0:
         raise BridgeError("kim", f"Kim pipeline exited with code {proc.returncode} (cmd={' '.join(cmd)})")
 
@@ -465,12 +494,16 @@ def run_geper_vcf_to_report(
     if extra_args:
         cmd += list(extra_args)
 
-    proc = subprocess.run(cmd, cwd=str(geper_root))
+    proc = _run_stage("geper", cmd, geper_root)
     if proc.returncode != 0:
         raise BridgeError("geper", f"GEPER pipeline exited with code {proc.returncode} (cmd={' '.join(cmd)})")
 
     results_json = Path(output_dir) / "geper_results.json"
     report_md = Path(output_dir) / "geper_report.md"
+    if not results_json.exists():
+        # JOB-15: a zero exit with no results file is NOT a success; a caller must never be told a run completed when
+        # nothing it can read was produced.
+        raise BridgeError("geper", f"GEPER pipeline exited 0 but produced no geper_results.json in {output_dir}")
     return {
         "geper_results_json": str(results_json) if results_json.exists() else None,
         "geper_report_md": str(report_md) if report_md.exists() else None,

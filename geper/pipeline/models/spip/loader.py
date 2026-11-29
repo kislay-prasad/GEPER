@@ -12,12 +12,15 @@ on-disk cache every plugin shares) the same way
 *where its downloaded reference-data files live on disk*.
 """
 
+import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
+from pipeline.models import checkpoint_integrity as integrity
+from utils.auto_install import auto_install_enabled, install_timeout_seconds, installer_refusal_reason
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -47,7 +50,43 @@ _DRIVER_SCRIPT_NAME = "geper_spip_driver.r"
 # (see its "Check transcriptome sequences..." block) points users at
 # a separate SourceForge-hosted download for it, confirmed by reading
 # that exact URL out of the script's own source rather than guessed.
-_GITHUB_RAW_BASE = "https://raw.githubusercontent.com/LBGC-CFB/SPiP/master/"
+#
+# PIPE-12 follow-up: the GitHub files are fetched from an IMMUTABLE COMMIT, not from the movable `master` branch. Verified live
+# 2026-11-28: `git ls-remote https://github.com/LBGC-CFB/SPiP.git` -> refs/heads/master = cae95fe0..., and the four files at that
+# commit have the manifest digests. Any other commit is refused (APPROVED_SPIP_COMMITS); the tests keep this equal to
+# `provenance.pinned_reference.identifier` of the four GitHub-hosted `spip.*` entries in checkpoint_manifest.json. The SourceForge
+# transcriptome files below have NO immutable identifier (an unversioned /download URL): they stay protected by their SHA-256 only.
+SPIP_GITHUB_COMMIT = "cae95fe0ee7a2602630b7a4eacbf7cfa0e1763f0"
+APPROVED_SPIP_COMMITS = frozenset({SPIP_GITHUB_COMMIT})
+_GITHUB_RAW_URL_TEMPLATE = "https://raw.githubusercontent.com/LBGC-CFB/SPiP/{commit}/"
+
+
+def require_approved_spip_commit(commit) -> str:
+    """Returns `commit` if it is exactly an approved 40-hex SPiP commit; otherwise raises
+    `integrity.CheckpointReferenceNotApprovedError` (a `ModelLoadError`). Never falls back to the pinned commit."""
+    return integrity.require_approved_reference(
+        commit, APPROVED_SPIP_COMMITS, what="SPiP GitHub commit (LBGC-CFB/SPiP)"
+    )
+
+
+def github_raw_base(commit: str = SPIP_GITHUB_COMMIT) -> str:
+    """Base URL of the GitHub-hosted reference files at an approved commit (never `master`/`main`/a tag)."""
+    return _GITHUB_RAW_URL_TEMPLATE.format(commit=require_approved_spip_commit(commit))
+
+
+_GITHUB_RAW_BASE = github_raw_base()
+_GITHUB_RAW_URL_RE = re.compile(r"^https://raw\.githubusercontent\.com/LBGC-CFB/SPiP/(?P<ref>[^/]*)/")
+
+
+def require_pinned_github_url(url: str) -> str:
+    """Refuses a GitHub raw URL of the SPiP repository whose ref is not an approved commit (`master`, a tag, another commit).
+    Applied at the fetch point, so it holds however the URL was built. A non-GitHub URL (SourceForge) passes through unchanged."""
+    match = _GITHUB_RAW_URL_RE.match(url)
+    if match is not None:
+        require_approved_spip_commit(match.group("ref"))
+    return url
+
+
 _SOURCEFORGE_TRANSCRIPTOME_TEMPLATE = (
     "https://sourceforge.net/projects/splicing-prediction-pipeline/"
     "files/transcriptome/transcriptome_{genome}.RData/download"
@@ -89,42 +128,181 @@ def is_r_package_installed(rscript_path: str, package: str) -> bool:
     return result.stdout.strip() == "TRUE"
 
 
+# PIPE-12 closure (W4): the R packages SPiP needs are installed from CRAN SOURCE TARBALLS at an exact version whose SHA-256 is pinned in
+# pipeline/models/checkpoint_manifest.json (ids `cran:<package>_<version>.tar.gz`); the digest is verified BEFORE `R CMD INSTALL`
+# compiles/installs anything, and the install is an explicit opt-in (`GEPER_AUTO_INSTALL`, like every other runtime install; PIPE-11).
+# Before this, `install.packages(..., repos='https://cloud.r-project.org')` installed whatever CRAN served that day, ungated and unhashed.
+# Dependency order: each package's pinned dependencies come first. `codetools` is a "recommended" package that ships with R; it is pinned
+# too so a minimal R still resolves `foreach`'s import, and it is only installed when R does not already have it.
+CRAN_PACKAGE_PINS: Tuple[Tuple[str, str], ...] = (
+    ("iterators", "1.0.14"),
+    ("codetools", "0.2-20"),
+    ("foreach", "1.5.2"),
+    ("doParallel", "1.0.17"),
+    ("randomForest", "4.7-1.2"),
+)
+# What each required package needs installed first (CRAN DESCRIPTION Depends/Imports, restricted to non-base packages).
+_CRAN_DEPENDENCIES: Dict[str, Tuple[str, ...]] = {
+    "foreach": ("codetools", "iterators"),
+    "doParallel": ("foreach", "iterators"),
+    "randomForest": (),
+    "iterators": (),
+    "codetools": (),
+}
+_CRAN_CURRENT_URL = "https://cran.r-project.org/src/contrib/{name}_{version}.tar.gz"
+_CRAN_ARCHIVE_URL = "https://cran.r-project.org/src/contrib/Archive/{name}/{name}_{version}.tar.gz"
+
+
+def cran_artifact_id(name: str, version: str) -> str:
+    """Manifest id of one pinned CRAN source tarball, e.g. `cran:foreach_1.5.2.tar.gz`."""
+    return f"cran:{name}_{version}.tar.gz"
+
+
+def _cran_pin(name: str) -> Tuple[str, str]:
+    for pinned_name, version in CRAN_PACKAGE_PINS:
+        if pinned_name == name:
+            return pinned_name, version
+    raise integrity.CheckpointNotPinnedError(
+        f"R package '{name}' has no pinned CRAN version in pipeline/models/spip/loader.py::CRAN_PACKAGE_PINS: refusing to install it."
+    )
+
+
+def _install_closure(packages: List[str]) -> List[str]:
+    """The packages (and their pinned dependencies) to install, in an order that satisfies every dependency; raises for an unpinned one."""
+    ordered: List[str] = []
+
+    def visit(name: str) -> None:
+        _cran_pin(name)
+        for dependency in _CRAN_DEPENDENCIES.get(name, ()):
+            visit(dependency)
+        if name not in ordered:
+            ordered.append(name)
+
+    for package in packages:
+        visit(package)
+    return ordered
+
+
+def _download_cran_tarball(name: str, version: str, dest_dir: Path) -> Path:
+    """Downloads one pinned CRAN tarball (current location, then the Archive location of the same file name) and verifies its bytes
+    against the manifest BEFORE returning. A mismatch deletes the download and raises `CheckpointDigestMismatchError`."""
+    import requests
+
+    artifact_id = cran_artifact_id(name, version)
+    integrity.require_pinned(artifact_id)  # nothing unpinned is fetched
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / f"{name}_{version}.tar.gz"
+    last_error: Optional[Exception] = None
+    for template in (_CRAN_CURRENT_URL, _CRAN_ARCHIVE_URL):
+        url = template.format(name=name, version=version)
+        try:
+            with requests.get(url, stream=True, timeout=60) as response:
+                response.raise_for_status()
+                with open(dest, "wb") as fh:
+                    for chunk in response.iter_content(chunk_size=1024 * 1024):
+                        if chunk:
+                            fh.write(chunk)
+        except (
+            requests.RequestException
+        ) as exc:  # not at this location (CRAN moves a superseded version to the Archive): try the next
+            last_error = exc
+            dest.unlink(missing_ok=True)
+            continue
+        try:
+            integrity.verify_file(dest, artifact_id)
+        except integrity.CheckpointIntegrityError:
+            dest.unlink(missing_ok=True)
+            raise
+        return dest
+    raise RuntimeError(f"Could not download the pinned CRAN package {name}_{version}.tar.gz: {last_error}")
+
+
+def _find_r_binary(rscript_path: str) -> Optional[str]:
+    """`R` next to `Rscript` (the same installation), else on PATH."""
+    sibling = Path(rscript_path).with_name("R.exe" if rscript_path.lower().endswith(".exe") else "R")
+    if sibling.is_file():
+        return str(sibling)
+    return shutil.which("R")
+
+
 def ensure_r_packages(rscript_path: str, packages: List[str] = REQUIRED_R_PACKAGES) -> bool:
     """
-    Idempotent, automatic setup mirroring
-    `utils.auto_install.ensure_pip_package_available`'s "cheap check,
-    install if missing" shape, for R packages instead of pip ones.
+    Idempotent setup mirroring `utils.auto_install.ensure_pip_package_available`'s "cheap check, install if missing" shape, for R packages.
 
-    Installs into R's own per-user library directory
-    (`Sys.getenv("R_LIBS_USER")`), created if it doesn't exist yet --
-    NOT the default `.libPaths()[1]` (R's system-wide library under
-    the R installation itself), which a non-admin install (e.g. via
-    winget, as this environment's own R was installed) has no write
-    access to. R only auto-adds `R_LIBS_USER` to `.libPaths()` for a
-    given process if the directory already exists at that process's
-    startup -- creating it once here is therefore sufficient for every
-    later `Rscript` invocation (including the real SPiP run in
-    `run_spip` below) to pick it up automatically, with no need to
-    pass an explicit `lib=`/`.libPaths()` override at every call site.
+    PIPE-12 closure: missing packages are installed ONLY when `GEPER_AUTO_INSTALL` allows runtime installs (PIPE-11: unset outside Colab
+    means no), from the pinned CRAN tarballs above, each verified by SHA-256 before `R CMD INSTALL` is run on it. Nothing is installed
+    from "whatever CRAN serves today". When installs are not allowed the function returns False with the reason in the log (the image or
+    the operator must provision the packages), exactly as the pip installer does.
+
+    Installs into R's own per-user library directory (`Sys.getenv("R_LIBS_USER")`), created if it doesn't exist yet -- NOT the default
+    `.libPaths()[1]` (R's system-wide library under the R installation itself), which a non-admin install has no write access to. R only
+    auto-adds `R_LIBS_USER` to `.libPaths()` for a given process if the directory already exists at that process's startup -- creating
+    it once here is therefore sufficient for every later `Rscript` invocation (including the real SPiP run in `run_spip` below).
     """
     missing = [p for p in packages if not is_r_package_installed(rscript_path, p)]
     if not missing:
         return True
+    if not auto_install_enabled():
+        logger.warning(installer_refusal_reason(f"R package(s) {missing} (needed by SPiP)"))
+        return False
 
-    pkgs_r_vector = "c(" + ",".join(f'"{p}"' for p in missing) + ")"
-    expr = (
-        'userlib <- Sys.getenv("R_LIBS_USER"); '
-        "dir.create(userlib, recursive=TRUE, showWarnings=FALSE); "
-        f"install.packages({pkgs_r_vector}, lib=userlib, repos='https://cloud.r-project.org')"
+    try:
+        plan = [name for name in _install_closure(missing) if not is_r_package_installed(rscript_path, name)]
+    except integrity.CheckpointIntegrityError as exc:
+        logger.error(f"PIPE-12: refusing to install R packages for SPiP: {exc}")
+        return False
+    r_binary = _find_r_binary(rscript_path)
+    if r_binary is None:
+        logger.error("Could not find the 'R' executable next to Rscript; cannot run R CMD INSTALL.")
+        return False
+
+    userlib_result = _run_r_expr(
+        rscript_path,
+        'userlib <- Sys.getenv("R_LIBS_USER"); dir.create(userlib, recursive=TRUE, showWarnings=FALSE); cat(userlib)',
     )
-    logger.info(f"Installing missing R package(s) for SPiP: {missing}")
-    _run_r_expr(rscript_path, expr, timeout=600)
+    userlib = (userlib_result.stdout or "").strip()
+    if not userlib:
+        logger.error("R reported no R_LIBS_USER directory; cannot install SPiP's R packages into a user library.")
+        return False
+    logger.info(f"Installing pinned R package(s) for SPiP into '{userlib}': {plan}")
+    with tempfile.TemporaryDirectory(prefix="spip_cran_") as scratch:
+        for name in plan:
+            _name, version = _cran_pin(name)
+            try:
+                tarball = _download_cran_tarball(name, version, Path(scratch))
+            except integrity.CheckpointIntegrityError as exc:
+                logger.error(
+                    f"PIPE-12: the CRAN tarball for '{name}' is not the pinned file; nothing was installed from it: {exc}"
+                )
+                return False
+            except Exception as exc:  # noqa: BLE001 - a network failure leaves the package missing, which the caller reports
+                logger.error(f"Could not fetch pinned CRAN package '{name}': {exc}")
+                return False
+            result = subprocess.run(
+                [r_binary, "CMD", "INSTALL", f"--library={userlib}", str(tarball)],
+                capture_output=True,
+                text=True,
+                timeout=max(600, install_timeout_seconds()),
+            )
+            if result.returncode != 0:
+                logger.error(f"R CMD INSTALL of {name} failed: {(result.stderr or result.stdout or '').strip()[-800:]}")
+                return False
     return all(is_r_package_installed(rscript_path, p) for p in missing)
 
 
-def _download_file(url: str, dest_path: Path) -> None:
+def refdata_artifact_id(filename: str) -> str:
+    """PIPE-12: manifest id of one downloaded SPiP reference file (`model.RData`, `transcriptome_hg19.RData`, ...). Not
+    parameterised by the upstream ref: the digest pins the bytes (and the GitHub files are fetched from a pinned commit)."""
+    return f"spip.{filename}"
+
+
+def _download_file(url: str, dest_path: Path, artifact_id: Optional[str] = None) -> None:
     import requests
 
+    if artifact_id is None:
+        raise ValueError("PIPE-12: _download_file requires the manifest artifact id of what it downloads.")
+    integrity.require_pinned(artifact_id)  # nothing unpinned is fetched
+    require_pinned_github_url(url)  # nothing is fetched from a movable ref either
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = dest_path.with_name(dest_path.name + ".part")
     with requests.get(url, stream=True, timeout=60) as response:
@@ -133,6 +311,12 @@ def _download_file(url: str, dest_path: Path) -> None:
             for chunk in response.iter_content(chunk_size=1024 * 1024):
                 if chunk:
                     fh.write(chunk)
+    # PIPE-12: the downloaded bytes are verified BEFORE they take the real name; a mismatch deletes the temp download and raises.
+    try:
+        integrity.verify_file(tmp_path, artifact_id)
+    except integrity.CheckpointIntegrityError:
+        tmp_path.unlink(missing_ok=True)
+        raise
     tmp_path.replace(dest_path)
 
 
@@ -172,23 +356,26 @@ def prepare_runtime_dir(cache_dir: Path, genome: str = DEFAULT_GENOME) -> Path:
         elif not dest.is_file():
             shutil.copy2(item, dest)
 
-    for filename, relative_url in _GITHUB_REFDATA_FILES.items():
-        dest = ref_dir / filename
-        if not dest.is_file():
-            logger.info(f"Downloading SPiP reference file '{filename}' ...")
-            _download_file(_GITHUB_RAW_BASE + relative_url, dest)
-
+    # PIPE-12: each downloaded reference file is pinned. One that is already on disk is VERIFIED here (reuse), never trusted for
+    # existing; a mismatch raises and the file is left for the operator. Every file is checked to be pinned BEFORE any is fetched, so
+    # an unpinned genome is refused without downloading the files that happen to be pinned.
     refseq_filename = f"dataRefSeq{genome}.RData"
-    refseq_dest = ref_dir / refseq_filename
-    if not refseq_dest.is_file():
-        logger.info(f"Downloading SPiP reference file '{refseq_filename}' ...")
-        _download_file(_GITHUB_RAW_BASE + f"RefFiles/{refseq_filename}", refseq_dest)
-
     transcriptome_filename = f"transcriptome_{genome}.RData"
-    transcriptome_dest = ref_dir / transcriptome_filename
-    if not transcriptome_dest.is_file():
-        logger.info(f"Downloading SPiP transcriptome reference '{transcriptome_filename}' (~370-400MB, one-time) ...")
-        _download_file(_SOURCEFORGE_TRANSCRIPTOME_TEMPLATE.format(genome=genome), transcriptome_dest)
+    wanted = [(filename, _GITHUB_RAW_BASE + relative_url) for filename, relative_url in _GITHUB_REFDATA_FILES.items()]
+    wanted.append((refseq_filename, _GITHUB_RAW_BASE + f"RefFiles/{refseq_filename}"))
+    wanted.append((transcriptome_filename, _SOURCEFORGE_TRANSCRIPTOME_TEMPLATE.format(genome=genome)))
+    for filename, _url in wanted:
+        integrity.require_pinned(refdata_artifact_id(filename))
+        require_pinned_github_url(_url)
+
+    for filename, url in wanted:
+        dest = ref_dir / filename
+        artifact_id = refdata_artifact_id(filename)
+        if dest.is_file():
+            integrity.verify_file(dest, artifact_id)
+            continue
+        logger.info(f"Downloading SPiP reference file '{filename}' ...")
+        _download_file(url, dest, artifact_id)
 
     return runtime_dir
 

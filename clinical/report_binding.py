@@ -1,0 +1,49 @@
+"""
+clinical/report_binding.py
+──────────────────────────
+RPT-01 (founder decision): the report the SERVER stores and the report the PDF is rendered from must be the same document, and
+the server verifies that before it accepts a sign-off.
+
+`document_binding_sha256` is the ONE definition of "the same document". The server computes it from the interpretation's stored
+`run_document`; the sign-off tool (`geper/review/report_binding.py`, an identical copy that does not import this package) computes
+it from the local `geper_results.json` it is about to render. A parity test pins the two copies to the same answers.
+
+What it ignores, and why: the fields the sign-off itself writes (`review_status`, `reviewed_by`, `reviewed_at`, `content_hash`, `content_hash_version`, `patient_meta_sha256`)
+and the clinician overrides layered on a variant (`overrides`, `clinician_override`), which the platform stores as reviewer
+claims rather than in the run document. Everything else (the engine's output) is hashed, in a canonical form (sorted keys,
+compact separators, UTF-8).
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+from typing import Any, Dict
+
+_SIGNOFF_KEYS = ("review_status", "reviewed_by", "reviewed_at", "content_hash", "content_hash_version", "patient_meta_sha256")
+
+
+def binding_document(document: Dict[str, Any]) -> Dict[str, Any]:
+    """A copy of `document` without the fields a sign-off or an override adds locally."""
+    clean = copy.deepcopy(document)
+    for key in _SIGNOFF_KEYS:
+        clean.pop(key, None)
+    for variant in clean.get("variants") or []:
+        if not isinstance(variant, dict):
+            continue
+        variant.pop("overrides", None)
+        candidate = variant.get("candidate_interpretation")
+        if isinstance(candidate, dict):
+            acmg = candidate.get("acmg_classification")
+            if isinstance(acmg, dict):
+                acmg.pop("clinician_override", None)
+    return clean
+
+
+def document_binding_sha256(document: Dict[str, Any]) -> str:
+    """SHA-256 (hex) of the canonical form of `binding_document(document)`."""
+    canonical = json.dumps(
+        binding_document(document), sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

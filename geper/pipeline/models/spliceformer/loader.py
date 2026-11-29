@@ -14,6 +14,7 @@ from pathlib import Path
 
 import torch
 
+from pipeline.models import checkpoint_integrity as integrity
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -45,6 +46,22 @@ DEFAULT_SOURCE_TAG = "v1.0.0"
 # HyenaDNA, Enformer and Borzoi all pin 40-hex commit shas, and SpliceBERT
 # pins a fixed Zenodo record. This was the last mutable pin.
 DEFAULT_SOURCE_REF = "2c225dc23794007d7fc0db6b710b5addf2330303"
+
+# PIPE-12 follow-up: the ONLY refs a download may resolve through. `CONFIG.splicing.SPLICEFORMER_SOURCE_REF` (env
+# `GEPER_SPLICEFORMER_SOURCE_REF`) feeds `download_checkpoint`, and it used to default to the movable tag `v1.0.0`; it now
+# defaults to DEFAULT_SOURCE_REF and anything else is REFUSED (no silent fallback to the pinned commit, no tag, no branch). The
+# tests keep this set equal to `provenance.pinned_reference.identifier` of every `spliceformer.*` entry in
+# checkpoint_manifest.json, so a new ref needs a reviewed manifest change as well as a change here.
+APPROVED_SOURCE_REFS = frozenset({DEFAULT_SOURCE_REF})
+
+
+def require_approved_source_ref(ref) -> str:
+    """Returns `ref` if it is exactly an approved 40-hex commit; otherwise raises
+    `checkpoint_integrity.CheckpointReferenceNotApprovedError` (a `ModelLoadError`) naming the bad value."""
+    return integrity.require_approved_reference(
+        ref, APPROVED_SOURCE_REFS, what="SpliceFormer source ref (GEPER_SPLICEFORMER_SOURCE_REF)"
+    )
+
 
 # One of the ten "transformer_encoder_40k_171022_*" replicate
 # checkpoints shipped in Results/PyTorch_Models/ in the official repo
@@ -117,8 +134,15 @@ def build_model():
     return SpliceFormer(CL_MAX, **MODEL_KWARGS)
 
 
+def checkpoint_artifact_id(checkpoint: str = DEFAULT_CHECKPOINT) -> str:
+    """PIPE-12: the manifest id of one checkpoint file. Not parameterised by the git ref: the digest pins the bytes, so any ref
+    that serves different bytes is refused as a digest mismatch and one that serves the same bytes is the same artifact."""
+    return f"spliceformer.{checkpoint}"
+
+
 def checkpoint_url(ref: str = DEFAULT_SOURCE_REF, checkpoint: str = DEFAULT_CHECKPOINT) -> str:
-    return _RAW_URL_TEMPLATE.format(ref=ref, checkpoint=checkpoint)
+    # PIPE-12 follow-up: a URL is never built from a tag, a branch or an unapproved commit.
+    return _RAW_URL_TEMPLATE.format(ref=require_approved_source_ref(ref), checkpoint=checkpoint)
 
 
 def download_checkpoint(dest_path: Path, ref: str = DEFAULT_SOURCE_REF, checkpoint: str = DEFAULT_CHECKPOINT) -> Path:
@@ -136,6 +160,12 @@ def download_checkpoint(dest_path: Path, ref: str = DEFAULT_SOURCE_REF, checkpoi
     """
     import requests
 
+    # PIPE-12 follow-up: an unapproved ref (a tag such as "v1.0.0", a branch, any commit but the pinned one) is refused with a
+    # clear error before anything else happens. It is NOT replaced by the pinned commit: a misconfiguration must be visible.
+    require_approved_source_ref(ref)
+    # PIPE-12: an unpinned checkpoint is refused before the first byte is fetched.
+    integrity.require_pinned(checkpoint_artifact_id(checkpoint))
+
     url = checkpoint_url(ref, checkpoint)
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = dest_path.with_name(dest_path.name + ".part")
@@ -146,8 +176,15 @@ def download_checkpoint(dest_path: Path, ref: str = DEFAULT_SOURCE_REF, checkpoi
             for chunk in response.iter_content(chunk_size=1024 * 1024):
                 if chunk:
                     fh.write(chunk)
+    # PIPE-12: verify the downloaded bytes BEFORE they are moved into the cache under the real name; a mismatch deletes the
+    # download (ours, a temp file) and raises.
+    try:
+        integrity.verify_file(tmp_path, checkpoint_artifact_id(checkpoint))
+    except integrity.CheckpointIntegrityError:
+        tmp_path.unlink(missing_ok=True)
+        raise
     tmp_path.replace(dest_path)
-    logger.info(f"SpliceFormer checkpoint saved to {dest_path}.")
+    logger.info(f"SpliceFormer checkpoint saved to {dest_path} (SHA-256 verified).")
     return dest_path
 
 
@@ -175,6 +212,9 @@ def load_checkpoint_into(model, checkpoint_path: Path, device) -> None:
     to actually wrap/unwrap a `DataParallel` module for a single
     device.
     """
+    # PIPE-12: runs for a freshly downloaded checkpoint AND for one reused from the cache. `torch.load` unpickles, so the bytes
+    # must be the pinned bytes first. A cached file that no longer matches raises here and is left in place for the operator.
+    integrity.verify_file(checkpoint_path, checkpoint_artifact_id(Path(checkpoint_path).name))
     state_dict = torch.load(str(checkpoint_path), map_location=device)
     if all(key.startswith("module.") for key in state_dict):
         state_dict = {key[len("module.") :]: value for key, value in state_dict.items()}

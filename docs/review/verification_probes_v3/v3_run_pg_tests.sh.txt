@@ -1,0 +1,16 @@
+#!/bin/bash
+# usage: run_pg_tests.sh <version> <port>
+. /tmp/claude-0/-home-user-GEPER/8416f4ea-02fc-517a-b82d-6729309942d3/scratchpad/verify/v3/env.sh
+cd /home/user/GEPER
+export CLINICAL_TEST_DSN="postgresql://postgres:stabpw16@127.0.0.1:$2/agent_db"
+case $2 in 54363) export CLINICAL_TEST_PG_LOG=/tmp/clo_pg3/log.txt;; 54378) export CLINICAL_TEST_PG_LOG=/tmp/v3_run/pg15.log;; 54377) export CLINICAL_TEST_PG_LOG=/tmp/v3_run/pg17.log;; esac
+T=clinical/tests
+A="$T/test_w126m_migration_mechanism.py $T/test_w126m_schema_equivalence.py $T/test_w126m_readiness_reports_schema_state.py $T/test_w126m_migration_concurrency.py $T/test_rem_0012_0013_upgrade_and_recovery.py $T/test_stab_migrations_0014_0017.py $T/test_rem_data_preflight.py $T/test_dbp11_migration_0012_report_chain_uniqueness.py $T/test_dbp32_migration_0013_actor_integrity_and_indexes.py $T/test_callset_migration.py $T/test_w147_migration_0003_retraction.py $T/test_w149_migration_0004_amendment.py $T/test_w161_migration_0005_vocabulary.py $T/test_w167_catalogue_integrity_migrations.py $T/test_rem_migration_runner_lock_strategy.py $T/test_w151_migration_declaration_guards.py $T/test_stab_data11_tenant_isolation.py $T/test_stab_data11_database_authenticated_isolation.py $T/test_stab_data11_isolation_review.py $T/test_verify_data11_privileges_and_bypass.py $T/test_verify_data11_sessions_and_authenticator.py $T/test_verify_data11_tenant_matrix.py $T/test_stab_data09_data11_as_the_roles.py $T/test_stab_data11_application_cutover.py $T/test_closure_data11_residual_risks.py $T/test_privilege_boundary.py"
+B="$T/test_bootstrap_empty_database.py $T/test_rem_bootstrap_concurrency.py $T/test_rem_bootstrap_privilege_preflight.py $T/test_w153_first_administrator_bootstrap.py $T/test_ops_n12_role_password_verifier.py"
+echo "PG $1 port $2 start $(date -u +%T)"
+psql() { PGPASSWORD=stabpw16 /usr/lib/postgresql/16/bin/psql "$@"; }
+psql -h 127.0.0.1 -p $2 -U postgres -d postgres -Atc "select version()" | cut -c1-60
+$PY -m pytest -p no:cacheprovider -q --no-header -W ignore --tb=short $A 2>&1 | tail -25
+echo "--- bootstrap group (run alone on this cluster) $(date -u +%T)"
+$PY -m pytest -p no:cacheprovider -q --no-header -W ignore --tb=short $B 2>&1 | tail -25
+echo "PG $1 done $(date -u +%T)"

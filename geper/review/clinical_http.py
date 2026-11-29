@@ -455,9 +455,91 @@ class HttpClinicalDataAccess:
         self._own(session)
         self._write("submit_for_review", f"/review/reports/{report_id}/submission", None, 204)
 
-    def approve_report(self, session: Any, report_id: uuid.UUID) -> None:
+    def approve_report(self, session: Any, report_id: uuid.UUID, document_sha256: Optional[str] = None) -> None:
+        """RPT-01: the service requires the SHA-256 of the document the sign-off was prepared from and verifies it against its
+        own stored document before it accepts the approval."""
         self._own(session)
-        self._write("approve_report", f"/review/reports/{report_id}/approval", None, 204)
+        body = {"document_sha256": document_sha256} if document_sha256 is not None else None
+        self._write("approve_report", f"/review/reports/{report_id}/approval", body, 204)
+
+    # ── RPT-01: the final signed report is generated and stored by the SERVER ──
+
+    def final_report_renderer_available(self, session: Any) -> bool:
+        self._own(session)
+        response = self._request("GET", "/review/final-report/renderer-status")
+        if response.status_code != 200:
+            self._refuse(response, "the final-report renderer check")
+        return bool(self._json(response).get("available"))
+
+    def finalise_report(self, session: Any, report_id: uuid.UUID) -> Dict[str, Any]:
+        """Ask the server to generate and store the final signed report (idempotent). Returns the integrity record."""
+        self._own(session)
+        response = self._request("POST", f"/review/reports/{report_id}/final-report")
+        if response.status_code in (200, 201):
+            return self._json(response)
+        da = _clinical_errors()
+        if response.status_code == 404:
+            raise da.NotFoundError(self._detail(response))
+        if response.status_code == 400:
+            raise ValueError(self._detail(response))
+        if response.status_code in (502, 503):
+            raise ClinicalServiceError(
+                f"The clinical service could not generate the final report ({self._detail(response)}). The report is "
+                "already approved; run `geper-signoff finalise` again once the service can."
+            )
+        self._refuse(response, f"the final report of {report_id}")
+
+    def get_final_report_record(self, session: Any, report_id: uuid.UUID) -> Optional[Dict[str, Any]]:
+        """D-07: the integrity record of the report's stored final artefacts (hashes and sizes, no bytes), or None when the server holds
+        none. A record exists only after the objects were stored and read back, so its presence is what a delivery path may rely on."""
+        self._own(session)
+        response = self._request("GET", f"/review/reports/{report_id}/final-report-record")
+        if response.status_code == 200:
+            return self._json(response)
+        if response.status_code == 404:
+            return None
+        self._refuse(response, f"the final-report record of {report_id}")
+
+    def get_final_report_artifact(self, session: Any, report_id: uuid.UUID, kind: str) -> tuple:
+        """The exact stored bytes of one final artefact and the hash the server states for them. The caller verifies the hash."""
+        self._own(session)
+        response = self._request("GET", f"/review/reports/{report_id}/final-report/{kind}")
+        if response.status_code == 200:
+            return response.content, str(response.headers.get("X-Content-SHA256", ""))
+        da = _clinical_errors()
+        if response.status_code == 404:
+            raise da.NotFoundError(self._detail(response))
+        self._refuse(response, f"the download of the final {kind} of {report_id}")
+
+    def record_presented_artifacts(
+        self,
+        session: Any,
+        report_id: uuid.UUID,
+        *,
+        document_sha256: str,
+        results_json_sha256: str,
+        full_pdf_sha256: str,
+        short_pdf_sha256: str,
+    ) -> uuid.UUID:
+        """RPT-01: record the hashes of the artefacts presented at sign-off (only the Approver who signed may)."""
+        self._own(session)
+        response = self._write(
+            "record_presented_artifacts",
+            f"/review/reports/{report_id}/presented-artifacts",
+            {
+                "document_sha256": document_sha256,
+                "results_json_sha256": results_json_sha256,
+                "full_pdf_sha256": full_pdf_sha256,
+                "short_pdf_sha256": short_pdf_sha256,
+            },
+            201,
+        )
+        try:
+            return uuid.UUID(str(response.json()["id"]))
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ClinicalWriteOutcomeUnknown(
+                "'record_presented_artifacts' was accepted (201) but the answer carries no usable id. The record exists."
+            ) from exc
 
     @staticmethod
     def _claim_id(response: Any, what: str) -> uuid.UUID:

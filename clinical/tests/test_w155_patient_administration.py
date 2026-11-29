@@ -595,8 +595,13 @@ class TestTheGateRunsFirst:
         unchanged — carded there, not gated here.
         """
         source = DATA_ACCESS_MODULE.read_text(encoding="utf-8")
-        assert self._first_gate(source, "create_interpretation") is None
-        assert self._first_gate(source, "create_report") is None
+        # THE SUBJECT MOVED AGAIN IN THE OVERNIGHT SPRINT (founder decision DATA-02): `create_interpretation` and
+        # `create_report` now carry the Interpreter gate, so they can no longer serve as the negative control either. The
+        # control is now two methods that are ungated by design (session plumbing, not a clinical act).
+        assert self._first_gate(source, "ping") is None
+        assert self._first_gate(source, "session_valid") is None
+        assert self._first_gate(source, "create_interpretation") == ("Interpreter", 0)
+        assert self._first_gate(source, "create_report") == ("Interpreter", 0)
 
     def test_inspect_signature_on_the_decorated_method_is_a_wildcard(self):
         """
@@ -1200,11 +1205,16 @@ class TestNoPublicPatientSelfRegistration:
         patient self-registration" should not depend on that.
         """
         from clinical.app import app
-        from clinical.endpoints import _get_session
-        from clinical.portal_endpoints import _get_patient_session
+        from clinical.endpoints import _get_session, _get_session_password_change_allowed
+        from clinical.portal_endpoints import _get_patient_session, _get_patient_session_password_change_allowed
 
         # A FIFTH public route, declared: "/" is the static landing response (no data, no dependency).
-        public = {"/", "/auth/login", "/portal/login", "/healthz", "/readyz"}
+        # AUTH-15: the two first-enrolment routes are unauthenticated BY DESIGN too (a person with no factor has no session to present;
+        # they need the password AND an Administrator-issued one-time enrolment code, and open a session only at the end).
+        public = {
+            "/", "/auth/login", "/portal/login", "/healthz", "/readyz",
+            "/auth/enrol-second-factor/begin", "/auth/enrol-second-factor/complete",
+        }
         unguarded = []
         seen = 0
         for route in app.routes:
@@ -1219,7 +1229,14 @@ class TestNoPublicPatientSelfRegistration:
                 if path in public:
                     continue
                 calls = {d.call for d in dependant.dependencies}
-                if not calls & {_get_session, _get_patient_session}:
+                # AUTH-14: the change-own-password and logout routes carry the `..._password_change_allowed` variants (the same session
+                # validation without the forced-change gate); they are session-guarded routes.
+                if not calls & {
+                    _get_session,
+                    _get_patient_session,
+                    _get_session_password_change_allowed,
+                    _get_patient_session_password_change_allowed,
+                }:
                     unguarded.append(path)
         assert seen >= 15, f"only {seen} routes inspected; the walker is blind"
         assert unguarded == [], unguarded
@@ -1255,7 +1272,9 @@ class TestNoPublicPatientSelfRegistration:
         portal_writes = sorted(
             path for path, methods in served_routes(app) if path.startswith("/portal/") and "POST" in methods
         )
-        assert portal_writes == ["/portal/login", "/portal/logout"], portal_writes
+        # AUTH-14: `/portal/password` is the third. It is NOT a registration route: it needs a live patient session AND the current
+        # password of THAT session's own credential, and it writes nothing but that credential's hash. It takes no identifier.
+        assert portal_writes == ["/portal/login", "/portal/logout", "/portal/password"], portal_writes
 
 
 # ═══════════════════════════════════════════════════════════════════════════

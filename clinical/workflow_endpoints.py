@@ -4,6 +4,10 @@ clinical/workflow_endpoints.py
 w157 (WAVE 7) — THE LABORATORY BENCH SURFACE. Two routes, two stages of the
 operational chain, and nothing else.
 
+DBP-33 NOTE: the census below is a HISTORICAL measurement and is no longer true. Since then `clinic_endpoints.py` serves
+`create_order`, `place_order` and `cancel_order`, and `review_endpoints.py` serves `approve_report` and `release_report`
+(both routers are included by `clinical/app.py`). Re-measure before relying on any count in this docstring.
+
 WHY THIS FILE EXISTS, STATED AS THE MEASUREMENT AND NOT AS A STORY.
 Wave 7's subject is the chain `Order -> Sample -> Processing -> QC ->
 Interpretation -> Review -> Report`. Measured at `w126m-migrations` tip
@@ -334,7 +338,7 @@ class ErrorResponse(BaseModel):
         404: {"model": ErrorResponse, "description": "Not found"},
     },
 )
-async def receive_sample(
+def receive_sample(
     order_id: str,
     body: SampleReceiptRequest,
     session: Session = Depends(_get_session),
@@ -390,7 +394,7 @@ async def receive_sample(
         404: {"model": ErrorResponse, "description": "Not found"},
     },
 )
-async def record_qc(
+def record_qc(
     sample_id: str,
     body: QcRequest,
     session: Session = Depends(_get_session),
@@ -489,7 +493,7 @@ def _sample_view(row):
         403: {"model": ErrorResponse, "description": "Not permitted"},
     },
 )
-async def list_samples(
+def list_samples(
     order_id: Optional[str] = None,
     qc_status: Optional[str] = None,
     limit: Optional[str] = None,
@@ -520,7 +524,7 @@ async def list_samples(
         404: {"model": ErrorResponse, "description": "Not found (absent, malformed or another organisation's)"},
     },
 )
-async def get_sample(
+def get_sample(
     sample_id: str,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),

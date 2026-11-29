@@ -1,0 +1,64 @@
+"""PostgreSQL compatibility of the migration chain, run through the REAL runner (CLI) and the repository's own seeding helpers."""
+import os, subprocess, sys, hashlib, json
+import pytest
+from clinical import migrate
+from clinical.tests import test_dbp11_migration_0012_report_chain_uniqueness as t12
+from clinical.tests import test_dbp32_migration_0013_actor_integrity_and_indexes as t13
+from clinical.tests import test_stab_migrations_0014_0017 as t17
+from clinical.tests import test_rem_0012_0013_upgrade_and_recovery as t1213
+from clinical.tests.migration_db import connect, scratch_database
+
+PY = sys.executable
+def cli(dsn, *args):
+    env = dict(os.environ, CLINICAL_BOOTSTRAP_DSN=dsn)
+    r = subprocess.run([PY, "-m", "clinical.migrate", *args], capture_output=True, text=True, env=env, cwd="/home/user/GEPER", timeout=300)
+    return r.returncode, (r.stdout + r.stderr)
+def show(tag, rc, out, keep=("verdict", "version", "applied", "pending")):
+    lines = [l.strip() for l in out.splitlines() if any(l.strip().startswith(k) for k in keep)]
+    print(f"COMPAT {tag}: exit {rc} | " + " | ".join(lines)[:330])
+def digest(c):
+    d = t17._digest(c, tuple(x for x in t17.SHARED if x != "test_genes"))
+    # 0013 ADDS test_genes.org_id (documented), which changes x::text for upgrades from 11: compare the rows without that added column
+    d["test_genes"] = c.execute("SELECT md5(coalesce(string_agg((to_jsonb(x) - 'org_id')::text, '|' ORDER BY (to_jsonb(x) - 'org_id')::text), '')) FROM test_genes x").fetchone()[0]
+    return d
+
+def server_version(dsn):
+    with connect(dsn) as c:
+        return c.execute("show server_version").fetchone()[0]
+
+def test_fresh_chain_0001_to_0023_repeat_preflight():
+    with scratch_database("v3fresh") as dsn:
+        print("COMPAT server_version:", server_version(dsn))
+        rc, out = cli(dsn, "--preflight"); show("fresh: --preflight (empty db)", rc, out)
+        rc, out = cli(dsn, "--migrate"); show("fresh: --migrate", rc, out); assert rc == 0, out
+        rc, out = cli(dsn, "--verify"); show("fresh: --verify", rc, out); assert rc == 0
+        rc, out = cli(dsn, "--migrate"); show("fresh: --migrate AGAIN (repeat)", rc, out); assert rc == 0 and "nothing pending" in out
+        rc, out = cli(dsn, "--preflight"); show("fresh: --preflight after", rc, out); assert rc == 0
+        rc, out = cli(dsn, "--status"); show("fresh: --status", rc, out)
+        assert "23" in out
+
+@pytest.mark.parametrize("n", [11, 13, 17, 21])
+def test_upgrade_from_N_with_data(n):
+    with scratch_database(f"v3up{n}") as dsn:
+        t17._at(dsn, n)
+        with connect(dsn) as c:
+            with c.cursor() as cur:
+                ids = t13._world(cur, genes_have_org=(n >= 13))
+                org, user, reports = t12._world(cur, reports=3)
+                if n == 11:
+                    cur.execute("INSERT INTO role_assignments (user_id, org_id, role, assigned_by, assigned_at, basis) VALUES (%s, %s, 'Approver', %s, %s, 'upgrade-path test fixture')", (user, org, user, t12.T))
+            c.commit()
+        with connect(dsn) as c:
+            before = digest(c)
+            rows = {t: c.execute(f"select count(*) from {t}").fetchone()[0] for t in t17.SHARED}
+        print(f"COMPAT upgrade-from-{n} seeded rows:", rows)
+        rc, out = cli(dsn, "--preflight"); show(f"from {n}: --preflight BEFORE", rc, out, keep=("pending", "database verdict", "data", "blocking", "migration"))
+        rc, out = cli(dsn, "--migrate"); show(f"from {n}: --migrate", rc, out); assert rc == 0, out
+        rc, out = cli(dsn, "--verify"); show(f"from {n}: --verify", rc, out); assert rc == 0
+        with connect(dsn) as c:
+            after = digest(c)
+            rows_after = {t: c.execute(f"select count(*) from {t}").fetchone()[0] for t in t17.SHARED}
+            assert rows_after == rows, (rows, rows_after)
+            assert before == after, {t: (before[t], after[t]) for t in before if before[t] != after[t]}
+        print(f"COMPAT upgrade-from-{n}: row counts AND content digests of the {len(t17.SHARED)} seeded tables unchanged:", rows_after)
+        rc, out = cli(dsn, "--migrate"); assert rc == 0 and "nothing pending" in out

@@ -122,13 +122,21 @@ class TestSpliceFormerRegisteredAlongsideEnformerAndBorzoi(unittest.TestCase):
         # available into a fixed state for any of the three -- doing
         # so would just pin a *different* mocked machine state instead
         # of removing the dependency on one.
+        #
+        # TST-N06: where torch and einops ARE installed (the CI package set) SpliceFormer tries to download its checkpoint from
+        # raw.githubusercontent.com, which GEPER_BLOCK_NETWORK=1 reports as an unmocked network call. The network is the only
+        # thing stubbed (the download fails with a ConnectionError, the same failure an offline machine gets); the registry, the
+        # availability gates and the "never crashes" assertion run unchanged.
+        import requests
+
         manager = ModelManager(registry=build_default_registry())
-        for key in ("enformer", "borzoi", "spliceformer"):
-            result = manager.predict(key, "A" * 10, "T" * 10)
-            self.assertTrue(
-                result is None or isinstance(result, dict),
-                f"{key}: predict() returned {result!r}, expected None or dict",
-            )
+        with mock.patch("requests.get", side_effect=requests.ConnectionError("stubbed: no network in this test")):
+            for key in ("enformer", "borzoi", "spliceformer"):
+                result = manager.predict(key, "A" * 10, "T" * 10)
+                self.assertTrue(
+                    result is None or isinstance(result, dict),
+                    f"{key}: predict() returned {result!r}, expected None or dict",
+                )
 
     def test_spliceformer_metadata_reachable_regardless_of_availability(self):
         registry = build_default_registry()

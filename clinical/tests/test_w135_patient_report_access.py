@@ -101,6 +101,7 @@ import pathlib
 import uuid
 
 import pytest
+from clinical.tests.second_approver import second_approver
 
 # Stage 3 follow-up: a patient sees a report only when it was released to the
 # patient portal, so the fixtures that stand in for "released" release to it.
@@ -329,7 +330,7 @@ def _pipeline(dao, org, patient_id, vcf, upto):
     if upto == "under_review":
         return order_id, report_id
 
-    dao.approve_report(staff, report_id)
+    dao.approve_report(second_approver(dao, org), report_id)  # two-person approval: not the preparer
     if upto == "approved":
         return order_id, report_id
 
@@ -1281,11 +1282,18 @@ class TestTheRetractionQuestionAsItStandsAtThisSHA:
 
         shared = DataAccess._MY_RELEASED_REPORTS_SQL
         assert "rep.state = 'released'" in shared, shared
-        assert "tombston" not in shared.lower(), shared
 
         select_list, separator, row_source = shared.partition("FROM patients p ")
         assert separator, "the split is broken -- this row would compare nothing to nothing"
         assert "rep.state = 'released'" in row_source, row_source
+
+        # DATA-16 / RPT-19 (founder decisions): THIS ASSERTION USED TO BE `"tombston" not in shared.lower()` ON THE WHOLE
+        # STATEMENT, because the tombstone ruling was open. The ruling is made (a withdrawn report is no longer shown to its
+        # patient), and it is made as a PROJECTION: `withdrawn_at` is derived in the select list and the readers apply it. The
+        # property this guard protects is unchanged and is asserted on the part where it still matters: neither word may
+        # appear in the FROM/JOIN/WHERE, where it could decide which rows come back.
+        assert "tombston" not in row_source.lower(), row_source
+        assert "AS withdrawn_at" in select_list, select_list
 
         # THE PROPERTY: retraction appears only where it cannot choose rows.
         assert "retract" not in row_source.lower(), (
@@ -1301,41 +1309,26 @@ class TestTheRetractionQuestionAsItStandsAtThisSHA:
         assert "rr.org_id = rep.org_id" in select_list, select_list
         assert "rr.report_id = rep.id" in select_list, select_list
 
-    def test_a_tombstoned_report_still_appears_and_that_is_an_open_ruling(self, client, dao, conn, world, vcf):
+    def test_a_tombstoned_report_is_shown_as_withdrawn_and_no_longer_as_a_report(self, client, dao, conn, world, vcf):
         """
-        RECORDED BEHAVIOUR, NOT AN ENDORSEMENT -- and it is recorded as a test
-        precisely so that it is visible rather than accidental.
-
-        MEASURED at d6246cd: `tombstoned_at IS NULL` appears ZERO times in
-        clinical/data_access.py. No reader in that file filters it and this one
-        follows the established convention rather than inventing a second.
-
-        THE RULING IS EXPLICITLY OPEN, by the human ruling this surface would
-        otherwise be deciding by accident. clinical/retention.py, D4: "tombstone,
-        not delete ... Content redaction beyond that is NOT implemented here --
-        D4's ruling settles that this is not a real delete, NOT WHAT, IF
-        ANYTHING, GETS REDACTED INSIDE A TOMBSTONED ROW. That is a narrower,
-        still-open question." A purged report carries no content in this schema
-        to begin with, so what the patient loses is the FACT that a report was
-        issued to them -- which is a retention ruling and not a security one.
-
-        Carded as W135-C4. If the ruling comes back the other way, this row is
-        the one that changes, and its failure message says so.
+        DATA-16 / RPT-19, FOUNDER DECISIONS. THIS ROW WAS `test_a_tombstoned_report_still_appears_and_that_is_an_open_ruling`
+        (card W135-C4): the pin RECORDED THE UNDECIDED STATE ("recorded behaviour, not an endorsement"), and the founder has
+        decided: a withdrawn report is removed from patient access and replaced by a clear withdrawal notice. A tombstoned
+        report is one of the recorded withdrawal signals, so the same patient request that listed it as a normal report now
+        answers the bare notice item. The full behaviour matrix is in `test_closure_data16_rpt19_withdrawn_reports.py`.
         """
         org = world["a"]
         _, report_id = _pipeline(dao, org, org["first_patient"], vcf, "released")
         conn.commit()
         cookie = _portal_login(client, org["org_id"], org["first_email"])
-        assert {r["report_id"] for r in _reports_over_http(client, cookie)} == {str(report_id)}
+        before = _reports_over_http(client, cookie)
+        assert [r["report_id"] for r in before] == [str(report_id)] and "status" not in before[0]
 
         _tombstone(conn, org["org_id"], report_id)
 
-        still_there = {r["report_id"] for r in _reports_over_http(client, cookie)}
-        assert still_there == {str(report_id)}, (
-            "a tombstoned report is no longer listed. That may well be right -- but it is a RETENTION "
-            "ruling (retention.py D4, explicitly left open) and not something this surface may decide "
-            "by accident. See card W135-C4."
-        )
+        after = _reports_over_http(client, cookie)
+        assert [r["report_id"] for r in after] == [str(report_id)]
+        assert after[0]["status"] == "withdrawn" and "order_id" not in after[0], after
 
 
 # ─── 8. retraction: the flag the patient sees, and nothing else (w148) ───────
@@ -1343,7 +1336,14 @@ class TestTheRetractionQuestionAsItStandsAtThisSHA:
 
 class TestTheRetractedReportIsShownAndFlagged:
     """
-    THE HUMAN'S DECISION, IMPLEMENTED (w148, PHASE 2): "Patient-facing report
+    DATA-16 / RPT-19 -- THE FOUNDER'S DECISION SUPERSEDES THE w148 RULING THIS CLASS PINNED. Rows (B) to (D) and (F) pinned "a
+    retracted report is STILL SHOWN to its patient and carries `is_retracted: true`" (w148 decision 1, rulings E3/E7 as applied to
+    this surface). That was the recorded state before the founder decided: a retracted report is REMOVED from patient access and
+    replaced by a withdrawal notice. Those rows are re-authored below to the decided behaviour, each saying so; rows (A) and (E)
+    are untouched and still pass (a report that stands says `is_retracted: false`; an unreleased report is unreachable).
+    The class keeps its name so the history is findable. The complete matrix is `test_closure_data16_rpt19_withdrawn_reports.py`.
+
+    ORIGINAL TEXT, KEPT FOR THE HISTORY. THE HUMAN'S DECISION, IMPLEMENTED (w148, PHASE 2): "Patient-facing report
     responses must expose a simple retraction status/flag. Do NOT expose
     internal retraction reasons, internal review details, or
     `replacement_report_id`."
@@ -1405,6 +1405,9 @@ class TestTheRetractedReportIsShownAndFlagged:
         against: every question about WHOSE retraction set the flag, which the
         two isolation rows below are for.
         """
+        # DATA-16 / RPT-19: RE-AUTHORED. This row pinned the w148 ruling "a retracted report is still shown and says
+        # `is_retracted: true`" (the pin recorded the state before the founder decided). Decided: the report is withdrawn from the
+        # patient. It stays FINDABLE (the id is still answered, E7's reason) but as the bare withdrawal notice, never as a report.
         org = world["a"]
         order_id, report_id = _pipeline(dao, org, org["first_patient"], vcf, "released")
         conn.commit()
@@ -1413,15 +1416,15 @@ class TestTheRetractedReportIsShownAndFlagged:
         cookie = _portal_login(client, org["org_id"], org["first_email"])
         body = _reports_over_http(client, cookie)
         assert [r["report_id"] for r in body] == [str(report_id)], (
-            "a retracted report vanished from its own patient's list -- rulings E3 and E7 say it is "
-            "SHOWN AND FLAGGED, never hidden or made unfindable"
+            "a retracted report vanished from its own patient's list: the patient must be told it was withdrawn"
         )
-        assert body[0]["is_retracted"] is True, body
-        assert body[0]["order_id"] == str(order_id), body
+        assert body[0]["status"] == "withdrawn", body
+        assert "order_id" not in body[0] and "is_retracted" not in body[0], body
+        assert str(order_id) not in json.dumps(body), body
 
         single = client.get(f"/portal/me/reports/{report_id}", cookies={PATIENT_COOKIE: cookie})
-        assert single.status_code == 200, single.text
-        assert single.json()["is_retracted"] is True, single.text
+        assert single.status_code == 410, single.text
+        assert single.json() == body[0], (single.json(), body[0])
 
     def test_another_patients_retraction_in_the_same_organisation_does_not_set_my_flag(
         self, client, dao, conn, world, vcf
@@ -1457,7 +1460,8 @@ class TestTheRetractedReportIsShownAndFlagged:
         refused = client.get(f"/portal/me/reports/{theirs}", cookies={PATIENT_COOKIE: cookie})
         assert (refused.status_code, refused.content) == THE_REFUSAL, refused.content
         neighbour = _portal_login(client, org["org_id"], org["second_email"])
-        assert [r["is_retracted"] for r in _reports_over_http(client, neighbour)] == [True]
+        # DATA-16 / RPT-19: the neighbour's OWN view of its own retracted report is now the withdrawal notice (was `is_retracted`).
+        assert [r.get("status") for r in _reports_over_http(client, neighbour)] == ["withdrawn"]
 
     def test_another_organisations_retraction_does_not_set_my_flag(self, client, dao, conn, world, vcf):
         """
@@ -1488,7 +1492,8 @@ class TestTheRetractedReportIsShownAndFlagged:
         assert (refused.status_code, refused.content) == THE_REFUSAL, refused.content
 
         other = _portal_login(client, b["org_id"], b["first_email"])
-        assert [r["is_retracted"] for r in _reports_over_http(client, other)] == [True]
+        # DATA-16 / RPT-19: the owner of the retracted report in B sees the withdrawal notice (was `is_retracted: true`).
+        assert [r.get("status") for r in _reports_over_http(client, other)] == ["withdrawn"]
 
     def test_an_approved_but_never_released_report_is_unreachable_even_though_it_is_retracted(
         self, client, dao, conn, world, vcf
@@ -1554,7 +1559,8 @@ class TestTheRetractedReportIsShownAndFlagged:
             client.get("/portal/me/reports", cookies={PATIENT_COOKIE: cookie}).content,
             client.get(f"/portal/me/reports/{report_id}", cookies={PATIENT_COOKIE: cookie}).content,
         ):
-            assert b'"is_retracted":true' in raw.replace(b" ", b""), (
+            # DATA-16 / RPT-19: the positive half is now the withdrawal status (it was `"is_retracted":true`, the w148 flag).
+            assert b'"status":"withdrawn"' in raw.replace(b" ", b""), (
                 "the positive half failed -- this row would be vacuous against an empty answer"
             )
             assert str(replacement_id).encode() not in raw, raw

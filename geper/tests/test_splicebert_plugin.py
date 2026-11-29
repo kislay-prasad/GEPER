@@ -14,6 +14,8 @@ marginal scoring, delta/classification computation) runs for real and
 is what's actually under test.
 """
 
+import _fake_heavy_deps
+import pytest
 import unittest
 from unittest import mock
 
@@ -28,6 +30,16 @@ from pipeline.models.splicebert_plugin import (
 from utils.exceptions import ModelLoadError
 
 _VOCAB = {"[PAD]": 0, "[UNK]": 1, "[CLS]": 2, "[SEP]": 3, "[MASK]": 4, "N": 5, "A": 6, "C": 7, "G": 8, "T": 9}
+
+
+# TST-N12 (founder decision): the tests marked with this decorator need REAL torch tensor computation. When the fake torch
+# stub is active (the heavy dependencies are not installed, as in a bare local environment) they cannot exercise anything
+# real, so they are SKIPPED with a visible reason instead of failing. With real torch installed (CI) the condition is False and
+# every one of them runs. Only tests that fail under the stub carry it; the rest of each file runs in both environments.
+requires_real_torch = pytest.mark.skipif(
+    "torch" in _fake_heavy_deps.active_stubs(),
+    reason="needs real torch; the fake torch stub is active in this environment (TST-N12)",
+)
 
 
 class _FakeTokenizer:
@@ -164,6 +176,7 @@ class TestSpliceBERTInference(unittest.TestCase):
         self.assertEqual(result["confidence"], 0.0)
         self.assertEqual(fake_model.calls, 0)
 
+    @requires_real_torch
     def test_large_delta_yields_large_effect_classification(self):
         # ref="A"*10, alt="T"*10, single scored position (last, index 9,
         # closest to center for length 10) -- ref token id 6 ('A') gets
@@ -176,6 +189,7 @@ class TestSpliceBERTInference(unittest.TestCase):
         self.assertEqual(result["classification"], "large_effect")
         self.assertEqual(fake_model.calls, 1)
 
+    @requires_real_torch
     def test_near_uniform_logits_yield_no_significant_effect(self):
         fake_model = _FakeSpliceBERTModel(row_logits=[{}])  # all-zero logits -> uniform softmax
         instance = self._make_instance(fake_model)
@@ -183,6 +197,7 @@ class TestSpliceBERTInference(unittest.TestCase):
         self.assertLess(result["score"], 1e-6)
         self.assertEqual(result["classification"], "no_significant_effect")
 
+    @requires_real_torch
     def test_score_matches_independently_computed_softmax_difference(self):
         # Verify the plugin's wiring (indexing into the right row/
         # position/token id) against an expectation computed directly
@@ -200,6 +215,7 @@ class TestSpliceBERTInference(unittest.TestCase):
         self.assertAlmostEqual(result["details"]["prob_change_scores"][0], expected, places=5)
         self.assertAlmostEqual(result["score"], abs(expected), places=5)
 
+    @requires_real_torch
     def test_details_report_expected_fields_and_calibration_status(self):
         fake_model = _FakeSpliceBERTModel(row_logits=[{6: 20.0, 9: -20.0}])
         instance = self._make_instance(fake_model)
@@ -211,6 +227,7 @@ class TestSpliceBERTInference(unittest.TestCase):
         self.assertEqual(details["num_total_differing_positions"], 1)
         self.assertIn("checkpoint", details)
 
+    @requires_real_torch
     def test_predict_via_base_class_tags_meta_correctly(self):
         fake_model = _FakeSpliceBERTModel(row_logits=[{6: 20.0, 9: -20.0}])
         instance = self._make_instance(fake_model)
@@ -219,6 +236,7 @@ class TestSpliceBERTInference(unittest.TestCase):
         self.assertEqual(result["meta"]["model"], "splicebert")
         self.assertIn("device", result["meta"])
 
+    @requires_real_torch
     def test_minus_strand_kwarg_is_forwarded_and_recorded(self):
         fake_model = _FakeSpliceBERTModel(row_logits=[{6: 20.0, 9: -20.0}])
         instance = self._make_instance(fake_model)

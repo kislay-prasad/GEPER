@@ -129,6 +129,12 @@ def _session_with_roles(dao, admin_session, org_id, email, *roles):
 
 
 @pytest.fixture
+def approver_a(dao, session_a, org_a):
+    """Mandatory two-person approval: the Approver who signs is a different person from the signatory who prepared."""
+    return _session_with_roles(dao, session_a, org_a, "approver@org-a.test", "Approver")
+
+
+@pytest.fixture
 def signatory_a(dao, session_a, org_a):
     """One person who both submits and approves: the shortest route to an approval."""
     return _session_with_roles(
@@ -225,7 +231,7 @@ def _resource_ids(conn, action):
 
 
 class TestTheApprovalRecordNamesTheReport:
-    def test_report_approved_records_the_report_id(self, dao, conn, signatory_a, order_chain, report_a):
+    def test_report_approved_records_the_report_id(self, dao, conn, signatory_a, approver_a, order_chain, report_a):
         dao.record_sole_signatory_claim(
             signatory_a,
             interpretation_id=order_chain["interpretation_id"],
@@ -233,7 +239,7 @@ class TestTheApprovalRecordNamesTheReport:
             reason="Sole signatory concurrence.",
         )
         dao.submit_for_review(signatory_a, report_a)
-        dao.approve_report(signatory_a, report_a)
+        dao.approve_report(approver_a, report_a)  # two-person approval: a SEPARATE Approver signs
 
         assert _resource_ids(conn, "report_approved") == [str(report_a)]
 
@@ -248,7 +254,7 @@ class TestTheApprovalRecordNamesTheReport:
 
         assert _resource_ids(conn, "report_submitted_for_review") == [str(report_a)]
 
-    def test_require_release_records_the_report_id(self, dao, conn, signatory_a, order_chain, report_a):
+    def test_require_release_records_the_report_id(self, dao, conn, signatory_a, approver_a, order_chain, report_a):
         dao.record_sole_signatory_claim(
             signatory_a,
             interpretation_id=order_chain["interpretation_id"],
@@ -256,13 +262,13 @@ class TestTheApprovalRecordNamesTheReport:
             reason="Sole signatory concurrence.",
         )
         dao.submit_for_review(signatory_a, report_a)
-        dao.approve_report(signatory_a, report_a)
-        dao.require_release(signatory_a, report_a)
+        dao.approve_report(approver_a, report_a)  # two-person approval: a SEPARATE Approver signs
+        dao.require_release(approver_a, report_a)
 
         assert _resource_ids(conn, "require_release") == [str(report_a)]
 
     def test_report_integrity_verified_records_the_report_id_not_the_verdict(
-        self, dao, conn, signatory_a, order_chain, report_a
+        self, dao, conn, signatory_a, approver_a, order_chain, report_a
     ):
         """
         `-> bool`: str(True) is not an identifier, and a MISMATCH returns the
@@ -276,8 +282,8 @@ class TestTheApprovalRecordNamesTheReport:
             reason="Sole signatory concurrence.",
         )
         dao.submit_for_review(signatory_a, report_a)
-        dao.approve_report(signatory_a, report_a)
-        assert dao.verify_report_integrity(signatory_a, report_a) is True
+        dao.approve_report(approver_a, report_a)  # two-person approval: a SEPARATE Approver signs
+        assert dao.verify_report_integrity(approver_a, report_a) is True
 
         assert _resource_ids(conn, "report_integrity_verified") == [str(report_a)]
 

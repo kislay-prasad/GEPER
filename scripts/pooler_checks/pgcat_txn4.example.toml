@@ -1,0 +1,173 @@
+# Example PgCat 1.2.0 configuration used by pgcat_harness.py (transaction pool of 4). Replace PASSWORD. For the other two containers change
+# `port`, `pool_mode` and `pool_size`: pool of ONE = 6443 / transaction / 1; session = 6444 / session / 5. Throwaway servers only.
+[general]
+host = "127.0.0.1"
+port = 6445
+enable_prometheus_exporter = false
+connect_timeout = 5000
+idle_timeout = 30000
+server_lifetime = 86400000
+idle_client_in_transaction_timeout = 0
+healthcheck_timeout = 1000
+healthcheck_delay = 30000
+shutdown_timeout = 5000
+ban_time = 60
+log_client_connections = false
+log_client_disconnections = false
+tcp_keepalives_idle = 5
+tcp_keepalives_count = 5
+tcp_keepalives_interval = 5
+admin_username = "CHANGE_ME"
+admin_password = "CHANGE_ME"
+
+[pools.pc1]
+pool_mode = "transaction"
+default_role = "primary"
+query_parser_enabled = false
+primary_reads_enabled = true
+sharding_function = "pg_bigint_hash"
+
+[pools.pc1.users.0]
+username = "postgres"
+password = "PASSWORD"
+pool_size = 4
+min_pool_size = 0
+pool_mode = "transaction"
+statement_timeout = 0
+
+[pools.pc1.shards.0]
+servers = [["127.0.0.1", 54317, "primary"]]
+database = "pc1"
+
+[pools.pc2]
+pool_mode = "transaction"
+default_role = "primary"
+query_parser_enabled = false
+primary_reads_enabled = true
+sharding_function = "pg_bigint_hash"
+
+[pools.pc2.users.0]
+username = "postgres"
+password = "PASSWORD"
+pool_size = 4
+min_pool_size = 0
+pool_mode = "transaction"
+statement_timeout = 0
+
+[pools.pc2.shards.0]
+servers = [["127.0.0.1", 54317, "primary"]]
+database = "pc2"
+
+[pools.pc3]
+pool_mode = "transaction"
+default_role = "primary"
+query_parser_enabled = false
+primary_reads_enabled = true
+sharding_function = "pg_bigint_hash"
+
+[pools.pc3.users.0]
+username = "postgres"
+password = "PASSWORD"
+pool_size = 4
+min_pool_size = 0
+pool_mode = "transaction"
+statement_timeout = 0
+
+[pools.pc3.shards.0]
+servers = [["127.0.0.1", 54317, "primary"]]
+database = "pc3"
+
+[pools.pc4]
+pool_mode = "transaction"
+default_role = "primary"
+query_parser_enabled = false
+primary_reads_enabled = true
+sharding_function = "pg_bigint_hash"
+
+[pools.pc4.users.0]
+username = "postgres"
+password = "PASSWORD"
+pool_size = 4
+min_pool_size = 0
+pool_mode = "transaction"
+statement_timeout = 0
+
+[pools.pc4.shards.0]
+servers = [["127.0.0.1", 54317, "primary"]]
+database = "pc4"
+
+[pools.pc5]
+pool_mode = "transaction"
+default_role = "primary"
+query_parser_enabled = false
+primary_reads_enabled = true
+sharding_function = "pg_bigint_hash"
+
+[pools.pc5.users.0]
+username = "postgres"
+password = "PASSWORD"
+pool_size = 4
+min_pool_size = 0
+pool_mode = "transaction"
+statement_timeout = 0
+
+[pools.pc5.shards.0]
+servers = [["127.0.0.1", 54317, "primary"]]
+database = "pc5"
+
+[pools.pc6]
+pool_mode = "transaction"
+default_role = "primary"
+query_parser_enabled = false
+primary_reads_enabled = true
+sharding_function = "pg_bigint_hash"
+
+[pools.pc6.users.0]
+username = "postgres"
+password = "PASSWORD"
+pool_size = 4
+min_pool_size = 0
+pool_mode = "transaction"
+statement_timeout = 0
+
+[pools.pc6.shards.0]
+servers = [["127.0.0.1", 54317, "primary"]]
+database = "pc6"
+
+[pools.pc7]
+pool_mode = "transaction"
+default_role = "primary"
+query_parser_enabled = false
+primary_reads_enabled = true
+sharding_function = "pg_bigint_hash"
+
+[pools.pc7.users.0]
+username = "postgres"
+password = "PASSWORD"
+pool_size = 4
+min_pool_size = 0
+pool_mode = "transaction"
+statement_timeout = 0
+
+[pools.pc7.shards.0]
+servers = [["127.0.0.1", 54317, "primary"]]
+database = "pc7"
+
+[pools.pc8]
+pool_mode = "transaction"
+default_role = "primary"
+query_parser_enabled = false
+primary_reads_enabled = true
+sharding_function = "pg_bigint_hash"
+
+[pools.pc8.users.0]
+username = "postgres"
+password = "PASSWORD"
+pool_size = 4
+min_pool_size = 0
+pool_mode = "transaction"
+statement_timeout = 0
+
+[pools.pc8.shards.0]
+servers = [["127.0.0.1", 54317, "primary"]]
+database = "pc8"

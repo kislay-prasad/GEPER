@@ -14,6 +14,7 @@ import shutil
 import tarfile
 from pathlib import Path
 
+from pipeline.models import checkpoint_integrity as integrity
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -54,6 +55,44 @@ NUM_SPECIAL_TOKENS = 2  # [CLS] + [SEP], added by the tokenizer around the seque
 MAX_CONTENT_LENGTH = MAX_POSITION_EMBEDDINGS - NUM_SPECIAL_TOKENS  # 1,024
 
 
+def _safe_checkpoint_members(tar: "tarfile.TarFile", member_prefix: str) -> list:
+    """
+    PIPE-12. The members to extract from a downloaded model archive: REGULAR FILES whose name starts with `member_prefix` AND
+    whose path stays inside it after normalisation. A prefix test alone admits `models/<checkpoint>/../../x`, which writes outside
+    the extraction directory. Absolute names, `..` components and anything that is not a plain file (links, devices) are dropped.
+    """
+    import posixpath
+
+    safe = []
+    for member in tar.getmembers():
+        name = member.name
+        if not member.isfile() or not name.startswith(member_prefix) or name.startswith("/") or "\\" in name:
+            continue
+        if ".." in name.split("/"):
+            continue
+        if not posixpath.normpath(name).startswith(member_prefix.rstrip("/") + "/"):
+            continue
+        safe.append(member)
+    return safe
+
+
+# PIPE-12: the manifest ids (pipeline/models/checkpoint_manifest.json). The archive id is deliberately NOT parameterised by the Zenodo
+# record: the digest pins the BYTES, so a different record that serves different bytes is refused as a digest mismatch, and one that
+# serves identical bytes is the same artifact.
+ARCHIVE_ARTIFACT_ID = "splicebert.archive.models.tar.gz"
+
+
+def checkpoint_bundle_id(checkpoint: str = DEFAULT_CHECKPOINT) -> str:
+    """Manifest bundle listing every file of one extracted checkpoint directory (and nothing else is allowed beside them)."""
+    return f"splicebert.{checkpoint}"
+
+
+def verify_cached_checkpoint(directory: Path, checkpoint: str = DEFAULT_CHECKPOINT) -> None:
+    """PIPE-12: every file of an extracted checkpoint against its pinned SHA-256, no extra files tolerated. Raises
+    `pipeline.models.checkpoint_integrity.CheckpointIntegrityError`; never deletes anything."""
+    integrity.verify_bundle(directory, checkpoint_bundle_id(checkpoint))
+
+
 def archive_url(record: str = DEFAULT_ZENODO_RECORD) -> str:
     return _ARCHIVE_URL_TEMPLATE.format(record=record)
 
@@ -69,8 +108,16 @@ def is_checkpoint_cached(cache_dir: Path, checkpoint: str = DEFAULT_CHECKPOINT) 
     already a reasonable "extraction finished" signal, and checking
     the weight file too guards against a hand-edited/partial cache
     directory."""
+    # PIPE-12: an unpinned checkpoint is refused before anything else (so it is never downloaded or reused), and a directory that
+    # LOOKS complete is only "cached" if every file in it still matches its pinned SHA-256 -- a cache that was good when it was
+    # extracted and has been altered since raises here rather than being loaded. Raises, never deletes: the operator decides what
+    # to do with a directory that no longer matches.
+    integrity.require_pinned_bundle(checkpoint_bundle_id(checkpoint))
     directory = checkpoint_dir_for(cache_dir, checkpoint)
-    return (directory / "config.json").is_file() and (directory / "pytorch_model.bin").is_file()
+    if not ((directory / "config.json").is_file() and (directory / "pytorch_model.bin").is_file()):
+        return False
+    verify_cached_checkpoint(directory, checkpoint)
+    return True
 
 
 def download_and_extract_checkpoint(
@@ -94,6 +141,10 @@ def download_and_extract_checkpoint(
     """
     import requests
 
+    # PIPE-12: refuse to download anything that is not pinned, BEFORE the first byte is fetched.
+    integrity.require_pinned(ARCHIVE_ARTIFACT_ID)
+    integrity.require_pinned_bundle(checkpoint_bundle_id(checkpoint))
+
     cache_dir.mkdir(parents=True, exist_ok=True)
     archive_path = cache_dir / "models.tar.gz"
     tmp_archive_path = archive_path.with_name(archive_path.name + ".part")
@@ -107,7 +158,14 @@ def download_and_extract_checkpoint(
                 if chunk:
                     fh.write(chunk)
     tmp_archive_path.replace(archive_path)
-    logger.info(f"SpliceBERT archive saved to {archive_path}; extracting '{checkpoint}' ...")
+    # PIPE-12: verify the archive's bytes ON DISK against the pinned SHA-256 BEFORE tarfile opens it. A mismatch deletes the
+    # download (it is ours, a temp file) and raises; extraction is never reached.
+    try:
+        integrity.verify_file(archive_path, ARCHIVE_ARTIFACT_ID)
+    except integrity.CheckpointIntegrityError:
+        archive_path.unlink(missing_ok=True)
+        raise
+    logger.info(f"SpliceBERT archive saved to {archive_path} and verified; extracting '{checkpoint}' ...")
 
     member_prefix = f"models/{checkpoint}/"
     extract_root = cache_dir / "_extract_tmp"
@@ -115,13 +173,20 @@ def download_and_extract_checkpoint(
         shutil.rmtree(extract_root)
     try:
         with tarfile.open(archive_path, "r:gz") as tar:
-            members = [m for m in tar.getmembers() if m.name.startswith(member_prefix) and m.isfile()]
+            members = _safe_checkpoint_members(tar, member_prefix)
             if not members:
                 raise RuntimeError(
                     f"'{member_prefix}' not found in the downloaded SpliceBERT archive "
                     f"-- checkpoint name may be wrong, or upstream changed the archive layout."
                 )
-            tar.extractall(extract_root, members=members)
+            if hasattr(tarfile, "data_filter"):
+                tar.extractall(extract_root, members=members, filter="data")  # PIPE-12: also refuses links and escapes
+            else:  # an older Python without extraction filters: the member screening above is the guard
+                tar.extractall(extract_root, members=members)
+
+        # PIPE-12: the extracted files are checked too (the archive digest covers the archive, this covers what reached the disk),
+        # and only a directory that verifies may replace an existing checkpoint.
+        verify_cached_checkpoint(extract_root / "models" / checkpoint, checkpoint)
 
         destination = checkpoint_dir_for(cache_dir, checkpoint)
         if destination.exists():
@@ -189,6 +254,9 @@ def build_model_and_tokenizer(checkpoint_dir: Path):
     nothing beyond the above is established.
     """
     from transformers import AutoModelForMaskedLM, AutoTokenizer
+
+    # PIPE-12: the last gate before the files are parsed -- also reached by a checkpoint that was already on disk.
+    verify_cached_checkpoint(checkpoint_dir, checkpoint_dir.name)
 
     return _load_with_timeout(checkpoint_dir, AutoModelForMaskedLM, AutoTokenizer)
 

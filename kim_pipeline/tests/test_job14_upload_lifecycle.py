@@ -145,3 +145,19 @@ def test_the_sweep_is_rate_limited_between_uploads(uploads):
     assert main_mod._sweep_uploads() == [first.name]
     second = _stored(uploads, lifecycle.owner_id(KEY_A), "b.fastq", 99999)
     assert main_mod._sweep_uploads() == [] and second.exists()
+
+
+def test_the_first_sweep_is_due_even_on_a_host_that_booted_a_moment_ago(tmp_path, monkeypatch):
+    """First real CI run (2026-11-30): time.monotonic() is the host UPTIME on Linux. With the marker starting at 0.0 a runner up for less than SWEEP_MIN_INTERVAL
+    (600 s) found the first sweep 'not yet due' and skipped it. The marker starts at -inf, so the first sweep is always due; simulated here with a 5 s uptime."""
+    import inspect
+
+    assert '_last_sweep = [float("-inf")]' in inspect.getsource(lifecycle)  # the module's own start value, not the fixture's
+    monkeypatch.setattr(lifecycle, "_last_sweep", [float("-inf")])
+    monkeypatch.setattr(lifecycle.time, "monotonic", lambda: 5.0)
+    old = _stored(tmp_path, lifecycle.owner_id("k"), "old.fastq", 99999)
+    assert lifecycle.sweep_if_due(tmp_path, 3600) == [old.name]
+    assert lifecycle.sweep_if_due(tmp_path, 3600) == []  # and the rate limit still applies afterwards
+    monkeypatch.setattr(lifecycle, "_last_sweep", [0.0])  # the OLD start value really would have skipped it (negative control)
+    again = _stored(tmp_path, lifecycle.owner_id("k"), "again.fastq", 99999)
+    assert lifecycle.sweep_if_due(tmp_path, 3600) == [] and again.exists()

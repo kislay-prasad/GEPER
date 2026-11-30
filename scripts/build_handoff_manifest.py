@@ -45,6 +45,7 @@ PARTS: dict[str, tuple[str, ...]] = {
         "docs/review/FINAL_*.md",
         "docs/review/CLOSURE_*.md",
         "docs/review/APPROVAL_TRACKER.md",
+        "docs/review/EXTERNAL_ONLY_REQUIREMENTS.md",
         "docs/review/INFRASTRUCTURE_VERIFICATION_REPORT.md",
         "docs/review/STORAGE_BACKUP_COMPATIBILITY_VERIFICATION.md",
         "docs/review/VF16_NONROOT_PROCESSING_VERIFICATION.md",

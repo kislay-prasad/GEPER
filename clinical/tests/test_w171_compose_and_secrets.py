@@ -747,7 +747,7 @@ class TestTheDeploymentDocumentStatesWhatItDoesNotDo:
         assert not re.search(r"Bij AI(?!\s+(?:variant-interpretation|sequencing-analysis) component)", self._text())
 
 
-@pytest.mark.skipif(not hasattr(os, "getuid") or os.getuid() != 0, reason="needs files owned by uid 0 (run as root)")
+@pytest.mark.skipif(not hasattr(os, "getuid") or os.getuid() != 0, reason="LOCAL-ONLY: needs files owned by uid 0 (run as root); the CI runner is unprivileged (first real CI run, 2026-11-30: counted as a failure under CLINICAL_REQUIRE_DB without this prefix)")
 def test_ops_n10_root_owned_secret_files_never_suggest_running_the_service_as_root(tmp_path):
     """OPS-N10: files created with sudo are owned by uid 0. The script used to print "set CLINICAL_UID=0", i.e. run the
     service as root. It must say the opposite and name the unprivileged alternative."""

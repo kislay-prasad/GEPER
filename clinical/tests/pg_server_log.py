@@ -96,6 +96,9 @@ def run_on_throwaway_instance(nodeid: str) -> None:
                 CLINICAL_REQUIRE_DB="1",
                 CLINICAL_TEST_PG_LOG=str(log),
             )
+            # The node id is relative to pytest's rootdir (the repository root). CI runs the suite with `working-directory: clinical`, so the child must
+            # not inherit that cwd or it cannot find `clinical/tests/...` (first real CI run, 2026-11-30: "file or directory not found"): start it at the root.
+            repo_root = Path(__file__).resolve().parents[2]
             child = subprocess.run(
                 [
                     sys.executable,
@@ -111,6 +114,7 @@ def run_on_throwaway_instance(nodeid: str) -> None:
                     nodeid,
                 ],
                 env=env,
+                cwd=str(repo_root),
                 capture_output=True,
                 text=True,
                 timeout=900,

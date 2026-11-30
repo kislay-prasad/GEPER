@@ -83,7 +83,11 @@ class TestLockoutCountsEveryParallelFailure:
             cur.execute("SELECT failed_login_attempts, locked_until FROM users WHERE email = %s", ("victim@a.example",))
             attempts, locked_until = cur.fetchone()
         conn.rollback()
-        assert attempts == n, "every parallel failure must be counted (was 1 before the fix)"
+        # No lost update: the account locks and the counter reaches at least the lock threshold (it was 1 before the fix). It is NOT required to equal n:
+        # the data layer deliberately does not count a login against an account that is ALREADY locked (a locked account is not driven further, w139), so a
+        # thread that happens to read the row after the lock committed is refused without counting. Under CPU load that happened in 3 of 30 runs (final campaign F3:
+        # `assert 7 == 8`), so the old `attempts == n` was a timing assumption, not the invariant.
+        assert MAX_FAILED_LOGIN_ATTEMPTS <= attempts <= n, "parallel failures must not be lost (was 1 before the fix)"
         assert locked_until is not None, "and the account must be locked"
 
     def test_the_right_password_is_refused_while_locked(self, dao, conn, clock, org_a):

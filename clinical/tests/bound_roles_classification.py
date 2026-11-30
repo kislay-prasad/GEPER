@@ -171,6 +171,7 @@ MFA_EXEMPT_MODULES: dict[str, str] = {
     "test_w164_mfa": _FACTOR_ITSELF,
     "test_closure_auth15_mandatory_mfa": "runs the production policy ON by itself (`_policy_on`) with deliberately unenrolled accounts; " + _FACTOR_ITSELF,
     "test_stab_auth15_second_factor_switch": _FACTOR_ITSELF,
+    "test_onb52_enrolment_without_org": "runs the production policy ON by itself (`_policy_on`) with deliberately unenrolled accounts; " + _FACTOR_ITSELF,
 }
 MFA_EXEMPT_TESTS: dict[str, str] = {
     "test_identity.py::TestTotp": _FACTOR_ITSELF,

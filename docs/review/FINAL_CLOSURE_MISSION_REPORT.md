@@ -1,6 +1,18 @@
-# GEPER master engineering closure mission: final engineering report (2026-11-29; ADDENDUM 2026-11-30 below)
+# GEPER master engineering closure mission: final engineering report (2026-11-29; ADDENDA 2026-11-30 and 2026-11-30 (2) below)
 
 **Read this first.** Everything below is engineering evidence from a sandbox: scratch PostgreSQL clusters (15.20, 16.15, 17.12), a Docker daemon the mission started itself (Docker 29.10, Compose v5.7.1, bundled PostgreSQL 16.15), an emulator (moto) for S3, a real nginx and a real PgBouncer as STAND-INS, and limited network access. **No independent security assessment, hospital DBA approval, Legal/Privacy decision, Clinical decision, GitHub Actions run [SUPERSEDED 2026-11-30: ONE real run happened, see the addendum], real S3/Object Lock run, hospital proxy/SSO/staging or clinical validation has occurred. None is claimed.** Nothing was staged, committed, pushed, merged or branch-changed; no CI was triggered [all of this is the state of 2026-11-29, SUPERSEDED 2026-11-30: the work was committed and pushed by the coordinator and ONE CI run was authorised and executed, see the addendum]; no hospital or production system or data was touched; the eight protected C3 files are byte-identical to the baseline. The founder reviews this package and controls Git.
+
+## ADDENDUM 2026-11-30 (2): final internal closure
+
+**Governing rule.** Written after the second real CI run and the last internal engineering work (workers E, G, H and the consolidation worker, HEAD d8589b5). Where it conflicts with the addendum of 2026-11-30 or with sections A to G below, this addendum governs and the older text is marked SUPERSEDED. **Nothing here is an approval, an independent assessment, a hospital DBA review or a clinical, legal or production validation; the only GitHub Actions evidence is runs 673 and 674.** The work of workers E and G is UNCOMMITTED in the working tree. The founder's deliverable for this phase is `docs/review/FINAL_INTERNAL_CLOSURE_REPORT.md`.
+
+* **Run 674** (workflow `pytest`, id 46363701677, commit 12fc496, tree equal to HEAD except `.gitleaksignore` and three documents): 8 of 9 jobs green: kim `1450 passed, 4 skipped`, secret scan (835 commits, no leaks), mypy (14 and 187 files), ruff, pip-audit, shared, deployment files, clinical `6465 passed, 1 skipped` in 47m54s. The `geper/ pytest` job FAILED: `2 failed, 6184 passed, 26 skipped, 50 deselected`, the two failures being allow-list guard tests of `.gitleaksignore` (a commit-prefixed entry written by the coordinator, register ONB-90). Fixed in d8589b5 (short path:rule:line form; guard test 5 passed locally; gitleaks 8.30.1 clean over this clone, 500 commits); NOT confirmed on GitHub; no further run is authorised (tracker F-41). The nine jobs have never been green together.
+* **Verified now:** OPS-N04 (processing image built from the committed tree, exit 0 in 8m25s, 5.71 GB, hashed lock with `--require-hashes`, 122 pins), TST-N05 (only bwa equals the shipped pin), VF-24, ONB-84, ONB-85 (run 674 log lines), ONB-69 (60 of 60) and ONB-80 (30 of 30 under load) in a log file, ONB-37, ONB-42, ONB-52 (enrolment without organisation), ONB-55 (the proposer cannot issue the activation code; application-only, the frozen DB function still accepts the proposer, the refusal is not audited). ONB-63 closed as NOT APPLICABLE (advisory by design).
+* **ONB-59 partially verified, stays NOT VERIFIED for the real engine with real models:** 35 replacement tests in the processing image; the real API, queue, worker and `main.py` path wrote into the Docker clinical database with organisation binding (A: 1 run, 1 VCF, 1 interpretation, 1 report; B: 0); cross-organisation negative control; replay-only network; VF-16 container facts. Missing: model weights (absent from the image), 17 evidence stages switched off by the harness, the network is a recorded replay, start-up probes bypassed in a scratch wrapper, signing is not part of the worker run, peak memory not measured. New finding ONB-87: the HyenaDNA loader runs `git clone` of Hugging Face, which an offline deployment must pre-seed or block.
+* **ONB-57 stays NOT VERIFIED with the exact missing artifact:** no 0023-level release image or hash-equal source tree exists (seven of nine W5-hashed sources are recoverable byte for byte; `clinical/maintenance.py` and `clinical/schema.sql` match nowhere; the GHCR listing was refused with 403). Rollout order: migrate first, then the new application.
+* **Founder decisions (briefs in `docs/review/FOUNDER_DECISION_BRIEFS_FINAL.md`):** ONB-41, ONB-51, ONB-53, ONB-64, ONB-72, VF-26 (and the confirmation of ONB-74); ONB-49 needs the founder to authorise `clinical/review_endpoints.py` (a ready, untested patch is in FIN_G.md). VF-25 stays OPEN (not reproduced in 3 ordered runs; root cause not proven).
+* **Verification of the application changes (G):** full `pytest clinical/tests` default PostgreSQL 16: 6491 passed, 2 skipped, 0 failed; full bound roles + MFA PostgreSQL 15: 6491 passed, 2 skipped, 0 failed; structural subset 2556 passed, 1 skipped in bound roles on PostgreSQL 17 and in bound roles + MFA on PostgreSQL 15. **A FULL bound-roles run on PostgreSQL 17 was NOT re-run after G's changes.**
+* **Counts and completion at 2026-11-30 (2):** register 245 rows (FIXED AND VERIFIED 196, FIXED 1, FIXED BUT NOT VERIFIED 7, NOT VERIFIED 2, BLOCKED BY EXTERNAL APPROVAL 15, BLOCKED BY INFRASTRUCTURE 6, NOT APPLICABLE 9, OPEN 9), tracker 160 rows, completion 196 of 203 = **96.6 %** (strict 91.2 %): sections D and F below. What only external parties can close: `docs/review/EXTERNAL_ONLY_REQUIREMENTS.md`.
 
 ## ADDENDUM 2026-11-30: closure after the handoff
 
@@ -47,7 +59,7 @@
 | 186d038 | 2026-11-30 00:58Z | ONB-80: the parallel-login lockout test asserts the invariant, not a timing outcome | none (skip marker) |
 | 82c7eb7 | 2026-11-30 01:12Z | the two clinical-job findings (ONB-84, ONB-85): the server-log child pytest starts at the repository root; the root-only test's skip reason carries the LOCAL-ONLY prefix | none (skip marker) |
 
-**Counts and completion at 2026-11-30:** register 240 rows (FIXED AND VERIFIED 186, FIXED 5, FIXED BUT NOT VERIFIED 9, NOT VERIFIED 2, BLOCKED BY EXTERNAL APPROVAL 15, BLOCKED BY INFRASTRUCTURE 6, NOT APPLICABLE 5, OPEN 12), tracker 152 rows, completion 186 of 201 = **92.5 %** (strict variant 86.9 %): sections D and F below. **What only external parties can close:** `docs/review/EXTERNAL_ONLY_REQUIREMENTS.md`.
+**Counts and completion at 2026-11-30 (WP15; SUPERSEDED 2026-11-30 (2) by the addendum above):** register 240 rows (FIXED AND VERIFIED 186, FIXED 5, FIXED BUT NOT VERIFIED 9, NOT VERIFIED 2, BLOCKED BY EXTERNAL APPROVAL 15, BLOCKED BY INFRASTRUCTURE 6, NOT APPLICABLE 5, OPEN 12), tracker 152 rows, completion 186 of 201 = **92.5 %** (strict variant 86.9 %): sections D and F below. **What only external parties can close:** `docs/review/EXTERNAL_ONLY_REQUIREMENTS.md`.
 
 Companion documents (all in `docs/review/` unless stated): `FINAL_RELEASE_READINESS_ASSESSMENT.md`, `FINAL_VERIFICATION_REPORT.md`, `ENGINEERING_HANDOFF_PACKAGE_v1.md` + `.sha256` (the integrity manifest, verified independently), `ONBOARDING_DESIGN.md`, `docs/onboarding/*` (13 documents), `B1_RPT10_DECISION_PACKAGE.md`, `C3_REPLACEMENT_HARNESS.md`, `C3_PROTECTED_TESTS_CI_EXCLUSIONS.md`, `CI_READINESS_PACKAGE.md`, `DATA11_INDEPENDENT_ASSESSMENT_PACKAGE.md`, `B4_STAGED_MIGRATION_PACKAGE.md`, `HOSPITAL_DBA_MIGRATION_AND_DEPLOYMENT_CHECKLIST.md`, `B5_LEGAL_PRIVACY_DECISION_REGISTER.md`, `B6_CLINICAL_DECISION_REGISTER.md`, `APPROVAL_TRACKER.md`, the register `GEPER_BACKEND_MASTER_REGISTER.md`, `GEPER_DECISION_RECONCILIATION.md` (sections 18 to 20) and `GEPER_BACKEND_STABILIZATION_REPORT.md` (sections 30 and 31).
 
@@ -179,7 +191,18 @@ Environment: Linux VM 6.18, Python 3.12.3 (`venv_s4`), PostgreSQL 15.20 (`/tmp/v
 
 ## D. Complete issue reconciliation (exact counts; no entry renamed, grouped or removed)
 
-### D at 2026-11-30 (WP15, recomputed by `scratchpad/wp8/count_register.py` and `count_tracker.py` after the last edit; it SUPERSEDES the 2026-11-29 table below)
+### D at 2026-11-30 (2) (final internal closure, recomputed by `scratchpad/wp8/count_register.py` and `count_tracker.py` after the last edit; it SUPERSEDES the WP15 table below)
+
+| Table | Rows | FIXED AND VERIFIED | FIXED | FIXED BUT NOT VERIFIED | NOT VERIFIED | BLOCKED BY EXTERNAL APPROVAL | BLOCKED BY INFRASTRUCTURE | OPEN | NOT APPLICABLE |
+|---|---|---|---|---|---|---|---|---|---|
+| Original entries | 114 | 106 | 0 | 3 | 0 | 3 | 2 | 0 | 0 |
+| Additional findings (verification sprint + closure) | 41 | 26 | 0 | 1 | 0 | 9 | 3 | 2 | 0 |
+| Onboarding workstream (ONB-01..ONB-90) | 90 | 64 | 1 | 3 | 2 | 3 | 1 | 7 | 9 |
+| **All three tables** | **245** | **196** | **1** | **7** | **2** | **15** | **6** | **9** | **9** |
+
+What moved since the WP15 table: OPS-N04 and TST-N05 (original entries), VF-24 (additional) and ONB-37, 42, 52, 55, 69, 84, 85 to FIXED AND VERIFIED (ten rows); ONB-63 OPEN to NOT APPLICABLE; five rows added (ONB-86 NOT APPLICABLE, ONB-87 OPEN, ONB-88 NOT APPLICABLE, ONB-89 NOT APPLICABLE, ONB-90 FIXED BUT NOT VERIFIED). The 9 OPEN rows: VF-25, VF-26, ONB-41, 49, 51, 53, 64, 72, 87. The approval tracker has **160 rows = 131 approval/decision/external rows (104 NOT OBTAINED, 27 other) + 29 engineering follow-ups.** `GEPER_DECISION_RECONCILIATION.md` section 22 records the decisions and counts.
+
+### D at 2026-11-30 (WP15; SUPERSEDED 2026-11-30 (2) by the table above, kept for history; recomputed by `scratchpad/wp8/count_register.py` and `count_tracker.py` after the last edit; it SUPERSEDES the 2026-11-29 table below)
 
 | Table | Rows | FIXED AND VERIFIED | FIXED | FIXED BUT NOT VERIFIED | NOT VERIFIED | BLOCKED BY EXTERNAL APPROVAL | BLOCKED BY INFRASTRUCTURE | OPEN | NOT APPLICABLE |
 |---|---|---|---|---|---|---|---|---|---|
@@ -236,7 +259,7 @@ Named items: VF-04 FIXED AND VERIFIED (section A, B11); VF-07, VF-08, VF-11, VF-
 | `790e692226c4912588e6979d70167cb8c98f2451e08f650665f627e88a637165` | `0024_platform_operators_and_onboarding.rollback.sql` |
 | `dc105eef4d2beda108c4f033e747d132cdec033555186b178bfa9705bbfd752c` | `clinical/schema.sql` |
 
-**Deployment package hash list:** `docs/review/DEPLOYMENT_PACKAGE_SHA256.txt` regenerated at the final freeze, **155 files, manifest body sha256 `56d10b339322c04ee1dd7fde94f6558b1dacb25e86bb754c1b10f5bdc28bf5be`** (file sha256 `d12c39c357afe9e1bf65a55d10ccf34d422d068eff08f0c8a94b1df36f6f1f0d`); `python3 scripts/deployment_package_manifest.py verify --manifest docs/review/DEPLOYMENT_PACKAGE_SHA256.txt` printed `VERIFY OK: 155 files match`.
+**Deployment package hash list:** `docs/review/DEPLOYMENT_PACKAGE_SHA256.txt` regenerated at the final freeze, **155 files, manifest body sha256 `5116b9d181ab613c818931e63da60650c9df1684e855df8cb7962d6b64fbb129`** (file sha256 `371e487e130609f5135936840a7d8cfd75a598616b83923ec350a72d200b2fdf`); `python3 scripts/deployment_package_manifest.py verify --manifest docs/review/DEPLOYMENT_PACKAGE_SHA256.txt` printed `VERIFY OK: 155 files match`.
 
 **B4 staged-migration package:** regenerated for 0014..0024 (11 stages, 23 files hashed), `--verify` clean, `sha256sum -c SHA256SUMS` all OK (WP13). **Assessor package** (`DATA11_INDEPENDENT_ASSESSMENT_PACKAGE.md`): every hash in sections 8, 8a, 8b and 16 re-measured by script at the final freeze (WP13: 157 rows cross-checked with `sha256sum -c`, 0 mismatches).
 
@@ -246,7 +269,33 @@ Named items: VF-04 FIXED AND VERIFIED (section A, B11); VF-07, VF-08, VF-11, VF-
 
 ## F. Final verdicts and completion percentage
 
-### F at 2026-11-30 (WP15; it SUPERSEDES the 2026-11-29 verdicts and percentage below, which are kept for history)
+### F at 2026-11-30 (2) (final internal closure; it SUPERSEDES the WP15 verdicts and percentage below, which are kept for history)
+
+| Question | Verdict at 2026-11-30 (2) |
+|---|---|
+| 1. Backend engineering closure | **Substantially complete, not total.** Of the 245 register rows, 196 are FIXED AND VERIFIED. What remains is gated outside engineering (15 external approvals, 6 infrastructure, 9 not applicable), waits for a founder decision or for one more authorised CI run (12 rows, justified below), or is one of 7 named engineering items. |
+| 2. Hospital onboarding backend | As at WP15, plus: enrolment without organisation (ONB-52), the proposer rule for activation codes (ONB-55, application-only, residual stated), the CLI next-step line (ONB-42); full clinical suite 6491 passed, 2 skipped in default (PG16) and bound + MFA (PG15) mode after these changes. **Not independently assessed; not hospital-DBA reviewed; D9 privacy position external; no UI by instruction.** |
+| 3. Database and migration engineering | Unchanged: complete for the engineering scope; 0024 new and unassessed; ONB-57 NOT VERIFIED (no 0023-level image or hash-equal source tree exists). |
+| 4. Authentication and tenant isolation | Engineering-verified, not independently assessed; ONB-49 (information only: 200 for unknown ids) has a ready, untested patch that needs `clinical/review_endpoints.py` authorised; ONB-51 and ONB-53 are founder decisions. |
+| 5. Clinical backend integration | Verified in Docker Compose on one platform; the worker path now also with the REAL processing image and engine CLI under a replay-only network (ONB-59 PARTIALLY verified): **no model weights, 17 evidence stages off, no signing in the worker run, peak memory not measured.** |
+| 6. Model integrity and provenance | OPS-N04 FIXED AND VERIFIED (hashed lock installed in a rebuilt image); PIPE-12 FIXED BUT NOT VERIFIED (no publisher authenticity; same-machine second review; weights absent in the image). New deployment finding ONB-87 (HyenaDNA `git clone`). |
+| 7. Regression-test completion | Run 674: **8 of 9 jobs green**, the `geper/` job red on two allow-list guard tests of the `.gitleaksignore` entry form, fixed in d8589b5 and not confirmed; the clinical job `6465 passed, 1 skipped`; the nine jobs have never been green together. The 18 protected ids are deselected in CI by id (guard 12 passed; eight files 8 of 8 unchanged). |
+| 8. Final package readiness | **READY FOR REVIEW by the founder** (the manifests are regenerated by the coordinator after the documents). **Not ready for hospital deployment or clinical use**: needs `docs/review/EXTERNAL_ONLY_REQUIREMENTS.md` and three founder authorisations (a confirming CI run, `review_endpoints.py`, the commit of the uncommitted work). |
+
+### Evidence-based completion percentage at 2026-11-30 (2) (same method as 2026-11-29 and WP15)
+
+* **Population:** the 245 rows of the register (114 + 41 + 90), no row removed or merged.
+* **Excluded as outside the engineering target:** BLOCKED BY EXTERNAL APPROVAL 15, BLOCKED BY INFRASTRUCTURE 6, NOT APPLICABLE 9 (ONB-38, 62, 63, 65, 76, 83, 86, 88, 89) = **30**.
+* **Excluded as founder decisions (6):** VF-26 (a protected test pins content-hash v2; the file is protected), ONB-41 (credential check inside the database: founder or DBA), ONB-51 (platform audit visibility: only a migration changes the policy; founder or assessor), ONB-53 (retention-policy routes: founder with Clinical), ONB-64 (no Origin or CSRF check on the tenant app: a founder information item), ONB-72 (resolution of the 18 deselected protected tests). ONB-51 and ONB-53 were counted as engineering items at WP15; they are excluded now because the evidence turned them into decisions (briefs written).
+* **Excluded as needing one more founder-authorised CI run (6):** VF-06 (the d8589b5 entry form has not run in the gitleaks job; reviewer line blank), OPS-N07 (nine jobs never green together), TST-N11 (gitleaks half), ONB-77 (the run itself), ONB-79 (the gitleaks fix in its new form), ONB-90 (the geper job after d8589b5). VF-24, TST-N05, ONB-84, ONB-85 left this list because run 674 verified them.
+* **Denominator** = 245 - 30 - 6 - 6 = **203** (245 - 30 = 215; 215 - 6 = 209; 209 - 6 = 203).
+* **Numerator** (FIXED AND VERIFIED, only on the strength of an executed test or run) = **196**.
+* **Completion = 196 / 203 = 96.6 %** (WP15: 186 / 201 = 92.5 %; 2026-11-29: 178 / 195 = 91.3 %).
+* **Variants:** strict (denominator 215, only the 30 external, infrastructure and not applicable rows removed) 196 / 215 = **91.2 %**; with ONB-51 and ONB-53 kept in the denominator (the WP15 founder-decision list of four) 196 / 205 = **95.6 %**; keeping the six CI-dependent rows in as well 196 / 209 = 93.8 %.
+* **Caveats:** every row weighs the same; several FIXED AND VERIFIED rows carry a stated residual (ONB-55 application-only; TST-N05 only bwa equals the shipped pin; ONB-37 commands ran but no independent reader; ONB-69 and ONB-80 finite runs, not proof; OPS-N04 built under a proxy CA through a scratch Dockerfile copy); the exclusions of founder decisions are a choice of method; five rows were added and three of them (ONB-86, 88, 89) are records excluded by status; the percentage measures the register, not clinical or deployment readiness (NOT READY); **two GitHub Actions runs are not a green CI**; code of workers E and G is uncommitted and was not run on GitHub.
+* **The 7 remaining internal engineering items in the denominator, by id:** PIPE-12 (FIXED BUT NOT VERIFIED: publisher authenticity, second person on a second network, Evo 2 GPU load, SPiP/R end to end), ONB-82 (FIXED: a documentation response to an upstream PostgreSQL defect, not further verifiable), ONB-57 (NOT VERIFIED: the previous release's image), ONB-59 (NOT VERIFIED: weights, evidence stages, full-engine capture, signing, memory), VF-25 (OPEN: not reproduced in 3 ordered runs), ONB-49 (OPEN: patch ready, needs `review_endpoints.py` authorised), ONB-87 (OPEN: HyenaDNA offline gap).
+
+### F at 2026-11-30 (WP15; SUPERSEDED 2026-11-30 (2) by the section above, kept for history; it SUPERSEDED the 2026-11-29 verdicts and percentage below, which are kept for history)
 
 | Question | Verdict at 2026-11-30 |
 |---|---|

@@ -480,6 +480,8 @@ def list_open_disagreements(
         rows = dao.list_open_disagreements(session, target)
     except AuthorizationError:
         raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
     return JSONResponse(content=jsonable_encoder({"report_id": str(target), "open_disagreements": rows}))
 
 
@@ -499,6 +501,8 @@ def read_review_history(
         history = dao.get_report_review_history(session, target)
     except AuthorizationError:
         raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
     return JSONResponse(content=jsonable_encoder({"report_id": str(target), **history}))
 
 

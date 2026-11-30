@@ -969,9 +969,21 @@ class PlatformAccess:
     def issue_activation_code(
         self, op: PlatformSession, operator_id: uuid.UUID, totp_code: Optional[str]
     ) -> OneTimeToken:
-        """A new activation code for an approved (or bootstrap) operator who has not activated. Returned ONCE to the issuing operator_admin."""
+        """A new activation code for an approved (or bootstrap) operator who has not activated. Returned ONCE to the issuing operator_admin.
+
+        ONB-55 (application rule; migration 0024 is frozen): the operator_admin who PROPOSED an operator cannot be the one who issues, and so
+        holds, that operator's activation code (`two_person_rule`, 403, after the fresh second factor): proposing, approving and receiving the
+        code are then at least two different people even when the approver is absent and a third operator_admin issues. A bootstrap operator has
+        no proposer (`created_by` IS NULL) and is unaffected. The refusal changes nothing; it is NOT an audit row (the database offers no function
+        that writes a denial of this kind, and `platform_audit_login_failure` takes only login reasons), but the audit trail already allows the
+        after-the-fact check: the `platform_operator_approved` row names `proposed_by`, and `platform_operator_activation_reissued` names the issuer."""
         self._admin(op)
         self._step_up(op, totp_code)
+        proposer = self._value(
+            "SELECT created_by FROM platform_operators WHERE operator_id = %s AND status = 'pending_activation'", (operator_id,)
+        )
+        if proposer is not None and proposer == op.operator_id:
+            raise PlatformNotAllowedError("two_person_rule")
         code = secrets.token_urlsafe(24)
         expires = self._now() + _dt.timedelta(hours=ACTIVATION_CODE_HOURS)
         self._exec(

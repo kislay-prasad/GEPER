@@ -248,7 +248,7 @@ docker compose -f docker-compose.processing.yml --env-file .env.processing stop 
 ## Local smoke test on Windows (Docker Desktop)
 
 **Status: the steps below have NOT been run.** The override file has been checked with `docker compose config` only and has
-not been validated against a running Docker engine; the image has not been built here. Treat it as the intended
+not been validated against a running Docker engine; on 2026-11-30 the image WAS built from the committed tree (`git archive` of HEAD d8589b5): 5.71 GB on disk, exit 0 in 8m25s, with the hash-pinned model-stack lock installed with `--require-hashes` (all 122 pins installed, nothing else except pip 26.3). Treat it as the intended
 procedure, and record what actually happens the first time.
 
 - **Two separate Compose projects.** `docker-compose.clinical.yml` is the project `geper-clinical` (database, one-shot
@@ -303,7 +303,7 @@ procedure, and record what actually happens the first time.
 - **Single host.** The processing claim is an atomic update in a SQLite file. Run one `processing-worker` per store and
   keep all three services on the same machine and volume. Not safe across hosts or on a network filesystem.
 - The compose file was validated with `docker compose config` only; the multi-gigabyte image was not built and the
-  containers were not started as part of this change.
+  containers were not started as part of this change (UPDATE 2026-11-30, ONB-87: with `HF_HUB_OFFLINE=1` or `TRANSFORMERS_OFFLINE=1` the HyenaDNA loader no longer runs `git clone`; it uses the pre-seeded model directories or fails with a clear `ModelLoadError` (22 tests; real weights and real-model inference were NOT verified); without the switch the online clone is unchanged; verified facts: the image was built from the committed tree (`git archive` of HEAD d8589b5): 5.71 GB on disk, exit 0 in 8m25s, with the hash-pinned model-stack lock installed with `--require-hashes` (all 122 pins installed, nothing else except pip 26.3); the three services then ran healthy under the shipped Compose file, with a scratch override that adds a network and offline variables and touches no security setting).
 - The engine has not been run by CI, FASTQ input is not connected to this workflow (it starts from a VCF), and no
   clinical validation has been done.
 - The containers run as an unprivileged user on a read-only root filesystem (VF-16, "Container user, filesystem and mounts"). The

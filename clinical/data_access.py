@@ -695,6 +695,9 @@ class SecondFactorEnrolmentBegin:
     provisioning_uri: str
     backup_codes: List[str]
     ticket: str
+    #: ONB-52: the organisation the account turned out to be in (resolved when the request named none); the audit row of the act is
+    #: written against it. Never part of the HTTP answer.
+    org_id: Optional[uuid.UUID] = None
 
 
 class UserEmailInUseError(Exception):
@@ -2469,6 +2472,11 @@ def auditable(
                 # For any provisioning method, try to extract org_id from parameters
                 elif not session and bound_params.get("org_id") and not write_org_id:
                     write_org_id = bound_params.get("org_id")
+                # ONB-52: a credential-plane act that named no organisation (the first enrolment, resolved from the verified account)
+                # carries the resolved one on its result; without this its success row would be organisation-less and invisible to the
+                # hospital's own administration activity. Applies only when no organisation was found above.
+                elif not session and not write_org_id and isinstance(getattr(result, "org_id", None), uuid.UUID):
+                    write_org_id = result.org_id
                 # Which value identifies the resource this entry is about. Only
                 # a DECLARED source is ever written: a named parameter, or the
                 # return value when the method explicitly opted in. Undeclared
@@ -4927,10 +4935,94 @@ class DataAccess:
 
     # ── AUTH-15: mandatory second factor -- secure first enrolment and two-custodian recovery ────────────────────────────────────
 
+    def _resolve_enrolment_account(
+        self,
+        email: Any,
+        password: Any,
+        enrolment_code: Any,
+        ip_address: Optional[str],
+        *,
+        action: str,
+    ) -> tuple[uuid.UUID, str]:
+        """
+        ONB-52. The organisation of a first enrolment that named none, resolved from the VERIFIED account with the rules of `login_resolving`:
+        the candidates are the non-system accounts whose lower-cased address equals the address (at most `LOGIN_RESOLUTION_BUDGET`; more need
+        `org_id`, with the same generic failure); EXACTLY `LOGIN_RESOLUTION_BUDGET` bcrypt verifications are spent whatever the candidates are
+        (a slot with no real hash to compare, a locked account or an organisation that is not active is spent on the dummy hash); every refusal
+        is the one `AuthenticationError`, audited with its real reason; a failed attempt is counted only when NO candidate matched, and only
+        against the candidates whose real hash was compared. NO client-supplied organisation is trusted (there is none), and nothing is
+        disclosed: unlike login there is no differentiated answer at all, because an enrolment also needs the Administrator-issued code.
+
+        When the password opens accounts in several organisations, the ENROLMENT CODE decides: exactly one of them must hold a pending,
+        unexpired code that the presented one matches; otherwise the generic failure (the person then names the organisation). Returns
+        `(org_id, stored_address)`; the checks every enrolment shares (`_enrolment_candidate`) then run against that one account.
+        """
+        now = self._clock.now()
+        pw = password if isinstance(password, str) else ""
+        address = email if isinstance(email, str) and 0 < len(email) <= 320 and "\x00" not in email else None
+        candidates: List[tuple] = []
+        if address is not None:
+            candidates = self._query(
+                "SELECT u.user_id, u.org_id, u.password_hash, u.failed_login_attempts, u.locked_until, u.disabled, u.totp_secret, "
+                "       u.mfa_enrolment_code_hash, u.mfa_enrolment_code_expires_at, o.status, o.disabled, u.email "
+                "FROM users u JOIN organisations o ON o.org_id = u.org_id "
+                "WHERE lower(u.email) = lower(%s) AND NOT u.is_system_account ORDER BY u.org_id LIMIT %s",
+                (address, LOGIN_RESOLUTION_BUDGET + 1),
+            )
+        logged = email if isinstance(email, str) else ""
+        if len(candidates) > LOGIN_RESOLUTION_BUDGET:
+            for _slot in range(LOGIN_RESOLUTION_BUDGET):
+                self._equalise_password_work(pw)
+            self.log_failed_login(logged, None, ip_address, reason=f"{action}_organisation_required")
+            raise AuthenticationError()
+        verdicts: List[Optional[bool]] = []
+        for slot in range(LOGIN_RESOLUTION_BUDGET):
+            candidate = candidates[slot] if slot < len(candidates) else None
+            if candidate is None or (candidate[4] is not None and candidate[4] > now) or candidate[9] != "active" or candidate[10]:
+                self._equalise_password_work(pw)
+                verdicts.append(None)
+            else:
+                verdicts.append(bool(self._hasher.verify(pw, candidate[2])))
+        matched = [c for c, v in zip(candidates, verdicts) if v]
+        if not matched:
+            if not candidates:
+                self.log_failed_login(logged, None, ip_address, reason=f"{action}_unknown_user")
+            for candidate, verdict in zip(candidates, verdicts):
+                if verdict is None:
+                    locked = candidate[4] is not None and candidate[4] > now
+                    self.log_failed_login(
+                        logged, candidate[1], ip_address, reason=f"{action}_locked_out" if locked else f"{action}_unknown_or_disabled_organisation"
+                    )
+                else:
+                    self._register_failed_attempt(candidate[0], candidate[1], candidate[3], now)
+                    self.log_failed_login(logged, candidate[1], ip_address, reason=f"{action}_invalid_password")
+            raise AuthenticationError()
+        if len(matched) == 1:
+            return matched[0][1], matched[0][11]
+        code_ok = isinstance(enrolment_code, str) and 0 < len(enrolment_code) <= 256
+        proven = [
+            c
+            for c in matched
+            if code_ok
+            and not c[5]
+            and c[6] is None
+            and c[7] is not None
+            and c[8] is not None
+            and c[8] > now
+            and self._hasher.verify(enrolment_code, c[7])
+        ]
+        if len(proven) == 1:
+            return proven[0][1], proven[0][11]
+        for candidate in matched:
+            if candidate not in proven and candidate[7] is not None:
+                self._register_failed_attempt(candidate[0], candidate[1], candidate[3], now)
+        self.log_failed_login(logged, None, ip_address, reason=f"{action}_organisation_required")
+        raise AuthenticationError()
+
     def _enrolment_candidate(
         self,
         email: str,
-        org_id: uuid.UUID,
+        org_id: Optional[uuid.UUID],
         password: str,
         enrolment_code: str,
         ip_address: Optional[str],
@@ -4947,7 +5039,12 @@ class DataAccess:
         already has a factor can never be enrolled through here (replacing a factor is the two-custodian recovery); and nothing here
         opens a session -- the session is minted only by `complete_second_factor_enrolment`, after the first authenticator code proves
         the factor works.
+
+        ONB-52: with no `org_id` the organisation is resolved from the verified account (`_resolve_enrolment_account`); the returned row then
+        carries the organisation as its LAST element (index 10), which is the organisation the ticket binds.
         """
+        if org_id is None:
+            org_id, email = self._resolve_enrolment_account(email, password, enrolment_code, ip_address, action=action)
         now = self._clock.now()
         org = self._query_one("SELECT org_id, disabled FROM organisations WHERE org_id = %s", (org_id,))
         if org is None or org[1]:
@@ -4993,7 +5090,7 @@ class DataAccess:
                 self._register_failed_attempt(user_id, org_id, failed_attempts, now)
             self.log_failed_login(email, org_id, ip_address, reason=f"{action}_invalid_enrolment_code")
             raise AuthenticationError()
-        return row
+        return (*row, org_id)
 
     @auditable(
         action="second_factor_enrolment_begun",
@@ -5008,7 +5105,7 @@ class DataAccess:
     def begin_second_factor_enrolment(
         self,
         email: str,
-        org_id: uuid.UUID,
+        org_id: Optional[uuid.UUID],
         password: str,
         enrolment_code: str,
         ip_address: Optional[str] = None,
@@ -5019,12 +5116,13 @@ class DataAccess:
         encryption under the deployment's TOTP key) with the account, the organisation, the identity of the enrolment code and an
         expiry. NOTHING IS WRITTEN: the factor does not exist until `complete_second_factor_enrolment` is given a code from the
         authenticator, so an abandoned or mistyped enrolment leaves the account exactly as it was. No session is opened here.
+        ONB-52: `org_id` may be None; the organisation is then resolved from the verified account (see `_resolve_enrolment_account`).
         """
         self._require_authenticator("begin_second_factor_enrolment")
         if self._cipher is None:
             raise ConfigurationError(f"Enrolling a second factor requires a secret cipher; {TOTP_SECRET_KEYS_ENV} is not configured.")
         row = self._enrolment_candidate(email, org_id, password, enrolment_code, ip_address, action="enrol_begin")
-        user_id, code_hash = row[0], row[7]
+        user_id, code_hash, org_id = row[0], row[7], row[10]  # ONB-52: the organisation the account turned out to be in
         now = self._clock.now()
         secret = generate_totp_secret()
         codes = [secrets.token_hex(5) for _ in range(BACKUP_CODE_COUNT)]
@@ -5045,7 +5143,9 @@ class DataAccess:
         from urllib.parse import quote
 
         uri = f"otpauth://totp/GEPER:{quote(email, safe='@')}?secret={secret}&issuer=GEPER"
-        return SecondFactorEnrolmentBegin(user_id=user_id, secret=secret, provisioning_uri=uri, backup_codes=codes, ticket=ticket)
+        return SecondFactorEnrolmentBegin(
+            user_id=user_id, secret=secret, provisioning_uri=uri, backup_codes=codes, ticket=ticket, org_id=org_id
+        )
 
     @auditable(
         action="second_factor_enrolled",
@@ -5064,7 +5164,7 @@ class DataAccess:
     def complete_second_factor_enrolment(
         self,
         email: str,
-        org_id: uuid.UUID,
+        org_id: Optional[uuid.UUID],
         password: str,
         enrolment_code: str,
         ticket: str,
@@ -5089,7 +5189,7 @@ class DataAccess:
         if self._cipher is None or self._totp is None:
             raise ConfigurationError("Enrolling a second factor requires a secret cipher and a TOTP verifier.")
         row = self._enrolment_candidate(email, org_id, password, enrolment_code, ip_address, action="enrol_complete")
-        user_id, failed_attempts, code_hash, reset_required = row[0], row[2], row[7], row[9]
+        user_id, failed_attempts, code_hash, reset_required, org_id = row[0], row[2], row[7], row[9], row[10]  # ONB-52
         now = self._clock.now()
 
         def refuse(reason: str) -> AuthenticationError:
@@ -16101,6 +16201,9 @@ class DataAccess:
     def list_open_disagreements(self, session: Session, report_id: uuid.UUID) -> list[dict[str, Any]]:
         """RPT-06: the disagreements still blocking approval of one report (no reason text), oldest first."""
         self._require_any_role(session, ("Interpreter", "Approver", "Auditor", "Administrator"))
+        # ONB-49: an unknown id and another organisation's id are the SAME refusal (the role check above came first, the lookup is organisation-scoped):
+        # the answer must not be a 200 with empty content, which was indistinguishable for "exists, nothing recorded" and "does not exist".
+        self._require_report_exists(session, report_id)
         rows = self._query(self._OPEN_DISAGREEMENTS_SQL, (session.org_id, report_id))
         return [
             {
@@ -16113,6 +16216,11 @@ class DataAccess:
             }
             for r in rows
         ]
+
+    def _require_report_exists(self, session: Session, report_id: uuid.UUID) -> None:
+        """ONB-49: `NotFoundError` (one message, no identifier) unless the report exists IN THE SESSION'S ORGANISATION."""
+        if self._query_one("SELECT 1 FROM reports WHERE org_id = %s AND id = %s", (session.org_id, report_id)) is None:
+            raise NotFoundError("Report not found")
 
     _DISAGREEMENT_OUTCOMES = ("claim_upheld", "claim_rejected", "claim_withdrawn")
 
@@ -16270,6 +16378,9 @@ class DataAccess:
         """RPT-21 / RPT-06: the whole review history of one report, oldest first: every return (who, when, why, what to
         correct) and every acknowledgement and resolution of a disagreement. Nothing is ever removed from it."""
         self._require_any_role(session, ("Interpreter", "Approver", "Auditor", "Administrator"))
+        # ONB-49: an unknown id and another organisation's id are the SAME refusal (the role check above came first, the lookup is organisation-scoped):
+        # the answer must not be a 200 with empty content, which was indistinguishable for "exists, nothing recorded" and "does not exist".
+        self._require_report_exists(session, report_id)
         returns = self._query(
             "SELECT id, returned_at, returned_by, reason, required_corrections FROM report_returns "
             "WHERE org_id = %s AND report_id = %s AND tombstoned_at IS NULL ORDER BY returned_at, id",
@@ -17550,6 +17661,9 @@ class DataAccess:
         recorded (no claim of a match is made); otherwise `matches` says, per supplied file, whether it is exactly what was
         presented, and `all_match` is True only when every supplied hash matches."""
         self._require_any_role(session, ("Interpreter", "Approver", "Auditor", "Administrator"))
+        # ONB-49: an unknown id and another organisation's id are the SAME refusal (the role check above came first, the lookup is organisation-scoped):
+        # the answer must not be a 200 with empty content, which was indistinguishable for "exists, nothing recorded" and "does not exist".
+        self._require_report_exists(session, report_id)
         row = self._query_one(
             "SELECT results_json_sha256, full_pdf_sha256, short_pdf_sha256 FROM report_presented_artifacts "
             "WHERE org_id = %s AND report_id = %s AND tombstoned_at IS NULL",

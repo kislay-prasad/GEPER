@@ -507,7 +507,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         f"ACTIVATION CODE for {args.email} (shown ONCE, valid until {code.expires_at.isoformat()}; it is not stored anywhere in readable form):\n"
         f"    {code.token}\n"
         "Give it to that person only. They activate with POST /platform/auth/activate/begin and /complete: they choose their own password and enrol their "
-        "own authenticator.",
+        "own authenticator.\n"
+        "NEXT STEP (ONB-42): while BOTH custodians are active, propose and approve a THIRD operator_admin (one custodian proposes, the other approves, "
+        "a different operator_admin than the proposer issues the code): with only two, a custodian who loses their authenticator cannot be recovered. "
+        "See docs/onboarding/PLATFORM_OPERATOR_GUIDE.md section 5.",
         file=sys.stderr,
     )
     return 0

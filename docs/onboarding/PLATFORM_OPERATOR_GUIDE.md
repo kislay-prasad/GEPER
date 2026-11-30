@@ -237,9 +237,12 @@ JSON
 
    `201 {"operator_id": "...", "status": "pending_activation"}`. **No activation code exists yet.**
 2. Custodian 2 approves (must be a different `operator_admin`): `POST /platform/operators/{operator_id}/approval` with `{"totp_code": "<totp>"}`, `204`.
-3. Either admin issues the activation code (returned once, 24 hours): `POST /platform/operators/{operator_id}/activation-code` with `{"totp_code": "<totp>"}`,
-   `201 {"operator_id", "expires_at", "activation_code"}`. Hand it to **the new person themselves**: whoever issues the code holds it until then, and the proposer can
-   issue it too.
+3. An admin **other than the proposer** issues the activation code (returned once, 24 hours): `POST /platform/operators/{operator_id}/activation-code` with
+   `{"totp_code": "<totp>"}`, `201 {"operator_id", "expires_at", "activation_code"}`. Hand it to **the new person themselves**: whoever issues the code holds it
+   until then. Since ONB-55 the application refuses the proposer (`403 {"detail": "two_person_rule"}`, after the fresh authenticator code, nothing changed); the
+   approver or any other `operator_admin` issues it. This is an APPLICATION rule: migration 0024's database function does not check it (the migration is frozen), and
+   the refusal itself is not an audit row; the `platform_operator_approved` row names `proposed_by` and the `platform_operator_activation_reissued` row names the issuer,
+   so a proposer who nevertheless obtained a code by another route is visible after the fact. The bootstrap CLI prints this next step beside the first code (ONB-42).
 4. The new operator activates exactly as in section 4.3, with their own e-mail.
 
 Ordinary (non-admin) operators are added the same way with `"role": "operator"`. `GET /platform/operators` lists everyone (status, role, whether a factor is enrolled,

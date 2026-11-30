@@ -61,6 +61,20 @@ def is_hyenadna_installed() -> bool:
     return importlib.util.find_spec("standalone_hyenadna") is not None
 
 
+_OFFLINE_ENV_NAMES = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+_TRUE_VALUES = ("1", "true", "yes", "on")
+
+
+def _offline_requested() -> bool:
+    """ONB-87: True when the operator asked for offline operation (`HF_HUB_OFFLINE` or `TRANSFORMERS_OFFLINE` set to a true-like value).
+
+    Both HyenaDNA download paths below run `git clone` from a subprocess, which the huggingface_hub switch never governed: an offline
+    deployment used to reach huggingface.co / github.com anyway whenever the local files were absent. Offline mode now means: use local files, or
+    fail with a clear message; never start git or open a connection. Without the switch the behaviour is unchanged.
+    """
+    return any(os.environ.get(name, "").strip().lower() in _TRUE_VALUES for name in _OFFLINE_ENV_NAMES)
+
+
 # Set once auto-install has been attempted this process, so a broken
 # environment (no git, no network) fails fast with one clear error
 # instead of re-attempting a doomed git clone on every subsequent
@@ -181,6 +195,12 @@ def install_hyenadna_colab(checkpoint_dir: str = None) -> bool:
                 logger.info(
                     f"Found existing '{repo_dir}' from a previous run; adding it to sys.path instead of re-cloning."
                 )
+            elif _offline_requested():
+                logger.error(
+                    f"HyenaDNA source '{repo_dir}' is absent and offline mode is requested (HF_HUB_OFFLINE / TRANSFORMERS_OFFLINE): "
+                    "not cloning HazyResearch/hyena-dna. Pre-seed that directory (the shipped image contains it), or unset the offline switch."
+                )
+                return False
             else:
                 logger.info(f"Cloning HazyResearch/hyena-dna @ {_HYENADNA_REPO_COMMIT} for HyenaDNA support...")
                 # Full clone, not --depth 1: checking out a specific
@@ -384,6 +404,12 @@ def _load_hyenadna_checkpoint(path: str, model_name: str, device: str):
     bundle_id = f"hyenadna.{model_name}"
     integrity.require_pinned_bundle(bundle_id)
     freshly_cloned = False
+    if not os.path.isdir(pretrained_dir) and _offline_requested():
+        raise ModelLoadError(
+            f"HyenaDNA checkpoint directory '{pretrained_dir}' is absent and offline mode is requested "
+            "(HF_HUB_OFFLINE / TRANSFORMERS_OFFLINE): not downloading from huggingface.co. Pre-seed that directory with the pinned "
+            f"checkpoint '{model_name}' (config.json and weights.ckpt), or unset the offline switch to allow the pinned download."
+        )
     if not os.path.isdir(pretrained_dir):
         hf_url = f"https://huggingface.co/LongSafari/{model_name}"
         os.makedirs(path, exist_ok=True)

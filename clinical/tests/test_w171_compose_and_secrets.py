@@ -10,6 +10,11 @@ script is run under `sh` in a temporary directory. What this cannot show -- that
 the stack starts, that init is idempotent, that login works -- was shown by
 running it (docs/CLINICAL_DEPLOYMENT.md, "Verification"), and not by this file.
 
+COUPLING, BY DESIGN (ONB-63): this module reads the REAL `docker-compose.clinical.yml`, `scripts/clinical-secrets.sh`, `.env.clinical.example` and
+`docs/CLINICAL_DEPLOYMENT.md` of the working tree; pinning them is its purpose. It is therefore not isolated from an edit of those files in progress: a run
+that overlaps an edit can fail on a half-edited file and is green again once the files settle (observed once, WPfix.md). Whoever edits either file re-runs this
+module in the same change.
+
 TWO ROWS ARE CONDITIONAL, AND SAY SO. Permission-mode assertions are made only
 where the filesystem reports POSIX modes (a Windows checkout does not), and the
 git-shim rows need a POSIX shell with executable files. Both always run in CI and

@@ -577,12 +577,14 @@ def staff_login(
 
 
 class EnrolBeginRequest(BaseModel):
-    """AUTH-15 step 1 of the first enrolment: the same three identifiers as login plus the Administrator-issued one-time code."""
+    """AUTH-15 step 1 of the first enrolment: the same three identifiers as login plus the Administrator-issued one-time code. ONB-52: `org_id`
+    is OPTIONAL, as for `/auth/login`; without it the organisation is resolved from the verified account (password and enrolment code), never
+    from anything the client claims."""
 
     model_config = ConfigDict(extra="forbid")
 
     email: str = Field(max_length=320)
-    org_id: uuid.UUID
+    org_id: Optional[uuid.UUID] = None
     password: str = Field(max_length=1024)
     enrolment_code: str = Field(max_length=256)
 
@@ -618,7 +620,8 @@ def begin_second_factor_enrolment(
     _throttle: None = Depends(_rate_limit_login),
     dao: DataAccess = Depends(_get_auth_data_access),
 ) -> EnrolBeginResponse:
-    """AUTH-15. Every refusal is the one generic 401 (the same discipline as login), counted toward the account's lockout."""
+    """AUTH-15. Every refusal is the one generic 401 (the same discipline as login), counted toward the account's lockout. ONB-52: `org_id`
+    is optional; without it the account's organisation is resolved after the password is verified (generic 401 when it cannot be)."""
     begun = _refuse_uniformly(
         lambda: dao.begin_second_factor_enrolment(
             payload.email, payload.org_id, payload.password, payload.enrolment_code, ip_address=_client_ip(request)

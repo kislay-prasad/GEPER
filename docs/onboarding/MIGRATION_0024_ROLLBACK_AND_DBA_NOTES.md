@@ -53,7 +53,7 @@ This is a **tightening that changes what a running pre-0024 application could do
 * Before (0022/0023): `clinical_web` and `clinical_worker` held table-wide SELECT, INSERT, UPDATE on `organisations`. Without a change every new column would have been writable by the request role (the same class of finding as V1 at 0022).
 * After: `REVOKE ALL ON organisations FROM clinical_web, clinical_worker;` then **column-level SELECT** on the non-operator columns only (`org_id, name, created_at, disabled, org_code, status`, the address, phone, general e-mail, authorised-contact and `external_reference` columns, `registration_channel`, `updated_at`, `updated_by_kind`, `updated_by`, `status_changed_at`); **not** `deployment_label`, `deployment_notes`, `created_by_operator`,
   `status_changed_by_operator`, `status_reason`, `reactivation_*`. `clinical_web` keeps **`UPDATE (disabled)`** (the one write `disable_organisation` makes); the worker keeps no write. Neither has INSERT. `clinical_auth` gains `SELECT (status)`. `clinical_app` (the provisioning role) keeps its INSERT-only grant.
-* A statement such as `SELECT * FROM organisations` run as `clinical_web` or `clinical_worker` now fails with `42501` (permission denied for a column). The current application was run bound after 0024 by the engineering suites (section 6). **A pre-0024 application image was not run against a 0024 database in this workstream**: that combination is unverified.
+* A statement such as `SELECT * FROM organisations` run as `clinical_web` or `clinical_worker` now fails with `42501` (permission denied for a column). The current application was run bound after 0024 by the engineering suites (section 6). **A pre-0024 (0023-level) application image was NOT run against a 0024 database, because no such image can be built from this repository (section 10)**; what was run instead (statement-level probes as the three roles on a 0023 and a 0024 database, and the oldest buildable image) is in section 10.
 * The rollback restores table-wide SELECT, INSERT, UPDATE for both roles.
 
 ---
@@ -91,7 +91,7 @@ python -m clinical.migration_preflight --details 24       # identifiers and coun
 CREATE ROLE clinical_platform NOLOGIN;
 ```
 
-then `pg_restore --exit-on-error` (or the runbook's `--create` sequence) and the mandatory `python -m clinical.migrate --verify`; give the role LOGIN and a password only if the platform plane is deployed. The step is in `docs/review/DISASTER_RECOVERY_RUNBOOK.md` (step 2) and `docs/CLINICAL_DEPLOYMENT.md` (restore procedure). **Verified end to end** on the final schema (campaign worker F2, `verify2/F2.md` section 4: a dump of the Compose stack's database restored on a scratch PostgreSQL 16.15 cluster by the documented procedure: restore exit 0 and `--verify` OK after the documented `REVOKE TEMPORARY` step; without the role step the restore stops, as found by the earlier campaign). A restore under Docker, real S3 or KMS, and a cross-major restore were not run.
+then `pg_restore --exit-on-error` (or the runbook's `--create` sequence) and the mandatory `python -m clinical.migrate --verify`; give the role LOGIN and a password only if the platform plane is deployed. The step is in `docs/review/DISASTER_RECOVERY_RUNBOOK.md` (step 2) and `docs/CLINICAL_DEPLOYMENT.md` (restore procedure). **Verified end to end** on the final schema (campaign worker F2, `verify2/F2.md` section 4: a dump of the Compose stack's database restored on a scratch PostgreSQL 16.15 cluster by the documented procedure: restore exit 0 and `--verify` OK after the documented `REVOKE TEMPORARY` step; without the role step the restore stops, as found by the earlier campaign). A restore under Docker, and a cross-major restore, were run later (section 10.5); real S3 or KMS was not.
 
 ---
 
@@ -151,11 +151,90 @@ The two skips are `pg_server_log.py` (LOCAL-ONLY: PostgreSQL refuses to run as r
 * A hospital DBA review, execution rehearsal on the hospital's PostgreSQL version and extensions, or a hospital-approved change window.
 * An independent assessment of the migration, the platform role, or the platform plane; the DATA-11 package does not cover 0024.
 * PgBouncer with 0024; a managed PostgreSQL (RDS, Cloud SQL, Azure and similar); PostgreSQL versions other than 15.20, 16.15 and 17.12.
-* A pre-0024 application image against a 0024 database; a database with production volume; lock timing of the `users` index build and of the `organisations` rewrite on a large table (the DDL lock retry behaviour is the runner's, `docs/CLINICAL_DEPLOYMENT.md` "How the migration runner takes locks").
-* Docker: PostgreSQL 15 and 17 under Docker; an upgrade of a database that already holds data under Docker (the one Docker run applied 0024 from empty volumes on PostgreSQL 16.15, final tree: 394 PASS, 0 FAIL); a restore under Docker.
+* A **0023-level** application image against a 0024 database (none can be built from this repository: section 10.1); a database with production volume; lock timing of the `users` index build and of the `organisations` rewrite on a large table (the DDL lock retry behaviour is the runner's, `docs/CLINICAL_DEPLOYMENT.md` "How the migration runner takes locks").
+* Docker: an upgrade of a database that already holds a LARGE volume of data under Docker. Run since this document was first written: PostgreSQL 15.20 and 17.12 under Docker (394 PASS each, section 10.4); the 0023 to 0024 step on a small populated database under Docker (section 10.2); a restore and the 0024 rollback under Docker (sections 10.5 and 10.6).
 * The accepted residual of section 9 below.
 
 ## 9. One residual the DBA should read
 
 `platform_operators` and `platform_operator_backup_codes` (and `schema_migrations`) stay readable by `clinical_platform` **without** an operator binding (policy `platform_all`, true), because the platform service verifies operator passwords and authenticator codes itself, before any session exists. A compromised platform process
 can therefore read every operator's password hash, encrypted second-factor secret and backup-code hashes, and (holding the key shares) verify codes. It still cannot read any hospital clinical table and cannot write without a bound active operator. Closing this means moving the credential check inside the database (pgcrypto or SCRAM), which is a founder and DBA decision, not made here (WP1b amendment A3).
+
+---
+
+## 10. Application and database compatibility, rollout order, and what was run under Docker (2026-11-30)
+
+Engineering record of the closing work package (worker C). Docker 29.10.0, Compose v5.7.1 (a daemon without a default bridge, so `--network host` builds and the scratch Dockerfile of `COMPOSE_DEPLOYMENT_INSTRUCTIONS.md` section 9), image built from commit `35b0c31`. Scratch and synthetic data only. **None of this is an independent assessment, a DBA review or a hospital approval.**
+
+### 10.1 What could and could not be tested: there is no 0023-level application image
+
+All of migrations 0012 to 0024 and every application change that goes with them were committed **together** in `35b0c31`; the commit before it, `903cade`, carries **migrations 0001 to 0011 only** (the pre-onboarding, pre-tenant-isolation application with the single `clinical_app` login). The repository therefore holds **no application image that matches a 0023 database**, and a "pre-0024 application against a 0024 database" test with the real previous release cannot be built from it. What was run:
+
+* **The oldest buildable image** (`git archive 903cade clinical`, its own `Dockerfile.slim`, tag `geper-onb-wc-old`) against a database advanced **one migration at a time** by the new image's runner, from 0011 to 0024, with a login of its existing administrator, an organisation read, user list, role assignment, test creation, patient creation, consent, patient listing and read, test list, order creation, order list and read, and the laboratory sample list (17 HTTP steps; the audit read is expected to answer 403 for a non-Auditor):
+
+| Database at | Old (`903cade`) image |
+|---|---|
+| 0011, 0012 | all 17 steps OK (the image works on the schema it was written for; 0012 changes nothing it uses) |
+| **0013 to 0022** | starts, `/readyz` 200, login, organisation read, patient create/list/read all OK; **`POST /admin/tests` answers 500** (`NotNullViolation: null value in column "org_id" of relation "test_genes"`: 0013 gave `test_genes` a NOT NULL `org_id` and the old INSERT does not set it), so no test can be created and therefore **no order** (the dependent steps fail) |
+| **0023 and 0024** | process starts, `/healthz` 200 and **`/readyz` still answers 200 `ready`** (the old readiness check does not refuse a database ahead of it), **but every login answers 401** (0023 retires the legacy role: `has_table_privilege('clinical_app','users','SELECT')` is `f`), so nothing else is reachable. The result at 0024 is **identical to 0023**: 0024 adds no new way for this image to fail |
+
+  A migration that refuses (0013 on a populated `audit_log` without the pre-built index: `a migration REFUSED and changed nothing`) did so as documented; the DBA step `CREATE INDEX CONCURRENTLY audit_org_timestamp` was applied by hand before 0013. **Conclusion: the `903cade` image is not a usable "previous release" for any database above 0012; it cannot be rolled forward or back against 0023/0024.** It says nothing about a 0023-level image, which does not exist here.
+* **Statement-level probes** of what a 0023-level application sends to `organisations`, run through `SET ROLE` as the three roles on a 0023 and a 0024 database (identical privilege and row-level-security evaluation to a login as that role):
+
+| Statement | 0023 | 0024 |
+|---|---|---|
+| `clinical_web`: `SELECT org_id,name,created_at,disabled FROM organisations` (the form `data_access.py` uses) | works | works |
+| `clinical_web`: **`SELECT * FROM organisations`** | works | **42501 permission denied** (the narrowing, section 3) |
+| `clinical_web`: `UPDATE organisations SET disabled = ...` (`disable_organisation`) | works | works (`UPDATE (disabled)` is kept) |
+| `clinical_web`: `INSERT INTO organisations` | refused (row-level security) | refused (permission denied) |
+| `clinical_worker`: explicit-column `SELECT org_id,disabled` | works | works |
+| `clinical_worker`: `SELECT *` / `UPDATE organisations` | works | **42501** |
+| `clinical_auth`: `SELECT org_id,disabled` | works | works (and gains `SELECT (status)`) |
+| `clinical_app`: `INSERT (org_id,name,created_at)` (what `clinical.provision` sends) | works | works (verified end to end with the old image's own provisioning job on a 0024 database) |
+| Insert of two accounts whose e-mail differs only in letter case in one organisation (any role, here as owner) | accepted | **refused 23505 `users_org_lower_email_unique`** (section 4) |
+
+  No `SELECT *` on `organisations` exists in `clinical/*.py` or in `geper/` (the old image's code has none either). The two differences a 0023-level application can notice are therefore: **`SELECT *` on `organisations` as the web or worker role, and creating case-variant duplicate e-mail addresses**; neither is a statement the current code sends. This is evidence about statements, **not** a run of a 0023 application.
+
+### 10.2 The new image against a 0023 database (migrate-first)
+
+The new image against a database at **0023** (empty, then with one organisation and one user): the process **starts** (it does not refuse at startup); `/healthz` is 200; **`/readyz` is 503** with `{"status":"not_ready","reason":"schema_migrations_pending","detail":"this database is behind the code: migration(s) 24 have not been applied."}` (the container's Compose health check therefore reports unhealthy, a load balancer that probes `/readyz` keeps it out of rotation); `python -m clinical.provision` **refuses** with `database is not at the expected schema version (schema_migrations_pending); run clinical.migrate`; a login attempt reaches the password and second-factor logic (answer `403 second_factor_enrolment_required` for an account without an authenticator) before and after the step, i.e. the application is not corrupted by running ahead of the schema, but it is **not** declared ready. `migrate --preflight` on that database printed `pending migrations : 24`, `data checks ... 1 of 1 evaluated, none would block`, exit 0; `clinical-init` then applied 24 and `--verify` printed `verdict : OK`; the **same, still running API process** went from `/readyz` 503 to 200 without a restart (a clone-created database showed `schema_drift` until the database-level `REVOKE TEMPORARY` of the runbook was applied, which is the documented restore step and not a defect).
+
+### 10.3 Supported rollout order and rollback order (the statement)
+
+1. **Roll forward: migrate first, then the new application.** Back up, preflight, run the init job on its own (`up -d` is not the way on a populated database: `docs/CLINICAL_DEPLOYMENT.md` "Upgrading a running stack: the staged sequence"), `--verify` OK, **then** replace `clinical-api` and (if deployed) `clinical-platform`. Running the new application against 0023 is safe in the sense above (it stays not-ready, writes nothing it should not) but is **not a supported steady state**.
+2. **Do not run an older application against a 0024 database as a rolling deployment.** For the only older image that can be built here (`903cade`) it is unusable from 0013 on (10.1). For a real 0023-level image, which this repository cannot reproduce, the statement-level evidence of 10.1 says: it works on 0024 unless it sends `SELECT *` on `organisations` as `clinical_web` or `clinical_worker`, or creates case-variant duplicate accounts; **that has not been run and is not verified**. Treat rolling back the application image across 0024 as unverified until the previous release's own image is run against a 0024 scratch database.
+3. **Rollback order:** the application image first (or never above its schema), the database second, and the database only by the documented, destructive 0024 rollback SQL of section 6 (never by `DROP`ping individual objects). The runner is forward-only.
+
+### 10.4 The shipped Compose stack under Docker on PostgreSQL 15.20, 16.15 and 17.12
+
+`scripts/compose_validation/validate_onboarding_compose.sh` and `validate_onboarding_stack.py`, **unmodified** (the database image comes from the existing `CLINICAL_POSTGRES_IMAGE` variable exported before the run), full run from empty volumes (`up facts scenarios recovery noplatform down`), each project with its own name and ports:
+
+| PostgreSQL image (digest) | Server | Result | HTTP requests | Failing checks |
+|---|---|---|---|---|
+| `postgres:15@sha256:868b5ee2...` | 15.20 (Debian 15.20-1.pgdg13+1) | **394 PASS, 0 FAIL** (95 stack-level + 299 HTTP scenario checks) | 1,262, 1,411 s | none |
+| `postgres:16@sha256:f1c3376c...` (the pinned default, F2 reference, final tree) | 16.15 | 394 PASS, 0 FAIL (95 + 299) | 1,262, 1,469 s | none |
+| `postgres:17@sha256:97fb5337...` | 17.12 (Debian 17.12-1.pgdg13+1) | **394 PASS, 0 FAIL** (95 + 299) | 1,262, 1,410 s | none |
+
+The two new runs include recovery (database stopped and started, killed containers), the no-platform deployment, the roles per service, the log-leak check and the clean `down -v`.
+
+### 10.5 Backup and restore of a seeded 0024 database, PostgreSQL 15, 16, 17 (Docker)
+
+Source: a Compose stack per major after the repository's demo seed (45 tables, 261 rows, 132 policies, 44 tables with row-level security, 24 ledger rows, 529 table grants, 2,443 column grants, 256 routine grants). `pg_dump -Fc --create` by the source's own major; fresh target containers; the runbook sequence (`python -m clinical.bootstrap`, `CREATE ROLE clinical_platform NOLOGIN;`, `pg_restore --create --exit-on-error -d postgres`, `python -m clinical.migrate --verify`, the V3 snapshot probe):
+
+| Archive from | Restored into | `pg_restore` exit | `--verify` | Counts, per-table checksums, policies, grants, ledger |
+|---|---|---|---|---|
+| 15 | 15 | 0 | OK | identical |
+| 16 | 16 | 0 | OK | identical |
+| 17 | 17 | 0 | OK | identical |
+| 15 | 16 | 0 | OK | identical |
+| 16 | 17 | 0 | OK | identical |
+| 15 | 17 | 0 | OK | identical |
+| 16 | 15 (older `pg_restore`) | **1**, `unsupported version (1.15) in file header`, no database created | n/a | n/a |
+| 17 | 16 | **1**, `unsupported version (1.16) in file header` | n/a | n/a |
+| 17 | 15 | **1**, `unsupported version (1.16) in file header` | n/a | n/a |
+
+"Identical" means: all 45 tables equal in row count and in an MD5 over every row, and the policies, table, column and routine grants, ledger, row-level-security flags, indexes, functions, triggers and owners equal. Three snapshot sections differ in the same way for every direction, each understood: `roles` (the source's `clinical_platform` has LOGIN and a password because the platform profile ran; the restored role is `NOLOGIN`, as the runbook intends), `database_acl` (the same two entries in another order) and `constraints` (the same 374 constraints; equal once parentheses and white space are removed: PostgreSQL re-parses nested `AND` chains). After each restore `python -m clinical.maintenance verify-reports` printed `RESULT: CONSISTENT` (exit 0) and `PUBLIC` had no `TEMPORARY` on the database (the `--create` dump carries it).
+
+### 10.6 The 0024 rollback and re-apply under Docker (PostgreSQL 16.15)
+
+The rollback of section 6 run as documented against a database holding five organisations and 70 rows: `psql -v ON_ERROR_STOP=1 -1 -f ...rollback.sql` exit 0, `DELETE FROM schema_migrations WHERE version = 24`; `--status` printed `version : 23`, `pending : 24`; the **new** application image against that database: `/readyz` 503 `schema_migrations_pending`; re-applying 0024 (`--migrate`, `--verify`) printed `verdict : OK` and `/readyz` returned to 200. The only data difference after the round trip was in `organisations` (the added columns, for example `org_code`, are regenerated) and in the ledger's own timestamps; no clinical table changed.

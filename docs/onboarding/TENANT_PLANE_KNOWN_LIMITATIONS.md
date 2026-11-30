@@ -55,11 +55,11 @@ The design (`docs/review/ONBOARDING_DESIGN.md`, section 4) gave each open decisi
 
 The run (record: `TENANT_ISOLATION_EVIDENCE.md`, "The Docker run") did not cover:
 
-* PostgreSQL 15 and 17 under Docker (the stack ran the bundled PostgreSQL 16 only; 15, 16 and 17 were covered by the scratch-cluster suites).
+* PostgreSQL 15 and 17 under Docker **at the time of that run** (the stack ran the bundled PostgreSQL 16 only). **Run later (2026-11-30): the full validation passes on PostgreSQL 15.20 and 17.12 under Docker, 394 PASS, 0 FAIL each (`COMPOSE_DEPLOYMENT_INSTRUCTIONS.md` section 10.1).**
 * a TLS proxy in front of either service, a hospital reverse proxy, a hospital identity provider, a managed database, PgBouncer, Kubernetes, a native Linux host (Docker here ran with bridge networking but without IP forwarding or iptables), and a second Docker host.
 * a browser (no UI exists) and the `Secure` cookie behaviour of any browser; `curl` and a Python client sent the cookie over loopback http.
-* the processing workers (`docker-compose.processing.yml` is a separate Compose project): the worker role was exercised at database level only (`H.8`, `H.9`, `G.9`, `G.10`).
-* the creation of reports, runs and interpretations over HTTP (they have no route), the Legal-and-Privacy hold paths over HTTP, the patient portal, the genome routes' data (the routes were hit with another organisation's patient id and answered 403 or 404), retention, a restore under Docker, load, and long-running behaviour. (A dump of the Compose stack's database was restored on a scratch PostgreSQL 16.15 cluster outside Docker by the documented procedure, including `CREATE ROLE clinical_platform NOLOGIN;`, and verified: register ONB-66.)
+* the processing workers (`docker-compose.processing.yml` is a separate Compose project): the worker role was exercised at database level only (`H.8`, `H.9`, `G.9`, `G.10`). **Later (2026-11-30): a worker process holding only the worker DSN was run against the stack's database with the stand-in engine, 26 checks passed; the real engine, the 4 GB processing image and the retry worker were not run (`COMPOSE_DEPLOYMENT_INSTRUCTIONS.md` section 10.4).**
+* the creation of reports, runs and interpretations over HTTP (they have no route), the Legal-and-Privacy hold paths over HTTP, the patient portal, the genome routes' data (the routes were hit with another organisation's patient id and answered 403 or 404), retention, load (a restore under Docker was run later: `MIGRATION_0024_ROLLBACK_AND_DBA_NOTES.md` section 10.5), and long-running behaviour. (A dump of the Compose stack's database was restored on a scratch PostgreSQL 16.15 cluster outside Docker by the documented procedure, including `CREATE ROLE clinical_platform NOLOGIN;`, and verified: register ONB-66.)
 * a second pass of the full scenario run from a restored backup.
 * every scenario that needs a clock a day or more apart (invitation expiry was planted by moving `expires_at` into the past with owner SQL).
 
@@ -69,7 +69,7 @@ Recorded with severity and evidence in `scratchpad/verify2/WP6b.md` and summaris
 
 ## 5. What remains true at the final freeze (2026-11-29)
 
-* **No independent assessment, no DBA review, no hospital, Legal/Privacy or clinical approval** of the tenant onboarding API exists; every result is engineering evidence from scratch PostgreSQL and one Docker host (PostgreSQL 16.15 bundled; 15 and 17 at database level only).
+* **No independent assessment, no DBA review, no hospital, Legal/Privacy or clinical approval** of the tenant onboarding API exists; every result is engineering evidence from scratch PostgreSQL and one Docker host (PostgreSQL 16.15 bundled; 15.20 and 17.12 also under Docker since 2026-11-30, the full validation 394 PASS each).
 * **No UI** (founder's instruction): there is no screen for any act in these documents; this API is the hand-off.
 * **D9 is external**: the founder confirmed it, but the hospital's / Privacy officer's position on keeping invitee e-mail addresses is not obtained and no purge job exists (register ONB-75).
 * **D6's operator-assisted recovery of a locked-out organisation is not built** (phase 2); the last Administrator can neither be stripped nor deactivated.

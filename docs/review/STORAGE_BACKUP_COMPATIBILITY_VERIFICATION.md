@@ -397,3 +397,65 @@ All scripts are in `docs/review/verification_probes_v3/` (as `.txt`). Roughly: s
 `pytest -s geper/api/tests/v3_probe_rpt_chain.py` (add `V3_S3_ENDPOINT=http://127.0.0.1:<port> V3_LOCK_MODE=GOVERNANCE|COMPLIANCE AWS_ACCESS_KEY_ID=testing AWS_SECRET_ACCESS_KEY=testing` and `env -u AWS_CA_BUNDLE` for the emulator, with a running `moto_server`);
 run `v3_moto_contract_tests.py.txt` as a scratch pytest module; `v3_restore_scenarios.sh.txt`, `v3_restore_chain.py.txt` and `v3_pitr.sh.txt` for section 4 (they expect the dumps and a second cluster described there);
 `v3_compat_migration_chain.py.txt` and `v3_run_pg_tests.sh.txt` for section 5. Remove the copied probe from `geper/api/tests` afterwards (it would otherwise be linted).
+
+## 8. Backup, restore and PITR repeated on the 0024 schema under PostgreSQL 15, 16 and 17 (2026-11-30, closing package, worker C)
+
+Everything in sections 4 and 5 was run on schemas older than 0024 and mostly on one PostgreSQL major. This section is the repeat on the **final schema (migrations 1 to 24)**, with the Docker stack of `docs/onboarding/COMPOSE_DEPLOYMENT_INSTRUCTIONS.md` as the source: engineering evidence on scratch data, not an assessment. Raw logs are kept by the engineer (not in the repository).
+
+### 8.1 Logical backup, restore and cross-version restore (Docker, seeded stack)
+
+Three seeded stacks (demo seed: 2 hospitals, 12 accounts; 45 tables, 261 rows, 132 policies, 44 tables with row-level security, 24 ledger rows) on `postgres:15` (15.20), `postgres:16` (16.15) and `postgres:17` (17.12) by digest; `pg_dump -Fc --create` by the source's own major (561,552 / 561,501 / 566,679 bytes); fresh target containers; the runbook sequence of `DISASTER_RECOVERY_RUNBOOK.md` step 2 to 4 (`python -m clinical.bootstrap`, `CREATE ROLE clinical_platform NOLOGIN;`, `pg_restore --create --exit-on-error -d postgres`, `python -m clinical.migrate --verify`).
+
+| Archive | Target | `pg_restore` | `--verify` | Result |
+|---|---|---|---|---|
+| 15 | 15 | exit 0 | OK | counts, per-table MD5, policies, grants, ledger, functions, indexes, triggers, owners identical |
+| 16 | 16 | exit 0 | OK | identical |
+| 17 | 17 | exit 0 | OK | identical |
+| 15 | 16 | exit 0 | OK | identical |
+| 16 | 17 | exit 0 | OK | identical |
+| 15 | 17 | exit 0 | OK | identical |
+| 16 | 15 | **exit 1** `unsupported version (1.15) in file header`; nothing created | n/a | refused, loud |
+| 17 | 16 | **exit 1** `unsupported version (1.16) in file header` | n/a | refused |
+| 17 | 15 | **exit 1** `unsupported version (1.16) in file header` | n/a | refused |
+
+The only snapshot differences, in every direction, are understood: the platform role (`LOGIN` with a password in the source, `NOLOGIN` after the restore), the database ACL (same entries, other order) and the text of 374 CHECK constraints (equal once parentheses and white space are removed). `clinical.maintenance verify-reports` printed `RESULT: CONSISTENT` after each restore.
+
+### 8.2 Truncated and corrupted dumps; the `pg_restore` crash (exit 139)
+
+* **Truncated** custom-format dumps (half, and the last 300 bytes missing): `pg_restore` exits 1 on 15.20, 16.15, 16.16 and 17.12 (client-side read, no server needed).
+* **Corrupted** dumps: for each of the three archives 100 positions x two shapes (one byte inverted; 64 bytes inverted) = 600 corrupted files, each read by `pg_restore -f /dev/null` of 15.20, 16.15, 16.16 and 17.12 (an older `pg_restore` refuses a newer archive before reading it):
+
+| Archive | `pg_restore` | files | exit 0 (accepted) | exit 1 (refused) | **exit 139 (SIGSEGV)** |
+|---|---|---|---|---|---|
+| 15 | 15.20 | 200 | 126 | 59 | **15** |
+| 15 | 16.15 / 16.16 / 17.12 | 200 each | 130 / 124 / 124 | 55 / 61 / 61 | **15** each (the same 15 files) |
+| 16 | 16.15 / 16.16 / 17.12 | 200 each | 130 / 128 / 128 | 62 / 64 / 64 | **8** each (the same 8 files) |
+| 17 | 17.12 | 200 | 129 | 62 | **9** |
+
+  The **crash is deterministic, version-independent and happens while reading the archive's table of contents**: the same corrupted files crash every compatible `pg_restore`, and `pg_restore -l` (list only, no database) crashes too (`Segmentation fault`, exit 139). Restoring such a file into a database (`pg_restore -d ... --exit-on-error`, PostgreSQL 16.15) also exits 139 with **no table restored** and `migrate --verify` answers `schema_not_initialised`. **Classification: a robustness defect of PostgreSQL's `pg_restore` on malformed input (a client crash, not a GEPER defect and not a server crash); it is present in the latest minor of each major as pulled on 2026-11-29 (15.20, 16.16, 17.12); whether it has been reported or fixed upstream was not looked up.** The engineering response is procedural: **any non-zero exit of `pg_restore`, 139 included, means the restore FAILED** (added to `DISASTER_RECOVERY_RUNBOOK.md` step 3 and `docs/CLINICAL_DEPLOYMENT.md`).
+* **Corruption that the read accepts is not necessarily harmless**: of 60 corrupted PG16 archives that the client-side read accepted with exit 0, restoring each into a database with `--exit-on-error` was refused for 44 (41 of them `invalid byte sequence for encoding "UTF8"`, one `relation already exists`) and gave a database equal to the source for 16 (the flipped byte fell where it changes nothing the snapshot compares; the snapshot excluded the roles, database ACL and CHECK-text sections); **none produced a database that differed from the source and was accepted**. That is a sample, not a proof: a corrupted dump can restore silently if the damage lands in text that is still valid SQL, so `python -m clinical.migrate --verify` and a row-count comparison with the source are mandatory after every restore (the runbook's step 4).
+
+### 8.3 Physical base backup and point-in-time recovery on 15, 16 and 17
+
+`wal_level=replica`, `archive_mode=on`, `track_commit_timestamp=on`; the seeded 0024 database restored into each scratch cluster (the procedure of section 4.4, re-run by a copy of the engineering script parametrised by major; Ubuntu/PGDG binaries 15.20, 16.15, 17.12; ports 54510 to 54515); `pg_basebackup -Fp -X stream -c fast`, 100 + 100 single-row commits, a destructive `DELETE`, recovery to a target time.
+
+| | PG 15.20 | PG 16.15 | PG 17.12 |
+|---|---|---|---|
+| `pg_basebackup` | 4.58 s, 51 MB | 3.66 s, 50 MB | 3.95 s, 51 MB |
+| `pg_verifybackup` | OK | OK | OK |
+| WAL archive | 4 segments, 49 MB, failed 0 | same | same |
+| `migrate --verify` on the primary | exit 0 | exit 0 | exit 0 |
+| recovery 1, target T: rows | 100 A (incl. the 50 later deleted), 0 B | same | same |
+| clinical tables vs the pre-workload snapshot | identical (only the scratch table `v3_marks` differs, as it must) | same | same |
+| recovery 2, target inside batch B | 36 B rows, every survivor committed before the target, the 50 deleted rows present | same | same |
+| `migrate --verify` on the recovered database | `verdict : OK`, exit 0 | same | same |
+| roles in the recovered cluster | all six `clinical_*` roles (a physical backup carries them) | same | same |
+| negative control (empty archive) | `FATAL: recovery ended before configured recovery target was reached`, no start | same | same |
+
+### 8.4 The repository's DR drill and emulated-S3 suites on each major
+
+`scripts/dr_drill.py --reports 200 --newer 20` on a scratch cluster of each major with a loopback `moto` 5.2.6 (EMULATED, not real S3), after the seed of `clinical/tests/w6_dr_checks.py`; plus `clinical/tests/w6_emulated_s3_checks.py` and `w6_dr_checks.py` in process: **91 passed on 15.20, 91 on 16.15 (reference), 91 on 17.12**. Drill: dump 608,108 / 608,163 / 613,256 bytes; `migrate --verify` OK; verify of the restored database against the original bucket 600 objects OK with 60 orphans classified `report_unknown_to_restored_database` (the 20 reports written after the backup); verify against a bucket copy (new version ids) fails closed (exit 1); remap plan 200 reports, 0 skipped; audited apply 200 rows `dr_final_artifact_version_remap`; verify after remap 600 OK; RTO of the logical path 6.67 / 6.60 / 6.29 s, with copy and remap 30.07 / 28.58 / 27.92 s (15 / 16 / 17).
+
+### 8.5 Not covered by this repeat
+
+A physical standby or a managed service's snapshot; real S3 or KMS; a production-sized database (all figures are for 261 rows); pgBackRest or Barman; restoring into a major older than the dump's (not supported by `pg_restore`).

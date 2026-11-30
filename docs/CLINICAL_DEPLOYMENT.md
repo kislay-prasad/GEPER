@@ -1174,7 +1174,9 @@ Restore into a **new, empty** database (same or a new cluster):
 1. Start an empty database (`up -d clinical-db` on a fresh volume).
 2. Recreate the roles with the same passwords (since migration 0024 also create the sixth role by hand first, `CREATE ROLE clinical_platform NOLOGIN;`: `clinical.bootstrap` does not create it and `pg_restore --exit-on-error` stops at the first grant to it; see `docs/review/DISASTER_RECOVERY_RUNBOOK.md`): run `python -m clinical.bootstrap`
    from the init job's image and environment, without `--apply-schema`.
-3. `pg_restore -U postgres -d clinical --exit-on-error < clinical-DATE.dump`.
+3. `pg_restore -U postgres -d clinical --exit-on-error < clinical-DATE.dump`. **Any non-zero exit means the restore FAILED, including exit 139 (SIGSEGV):
+   `pg_restore` can crash on a corrupted custom-format archive (reproduced on PostgreSQL 15.20, 16.15, 16.16 and 17.12). Discard the target and restore again from a good dump. A zero exit does not
+   prove the archive was intact: `python -m clinical.migrate --verify` (step 7 below) and a row-count comparison with the source are mandatory.**
 4. **If the dump was taken at migration 0010 or later, restore the database-level
    `TEMPORARY` restriction** (details below). Connected to the restored database as the
    administrative role:
@@ -1271,7 +1273,8 @@ a brand-new empty cluster whose roles came from the bootstrap step: a dump at 00
 then migrate, then verify: OK); a dump at 0010 without the index (`--verify` reported
 migration 11 pending, `--migrate` refused, and after the index it migrated); and a dump at
 0011 (needs step 4, as above). Row counts matched, `clinical_app` could log in and could
-not update or delete the audit log. Not tested: cross-version restores, a restore of a
+not update or delete the audit log. Cross-version restores of a 0024 database were run later under Docker (see `docs/onboarding/COMPOSE_DEPLOYMENT_INSTRUCTIONS.md` section 10 and
+`docs/review/STORAGE_BACKUP_COMPATIBILITY_VERIFICATION.md` section 8). Not tested: a restore of a
 production-sized database, or restoring explicit `TEMPORARY` grants held by other roles.
 
 ## Recovery limitations
@@ -1280,8 +1283,8 @@ production-sized database, or restoring explicit `TEMPORARY` grants held by othe
   dump contains patient records: treat it as such.
 * **No point-in-time recovery.** Recovery returns to the time of the last dump; anything
   recorded since is lost, including audit rows.
-* **Same major version only.** The restore was exercised on PostgreSQL 16 into
-  PostgreSQL 16. Cross-version restores were not tried.
+* **Restore into the same or a NEWER major version only.** Verified under Docker on the 0024 schema (2026-11-30): 15 to 15, 16 to 16, 17 to 17, 15 to 16, 16 to 17 and 15 to 17,
+  each by the documented sequence with `migrate --verify` OK. A `pg_restore` older than the dump's major refuses the archive (`unsupported version (1.15) in file header`). Restoring into an OLDER major is not supported.
 * **Secrets are not in the database.** Lose the secrets directory and the database
   passwords can be regenerated (run the script, then the init job, which resets the
   role passwords), but **the MFA key cannot** (see above).

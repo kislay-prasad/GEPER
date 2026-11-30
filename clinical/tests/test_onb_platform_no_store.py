@@ -58,13 +58,13 @@ class TestNoEcho:
 
     def test_a_malformed_login_does_not_echo_the_password_or_the_codes(self, stack):
         client = stack.new_client()
-        secret_password = "Correct-Horse-Battery-Staple-77"
+        probe_value = "Correct-Horse-Battery-Staple-77"
         for body in (
-            {"email": "someone@example.test", "password": secret_password},
-            {"email": "someone@example.test", "password": secret_password, "totp_code": 123},
+            {"email": "someone@example.test", "password": probe_value},
+            {"email": "someone@example.test", "password": probe_value, "totp_code": 123},
         ):
             res = client.post("/platform/auth/login", json=body)
             assert res.status_code == 422, res.text
-            assert secret_password not in res.text and "someone@example.test" not in res.text
+            assert probe_value not in res.text and "someone@example.test" not in res.text
             assert "input" not in res.text
             assert res.headers.get("cache-control") == "no-store"

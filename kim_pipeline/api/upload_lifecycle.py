@@ -29,7 +29,9 @@ _LEGACY_NAME = re.compile(
     r"^[0-9a-f]{32}_"
 )  # before JOB-14: no owner; swept by age, never counted against anyone
 
-_last_sweep = [0.0]
+# -inf, not 0.0: time.monotonic() is the host UPTIME on Linux, so on a host up for less than SWEEP_MIN_INTERVAL (a freshly booted CI runner or
+# container host) a start of 0.0 made the FIRST upload-triggered sweep look "not yet due" and skip it (found by the first real CI run, 2026-11-30).
+_last_sweep = [float("-inf")]
 
 
 def owner_id(api_key: Optional[str]) -> str:

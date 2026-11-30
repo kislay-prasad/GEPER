@@ -32,7 +32,7 @@ def uploads(tmp_path, monkeypatch):
     monkeypatch.setattr(main_mod, "_UPLOAD_QUOTA_MB", 3)
     monkeypatch.setattr(main_mod, "_UPLOAD_TTL_HOURS", 1.0)
     monkeypatch.setattr(main_mod, "_API_KEYS", {KEY_A, KEY_B})
-    monkeypatch.setattr(lifecycle, "_last_sweep", [0.0])
+    monkeypatch.setattr(lifecycle, "_last_sweep", [float("-inf")])  # same start as the module: 0.0 fails on a host up for < SWEEP_MIN_INTERVAL
     monkeypatch.setattr(main_mod, "_RUNS", {})
     return tmp_path
 

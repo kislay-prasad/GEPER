@@ -42,3 +42,9 @@ geper/tests/test_pipe12_w4_esm2_evo2_pins.py:generic-api-key:35
 geper/tests/test_pipe12_w4_esm2_evo2_pins.py:generic-api-key:36
 geper/tests/test_pipe12_w4_esm2_evo2_pins.py:generic-api-key:42
 geper/tests/test_pipe12_w4_esm2_evo2_pins.py:generic-api-key:43
+
+# 6. SYNTHETIC TEST LITERAL (first real CI run, 2026-11-30): a made-up passphrase string used only to prove that a validation error does NOT echo the request
+#    body (`test_onb_platform_no_store.py::TestNoEcho`). It was added in commit 35b0c31 under a variable name the generic rule matches; the file now names it
+#    `probe_value`, so HEAD no longer matches, but the finding stays in the history, hence the full commit-qualified fingerprint. Not a credential: it
+#    is not configured anywhere. Reviewer line for the founder, as for the other entries.
+35b0c315648f6221e1d5a9f08205a055def093f0:clinical/tests/test_onb_platform_no_store.py:generic-api-key:61

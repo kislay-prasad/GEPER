@@ -11,6 +11,7 @@ sanitization, delta/classification computation) running for real.
 
 import _fake_heavy_deps
 import pytest
+import tempfile
 import unittest
 from unittest import mock
 
@@ -179,7 +180,15 @@ class TestBorzoiLoadImpl(unittest.TestCase):
         self.instance._loaded = False
         self.instance.model = None
         self.instance._weight_cache = mock.Mock()
-        self.instance._weight_cache.ensure_dir.return_value = "/tmp/fake_borzoi_cache"
+        # ONB-67: hermetic. The PIPE-12 digest gate (`integrity.verify_hf_files`) runs before `from_pretrained` and, unreplaced, would
+        # fetch the pinned ~700 MB checkpoint into the cache dir; what is under test here is the plugin's own logic, and the gate has
+        # its own tests (test_pipe12_checkpoint_integrity*.py). The cache dir is a per-test temporary one, not a fixed /tmp path.
+        _verify = mock.patch("pipeline.models.checkpoint_integrity.verify_hf_files")
+        _verify.start()
+        self.addCleanup(_verify.stop)
+        _cache = tempfile.TemporaryDirectory()
+        self.addCleanup(_cache.cleanup)
+        self.instance._weight_cache.ensure_dir.return_value = _cache.name
 
     @unittest.skipUnless(_HAS_BORZOI_PYTORCH, _BORZOI_SKIP_REASON)
     def test_successful_load_calls_to_and_eval(self):
@@ -260,6 +269,10 @@ class TestBorzoiLoadImpl(unittest.TestCase):
                     return_value=PackageCheckStatus.PRESENT,
                 ),
                 mock.patch("borzoi_pytorch.Borzoi.from_pretrained", return_value=fake_model),
+                # PIPE-12 (ONB-67): the checkpoint-digest gate is fail-closed and `johahi/borzoi-replicate-2` is not in
+                # checkpoint_manifest.json (only replicate-0 is pinned), so without this the load is refused by that gate before
+                # the licence guard under test is even relevant. The gate has its own tests (test_pipe12_checkpoint_integrity*.py).
+                mock.patch("pipeline.models.checkpoint_integrity.verify_hf_files"),
             ):
                 self.instance._load_impl()
         self.assertIs(self.instance.model, fake_model)
@@ -303,6 +316,13 @@ class TestBorzoiAllTiedWeightsKeysShim(unittest.TestCase):
         import borzoi_pytorch
 
         self.Borzoi = borzoi_pytorch.Borzoi
+        # ONB-67: hermetic; see TestBorzoiLoadImpl.setUp.
+        _verify = mock.patch("pipeline.models.checkpoint_integrity.verify_hf_files")
+        _verify.start()
+        self.addCleanup(_verify.stop)
+        _cache = tempfile.TemporaryDirectory()
+        self.addCleanup(_cache.cleanup)
+        self._cache_dir = _cache.name
         # Undo the shim if an earlier test in this process already
         # applied it (BorzoiPlugin._load_impl mutates the class
         # itself, not an instance -- see the shim's own comment for
@@ -328,7 +348,8 @@ class TestBorzoiAllTiedWeightsKeysShim(unittest.TestCase):
         instance._loaded = False
         instance.model = None
         instance._weight_cache = mock.Mock()
-        instance._weight_cache.ensure_dir.return_value = "/tmp/fake_borzoi_cache"
+        # ONB-67: hermetic; see TestBorzoiLoadImpl.setUp (the digest gate is replaced in this class's setUp below).
+        instance._weight_cache.ensure_dir.return_value = self._cache_dir
         return instance
 
     def test_real_borzoi_class_lacks_the_attribute_before_the_shim(self):

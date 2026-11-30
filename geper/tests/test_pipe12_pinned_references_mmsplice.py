@@ -254,7 +254,13 @@ def test_pip_with_the_loader_arguments_refuses_a_wheel_whose_hash_differs_and_in
 
 @pytest.mark.parametrize("version", ["2.3.0", "2.4.1", "2.4.0.post1", "2.4", "3.0.0", "", None])
 def test_an_installed_mmsplice_of_another_version_is_refused(version):
-    with pytest.raises(integrity.CheckpointReferenceNotApprovedError) as excinfo:
+    # ONB-67: `None` makes `require_pinned_mmsplice_version` read the REAL installed metadata, so the `[None]` case ("no readable
+    # version") only held on a machine without mmsplice; where the pinned 2.4.0 wheel is installed (the shipped image, the
+    # model-stack lock) it returned 2.4.0 and did not raise. "Not installed" is stated here, not inherited from the machine.
+    with (
+        mock.patch.object(loader, "installed_mmsplice_version", return_value=None),
+        pytest.raises(integrity.CheckpointReferenceNotApprovedError) as excinfo,
+    ):
         loader.require_pinned_mmsplice_version(version)
     assert VERSION in str(excinfo.value)
     assert isinstance(excinfo.value, ModelLoadError)

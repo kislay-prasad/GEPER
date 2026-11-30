@@ -171,6 +171,12 @@ class TestSpliceFormerEnabledAlongsideEnformerAndBorzoiThroughManager(unittest.T
         mock_splicebert_config = self.splicebert_config_patch.start()
         mock_spip_config = self.spip_config_patch.start()
         mock_enformer_config.splicing.ENABLE_ENFORMER = True
+        # PIPE-12 (ONB-67): see test_new_plugins_integration.py's identical setUp -- a MagicMock repo id is not in
+        # checkpoint_manifest.json, and the real digest gate would reach the network; replace only that gate.
+        mock_enformer_config.splicing.ENFORMER_HF_REPO = "EleutherAI/enformer-official-rough"
+        self.integrity_patch = mock.patch("pipeline.models.checkpoint_integrity.verify_hf_files")
+        self.integrity_patch.start()
+        self.addCleanup(self.integrity_patch.stop)
         mock_borzoi_config.splicing.BORZOI_HF_REPO = "johahi/borzoi-replicate-0"
         mock_spliceformer_config.splicing.ENABLE_SPLICEFORMER = True
         mock_spliceformer_config.splicing.SPLICEFORMER_SOURCE_REF = "v1.0.0"

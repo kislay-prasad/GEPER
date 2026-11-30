@@ -12,6 +12,7 @@ classification computation) runs for real and is what's actually
 under test.
 """
 
+import tempfile
 import unittest
 from unittest import mock
 
@@ -200,7 +201,15 @@ class TestEnformerLoadImpl(unittest.TestCase):
         self.instance._loaded = False
         self.instance.model = None
         self.instance._weight_cache = mock.Mock()
-        self.instance._weight_cache.ensure_dir.return_value = "/tmp/fake_enformer_cache"
+        # ONB-67: hermetic. The PIPE-12 digest gate (`integrity.verify_hf_files`) runs before `from_pretrained` and, unreplaced, would
+        # fetch the pinned ~1 GB checkpoint into the cache dir; what is under test here is the plugin's own logic, and the gate has
+        # its own tests (test_pipe12_checkpoint_integrity*.py). The cache dir is a per-test temporary one, not a fixed /tmp path.
+        _verify = mock.patch("pipeline.models.checkpoint_integrity.verify_hf_files")
+        _verify.start()
+        self.addCleanup(_verify.stop)
+        _cache = tempfile.TemporaryDirectory()
+        self.addCleanup(_cache.cleanup)
+        self.instance._weight_cache.ensure_dir.return_value = _cache.name
 
     @unittest.skipUnless(_HAS_ENFORMER_PYTORCH, _ENFORMER_SKIP_REASON)
     def test_successful_load_calls_to_and_eval(self):

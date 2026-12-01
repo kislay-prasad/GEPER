@@ -46,7 +46,9 @@ INCLUDE_GLOBS: tuple[str, ...] = (
     ".dockerignore",
     "clinical/Dockerfile",
     "clinical/Dockerfile.*",
-    "geper/hyena-dna/Dockerfile",
+    # byte-identical copy of the upstream HazyResearch/hyena-dna Dockerfile at the pinned commit (see Dockerfile builder stage); the clone
+    # geper/hyena-dna/ is a nested Git repository and is git-ignored, so the file could not be tracked in place
+    "deployment/hyena-dna/Dockerfile",
     # orchestration
     "docker-compose*.yml",
     ".env*.example",

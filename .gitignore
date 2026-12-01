@@ -25,9 +25,8 @@ __pycache__/
 # HuggingFace/checkpoint-URL bootstrap (see DATA_PROVENANCE.md).
 geper/plugin_model_cache/
 plugin_model_cache/
-geper/hyena-dna/*
-# the ONE tracked file of the clone: it is a deployment-package input (DEPLOYMENT_PACKAGE_SHA256.txt) and a fresh clone must contain it
-!geper/hyena-dna/Dockerfile
+geper/hyena-dna/
+# (a nested Git repository: its Dockerfile is tracked as deployment/hyena-dna/Dockerfile, a byte-identical copy)
 geper/checkpoints/
 
 # --- Evidence-source local datasets / bulk downloads (auto-bootstrapped) ----

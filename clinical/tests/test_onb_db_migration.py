@@ -32,6 +32,7 @@ from clinical.tests.verify_data11_support import org_scoped_tables, seed_table_f
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "clinical" / "migrations" / "0024_platform_operators_and_onboarding.sql"
+MIGRATION_25 = ROOT / "clinical" / "migrations" / "0025_platform_credential_verifier_and_onboarding_audit.sql"  # ONB-41 + ONB-51 (own tests: test_onb41_onb51_migration_0025.py)
 ROLLBACK = ROOT / "clinical" / "migrations_rollback" / "0024_platform_operators_and_onboarding.rollback.sql"
 SCHEMA = ROOT / "clinical" / "schema.sql"
 
@@ -89,15 +90,16 @@ class TestFreshApplyAndTheLedger:
         from clinical.tests.migration_db import connect, scratch_database
 
         with scratch_database("onb_fresh") as dsn, connect(dsn) as c:
-            assert migrate.migrate(c) == tuple(range(1, 25))
+            assert migrate.migrate(c) == tuple(range(1, 26))  # 0025 (ONB-41 + ONB-51) is the 25th
             c.commit()
             ledger = history(c)
             files = migrate.discover()
             assert [(m.version, m.name, m.checksum) for m in files] == ledger
-            assert ledger[-1][:2] == (24, "platform_operators_and_onboarding")
+            assert ledger[-2][:2] == (24, "platform_operators_and_onboarding")
+            assert ledger[-1][:2] == (25, "platform_credential_verifier_and_onboarding_audit")
             # the checksum is the LF-normalised SHA-256 of the file's bytes
             raw = MIGRATION.read_bytes()
-            assert ledger[-1][2] == hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest() == migrate.checksum_of(raw)
+            assert ledger[-2][2] == hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest() == migrate.checksum_of(raw)
             state = migrate.inspect_state(c)
             assert state.ok and not state.pending and state.current_version == max(m.version for m in files), (
                 state
@@ -106,7 +108,7 @@ class TestFreshApplyAndTheLedger:
     def test_schema_sql_stamps_the_checksum_of_the_file_and_carries_its_block(self):
         text = SCHEMA.read_text(encoding="utf-8")
         m24 = next(m for m in migrate.discover() if m.version == 24)
-        assert re.search(rf"\(24, '{m24.name}',\s*'{m24.checksum}'\);", text), (
+        assert re.search(rf"\(24, '{m24.name}',\s*'{m24.checksum}'\)[;,]", text), (
             "the stamp of 0024 in schema.sql is not the checksum of the file"
         )
         assert "-- ── from 0024_platform_operators_and_onboarding.sql ──" in text
@@ -202,13 +204,13 @@ class TestUpgradeFromTheStateAfter0023:
         with scratch_database("onb_upgrade") as dsn, connect(dsn) as c:
             migrate.migrate(c, _upto(23))
             c.commit()
-            assert migrate.inspect_state(c).pending == (24,)
+            assert migrate.inspect_state(c).pending == (24, 25)
             active, disabled = _world_at_0023(c)
             columns = _preexisting_columns(c)
             before = data_digest(c, columns)
             assert sum(1 for v in before.values() if v != "empty") >= 38
             ledger_before = history(c)
-            assert migrate.migrate(c) == (24,)
+            assert migrate.migrate(c, _upto(24)) == (24,)
             c.commit()
             assert data_digest(c, columns) == before, "0024 changed an existing value"
             assert history(c)[:-1] == ledger_before and history(c)[-1][0] == 24
@@ -269,7 +271,7 @@ class TestRepeat:
             assert migrate.migrate(c) == ()
             c.commit()
             assert diff(before, catalogue_snapshot(c)) == {} and history(c) == ledger
-            c.execute("DELETE FROM schema_migrations WHERE version = 24")
+            c.execute("DELETE FROM schema_migrations WHERE version >= 24")
             c.commit()
             with pytest.raises(Exception) as caught:  # noqa: PT011  (a duplicate-object error from the first CREATE; the runner may wrap it)
                 migrate.migrate(c)
@@ -299,7 +301,7 @@ class TestRollbackThenReapply:
             active, disabled = _world_at_0023(c)
             columns = _preexisting_columns(c)
             digest = data_digest(c, columns)
-            migrate.migrate(c)
+            migrate.migrate(c, _upto(24))
             c.commit()
             snap24 = catalogue_snapshot(c)
             assert snap24 != snap23
@@ -331,7 +333,7 @@ class TestRollbackThenReapply:
             )  # the history is the operator's to reconcile: the rollback files do not touch it
             c.execute("DELETE FROM schema_migrations WHERE version = 24")
             c.commit()
-            assert migrate.migrate(c) == (24,)
+            assert migrate.migrate(c, _upto(24)) == (24,)
             c.commit()
             assert diff(snap24, catalogue_snapshot(c)) == {}, "re-applying does not reproduce the state after 0024"
             assert data_digest(c, columns) == digest
@@ -427,7 +429,7 @@ class TestTheLowerEmailIndexAndItsPreflight:
             c.commit()
             assert [r.violations for r in migration_preflight.run_data_preflight(c, [24])] == [0]
             c.rollback()
-            assert migrate.migrate(c) == (24,)
+            assert migrate.migrate(c, _upto(24)) == (24,)
             c.commit()
             # the lookup index exists, is partial on non-system accounts, and the unique one refuses a case-only duplicate from now on
             indexes = {

@@ -142,13 +142,7 @@ class TestNoTenantTable:
                 "AND has_column_privilege(current_user, a.attrelid, a.attname, 'UPDATE') ORDER BY 1"
             )
         ]
-        assert allowed == [
-            "auth_verified_at",
-            "failed_login_attempts",
-            "locked_until",
-            "totp_last_used_step",
-            "updated_at",
-        ]
+        assert allowed == []  # ONB-41 (migration 0025): the platform role updates no operator column directly
 
     def test_row_policies_show_only_operator_origin_audit_rows_and_initial_administrator_invitations(self, stack, conn):
         a1, a2, op = stack.cast
@@ -200,8 +194,8 @@ class TestNoTenantFunction:
         ).fetchall()
         platform = [r for r in rows if r[0].startswith("platform_")]
         others = [r for r in rows if not r[0].startswith("platform_")]
-        # 22 since WP1b: the 21 operator functions plus the read-policy predicate `platform_operator_is_bound()` (migration 0024 amended)
-        assert len(platform) == 22 and len(others) >= 40, (len(platform), len(others))
+        # 30 since ONB-41 (0025): the 22 of WP1b plus the 8 credential-verifier functions
+        assert len(platform) == 30 and len(others) >= 40, (len(platform), len(others))
         for _name, ident, _args in platform:
             assert conn.execute(
                 "SELECT has_function_privilege(current_user, %s::regprocedure, 'EXECUTE')", (ident,)

@@ -180,9 +180,12 @@ class TestOneRefusal:
             seen.add((response.status_code, response.content))
         assert seen == {(401, b'{"detail":"Authentication failed."}')}
 
-    def test_an_unknown_operator_and_a_wrong_password_cost_exactly_one_bcrypt_verification(
+    def test_an_unknown_operator_and_a_wrong_password_are_the_one_answer_and_the_application_verifies_no_bcrypt_itself(
         self, stack, cast, monkeypatch
     ):
+        """ONB-41 (migration 0025): the bcrypt comparison of an operator credential is the DATABASE's, one operation on every path
+        (`platform_cred_password_check`). The application's hasher is no longer asked to verify anything at login; the equal cost of the two
+        refusals is measured by the timing test below."""
         op = fresh_operator(stack, cast, "count")
 
         class Counting(BcryptHasher):
@@ -194,15 +197,15 @@ class TestOneRefusal:
 
         monkeypatch.setattr(stack, "new_access", lambda conn: _access_with(stack, conn, Counting(rounds=4)))
         monkeypatch.setattr(stack.endpoints, "_new_access", stack.new_access)
-        costs = {}
-        for name, body in {
-            "unknown": {"email": "ghost@platform.test", "password": "whatever-123456", "totp_code": "123456"},
-            "wrong password": {"email": op.email, "password": "whatever-123456", "totp_code": "123456"},
-        }.items():
-            Counting.verifies = 0
-            assert stack.new_client().post("/platform/auth/login", json=body).status_code == 401
-            costs[name] = Counting.verifies
-        assert costs == {"unknown": 1, "wrong password": 1}, costs
+        seen = set()
+        for body in (
+            {"email": "ghost@platform.test", "password": "whatever-123456", "totp_code": "123456"},
+            {"email": op.email, "password": "whatever-123456", "totp_code": "123456"},
+        ):
+            response = stack.new_client().post("/platform/auth/login", json=body)
+            assert response.status_code == 401
+            seen.add(response.content)
+        assert len(seen) == 1 and Counting.verifies == 0, (seen, Counting.verifies)
         # the audit rows differ (the log learns the reason), the answer does not
         reasons = [r[8]["reason"] for r in audit_for(stack.su, "platform_login_failed")[-2:]]
         assert reasons == ["invalid_credentials", "invalid_credentials"]

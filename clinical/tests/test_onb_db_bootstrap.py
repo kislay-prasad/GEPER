@@ -51,7 +51,7 @@ def empty_platform(world):
 def _mark(connection, operator):
     """What the platform does after verifying a credential: the fresh, single-use verification mark (its own column UPDATE)."""
     return run(
-        connection, "UPDATE public.platform_operators SET auth_verified_at = now() WHERE operator_id = %s", (operator,)
+        connection, "SELECT public.platform_cred_mark_verified(%s)", (operator,)
     )
 
 

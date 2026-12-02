@@ -134,7 +134,7 @@ def _columns_now(conn):
 class TestFreshApplyEqualsSchemaSql:
     def test_every_migration_has_its_checksum_stamped_in_schema_sql_and_a_rollback_from_0014(self):
         migrations = migrate.discover()
-        assert [m.version for m in migrations] == list(range(1, 25))  # 0024: hospital onboarding (23 -> 24 migrations)
+        assert [m.version for m in migrations] == list(range(1, 26))  # 0025: ONB-41 + ONB-51 (24 -> 25 migrations)
         schema = re.sub(
             r"\s+", " ", (ROOT / "clinical" / "schema.sql").read_text(encoding="utf-8")
         )  # the stamp block is column-aligned
@@ -160,12 +160,12 @@ class TestFreshApplyEqualsSchemaSql:
         with scratch_database("v1_fresh") as dsn, connect(dsn) as c:
             applied = migrate.migrate(c)
             c.commit()
-            assert applied == tuple(range(1, 25)), applied
+            assert applied == tuple(range(1, 26)), applied
             snap_migrated = catalogue_snapshot(c)
             hist_migrated = history(c)
             differences = diff(snap_schema, snap_migrated)
             assert differences == {}, differences
-            assert hist_schema == hist_migrated and len(hist_migrated) == 24
+            assert hist_schema == hist_migrated and len(hist_migrated) == 25
             assert [(v, n, ck) for v, n, ck in hist_migrated] == [
                 (m.version, m.name, m.checksum) for m in migrate.discover()
             ]
@@ -252,7 +252,7 @@ class TestDataSurvivesAndTheRollbackRestoresTheCatalogue:
             assert [t for t in org_scoped_tables(c)] == tables  # and the new tables are not organisation-scoped tables
 
             # 0024 on top: nothing of the 0021 data changes, and its rollback returns EXACTLY the state after 0023 (privileges included)
-            assert migrate.migrate(c) == (24,)
+            assert migrate.migrate(c, tuple(m for m in all_migrations if m.version <= 24)) == (24,)
             c.commit()
             snap24, hist24 = catalogue_snapshot(c), history(c)
             assert snap24 != snap23 and hist24[-1][0] == 24 and len(hist24) == 24
@@ -281,7 +281,7 @@ class TestDataSurvivesAndTheRollbackRestoresTheCatalogue:
 
             c.execute("DELETE FROM schema_migrations WHERE version IN (22, 23, 24)")
             c.commit()
-            assert migrate.migrate(c) == (22, 23, 24)
+            assert migrate.migrate(c, tuple(m for m in all_migrations if m.version <= 24)) == (22, 23, 24)
             c.commit()
             assert diff(snap24, catalogue_snapshot(c)) == {}, "re-applying does not reproduce the state after 0024"
             assert data_digest(c, columns_21) == digest_21
@@ -300,7 +300,10 @@ class TestDataSurvivesAndTheRollbackRestoresTheCatalogue:
             migrate.migrate(c)
             c.commit()
             assert not c.execute("SELECT has_table_privilege('clinical_app', 'samples', 'SELECT')").fetchone()[0]
-            c.execute(rollback_24)  # 0024 sits on top of 0023: it is rolled back first (the reverse order of the migrations)
+            c.execute(
+                (ROLLBACKS / "0025_platform_credential_verifier_and_onboarding_audit.rollback.sql").read_text(encoding="utf-8")
+            )  # 0025 sits on top of 0024: it is rolled back first
+            c.execute(rollback_24)  # 0024 sits on top of 0023: it is rolled back next (the reverse order of the migrations)
             c.execute(rollback_23)
             c.commit()
             assert c.execute("SELECT has_table_privilege('clinical_app', 'samples', 'SELECT')").fetchone()[0]

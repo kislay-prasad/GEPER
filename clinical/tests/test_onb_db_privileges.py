@@ -37,6 +37,15 @@ from clinical.tests.verify_data11_support import (  # noqa: F401  (fixtures and 
 # ruff: noqa: F811
 
 PLATFORM_FUNCTIONS = {
+    # ONB-41 (migration 0025): the credential verifier (password, activation code, backup codes, counters, single-use marks)
+    "platform_cred_password_check(text,text,timestamp with time zone)",
+    "platform_cred_activation_check(text,text,timestamp with time zone)",
+    "platform_cred_current_password_ok(text)",
+    "platform_cred_step_up_secret(timestamp with time zone)",
+    "platform_cred_bump_failure(uuid,integer,timestamp with time zone)",
+    "platform_cred_spend_totp_step(uuid,bigint)",
+    "platform_cred_consume_backup_code(uuid,text)",
+    "platform_cred_mark_verified(uuid)",
     "platform_operator_is_bound()",  # WP1b: the predicate of the platform read policies (migration 0024 amended); EXECUTE for clinical_platform only
     "platform_bind_session(bytea)",
     "platform_session_touch(bytea)",
@@ -80,6 +89,8 @@ INTERNAL_FUNCTIONS = {  # nobody holds EXECUTE: helpers, the maintenance purge, 
     "_invitation_expire_stale(uuid,text)",
     "_organisation_apply_patch(uuid,jsonb,text[],text,uuid,timestamp with time zone)",
     "purge_operator_binding()",
+    "_platform_bcrypt_matches(text,text)",  # ONB-41 (0025): the one bcrypt comparison; only the definer functions call it
+    "_platform_equalise(text)",  # ONB-41 (0025): the equalising bcrypt operation of an unknown / locked / code-less case
     "sessions_require_active_organisation()",
     "organisations_maintain()",
     "role_assignments_no_self_approver()",
@@ -91,20 +102,13 @@ PLATFORM_SELECT = {
     "organisations",
     "audit_log",
     "staff_invitations",
-    "platform_operators",
-    "platform_operator_backup_codes",
+    "platform_operators",  # COLUMN reach only since 0025 (never password_hash, totp_secret, activation_code_hash)
     "schema_migrations",
 }
-PLATFORM_UPDATE = {"platform_operators", "platform_operator_backup_codes"}
+PLATFORM_UPDATE: set = set()  # ONB-41 (0025): the platform role writes NOTHING directly; the counters and marks are definer functions
 PLATFORM_UPDATE_COLUMNS = {
-    "platform_operators": {
-        "failed_login_attempts",
-        "locked_until",
-        "auth_verified_at",
-        "totp_last_used_step",
-        "updated_at",
-    },
-    "platform_operator_backup_codes": {"used_at"},
+    "platform_operators": set(),
+    "platform_operator_backup_codes": set(),
 }
 TABLE_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
 
@@ -234,12 +238,9 @@ class TestThePlatformRoleHoldsNothingOnTenantData:
             for p in TABLE_PRIVILEGES
             if conn.execute("SELECT has_table_privilege(%s, %s, %s)", (PLATFORM, f"public.{t}", p)).fetchone()[0]
         }
-        # table-wide SELECT only where every column is meant to be readable: the operator tables (the platform verifies operator credentials)
-        # and the history. On organisations, audit_log and staff_invitations the reach is a COLUMN list, so a column added later is NOT readable.
-        assert table_level == {
-            ("platform_operators", "SELECT"),
-            ("schema_migrations", "SELECT"),
-        }, table_level
+        # table-wide SELECT only on the history (ONB-41, 0025: platform_operators is a COLUMN list now, so a credential column added later is NOT
+        # readable). On organisations, audit_log, staff_invitations and platform_operators the reach is a COLUMN list.
+        assert table_level == {("schema_migrations", "SELECT")}, table_level
 
     def test_the_column_level_reach_is_the_documented_one(self, world):
         conn = world.conn
@@ -262,6 +263,8 @@ class TestThePlatformRoleHoldsNothingOnTenantData:
                 "revoked_by_user",
             },
             "organisations": set(),
+            "platform_operators": {"password_hash", "totp_secret", "activation_code_hash"},  # ONB-41 (0025)
+            "platform_operator_backup_codes": {"code_id", "operator_id", "code_hash", "created_at", "used_at"},  # ONB-41 (0025)
         }.items():
             for column in hidden:
                 assert not conn.execute(
@@ -517,10 +520,10 @@ class TestTheNewFunctionsHaveExactlyTheDesignedExecuteGrants:
         new = created_here - existing_before_0024
         assert new == NEW_FUNCTIONS, new ^ NEW_FUNCTIONS
         assert (
-            len(PLATFORM_FUNCTIONS) == 22  # 21 + the WP1b read-policy predicate
+            len(PLATFORM_FUNCTIONS) == 30  # 21 + the WP1b read-policy predicate + the 8 ONB-41 credential functions (0025)
             and len(TENANT_FUNCTIONS) == 5
             and len(AUTH_FUNCTIONS) == 3
-            and len(INTERNAL_FUNCTIONS) == 10
+            and len(INTERNAL_FUNCTIONS) == 12
         )
 
     def test_each_new_function_is_executable_by_exactly_its_designed_role_and_public_holds_none(self, world):

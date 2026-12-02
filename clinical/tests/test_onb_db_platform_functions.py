@@ -39,6 +39,8 @@ NOT_BOUND = "this transaction is not bound to a platform operator"
 # every platform function, classified. BOUND_REQUIRED: the actor is the bound operator, an unbound call is 42501. UNBOUND_BY_DESIGN: no operator exists
 # or is yet bound when it is called (they authenticate by their own rules, below).
 BOUND_REQUIRED = {
+    "platform_cred_current_password_ok": ("'x'",),  # ONB-41 (0025): the BOUND operator's own current password
+    "platform_cred_step_up_secret": ("now()",),  # ONB-41 (0025): the BOUND operator's encrypted authenticator secret
     "platform_operator_change_password": ("'$2b$04$' || repeat('x', 53)", "NULL::uuid"),
     "platform_operator_propose": ("'new@p.test'", "'New'", "'operator'", "repeat('h', 30)", "now() + interval '1 hour'"),
     "platform_operator_approve": ("gen_random_uuid()",),
@@ -57,6 +59,14 @@ BOUND_REQUIRED = {
     "platform_rotate_invitation": ("gen_random_uuid()", "decode(repeat('cd', 32), 'hex')", "now() + interval '1 hour'"),
 }  # fmt: skip
 UNBOUND_BY_DESIGN = {
+    # ONB-41 (0025): the credential verifier. Every one is called BEFORE a session exists (login, activation) or acts on a named operator by the
+    # single-use rules; none returns a hash (tests in test_onb41_credential_verifier.py).
+    "platform_cred_password_check",
+    "platform_cred_activation_check",
+    "platform_cred_bump_failure",
+    "platform_cred_spend_totp_step",
+    "platform_cred_consume_backup_code",
+    "platform_cred_mark_verified",
     "platform_bind_session",  # it IS the binder
     "platform_session_touch",  # by token hash: the caller has no operator yet when it refreshes
     "platform_session_end",  # by token hash (logout)
@@ -389,7 +399,7 @@ class TestOperatorAdminActsAreRefusedToAPlainOperator:
 def _mark(connection, operator):
     """What the platform does after verifying a credential: the fresh, single-use verification mark (its own column UPDATE)."""
     return run(
-        connection, "UPDATE public.platform_operators SET auth_verified_at = now() WHERE operator_id = %s", (operator,)
+        connection, "SELECT public.platform_cred_mark_verified(%s)", (operator,)
     )
 
 

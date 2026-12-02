@@ -243,38 +243,39 @@ def world_token(world):
 
 
 class TestWhatStaysReadableWithoutABindingAndWhy:
-    """THE DOCUMENTED RESIDUAL, PINNED. The operator row is read BEFORE any session exists (login, activation, the failure counters, the single-use
-    second-factor step), so nothing can be bound yet; `schema_migrations` is read by the unauthenticated /readyz probe. Tying either to the binding would
-    make the platform service unable to log anyone in or to report readiness. If a later migration moves the credential check into definer functions, THIS
-    class must be turned into its opposite on purpose."""
+    """ONB-41 (migration 0025) TURNED THE 0024 RESIDUAL INTO ITS OPPOSITE, ON PURPOSE. The operator row is still readable before any session exists (login
+    looks the operator up), but ONLY in the columns that are not credentials; the three credential columns and the backup-code table are unreadable and the
+    counters are unwritable for the platform role, whatever the binding. `schema_migrations` stays readable by the unauthenticated /readyz probe."""
 
-    def test_unbound_the_operator_tables_and_the_migration_history_are_readable(self, world, ops):
+    def test_unbound_the_operator_row_is_readable_without_its_credentials_and_the_migration_history_is_readable(self, world, ops):
         with platform_conn() as c:
             assert _count(c, "SELECT count(*) FROM public.platform_operators") >= 3
-            assert _count(c, "SELECT count(*) FROM public.schema_migrations") >= 24
-            assert (
-                run(
-                    c, "SELECT password_hash, totp_secret, activation_code_hash FROM public.platform_operators LIMIT 1"
-                )[0]
-                == "ok"
-            )
-            assert run(c, "SELECT count(*) FROM public.platform_operator_backup_codes")[0] == "ok"
-
-    def test_unbound_the_only_updates_are_the_five_counters_and_the_backup_code_mark(self, world, ops):
-        with platform_conn() as c:
-            assert (
-                run(
-                    c, "UPDATE public.platform_operators SET failed_login_attempts = failed_login_attempts WHERE false"
-                )[0]
-                == "ok"
-            )
+            assert _count(c, "SELECT count(*) FROM public.schema_migrations") >= 25
+            assert run(c, "SELECT email, status, locked_until, activation_code_set FROM public.platform_operators LIMIT 1")[0] == "ok"
             for sql in (
-                "UPDATE public.platform_operators SET role = 'operator_admin'",
-                "UPDATE public.platform_operators SET password_hash = 'x'",
-                "UPDATE public.platform_operators SET status = 'active'",
+                "SELECT password_hash FROM public.platform_operators LIMIT 1",
+                "SELECT totp_secret FROM public.platform_operators LIMIT 1",
+                "SELECT activation_code_hash FROM public.platform_operators LIMIT 1",
+                "SELECT * FROM public.platform_operators LIMIT 1",
+                "SELECT count(*) FROM public.platform_operator_backup_codes",
             ):
                 got = run(c, sql)
                 assert got[0] == "err" and got[1] == "42501", (sql, got)
+                c.rollback()
+
+    def test_unbound_the_platform_role_can_update_nothing_on_the_operator_tables(self, world, ops):
+        with platform_conn() as c:
+            for sql in (
+                "UPDATE public.platform_operators SET failed_login_attempts = failed_login_attempts WHERE false",
+                "UPDATE public.platform_operators SET auth_verified_at = now()",
+                "UPDATE public.platform_operators SET role = 'operator_admin'",
+                "UPDATE public.platform_operators SET password_hash = 'x'",
+                "UPDATE public.platform_operators SET status = 'active'",
+                "UPDATE public.platform_operator_backup_codes SET used_at = now()",
+            ):
+                got = run(c, sql)
+                assert got[0] == "err" and got[1] == "42501", (sql, got)
+                c.rollback()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════

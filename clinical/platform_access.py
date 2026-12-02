@@ -327,6 +327,14 @@ def new_invitation_token() -> Tuple[str, bytes]:
     return encode_token(raw), token_hash(raw)
 
 
+def _db_secret(value: Any) -> str:
+    """A credential as the bind parameter of a database-side comparison. A text parameter cannot hold NUL (and bcrypt never accepted one): such a value
+    can match nothing, so it is replaced by a string no stored hash was made from. A non-string is the same."""
+    if not isinstance(value, str) or "\x00" in value:
+        return "\ufffd-not-a-credential"
+    return value
+
+
 def _email_key(email: str) -> str:
     return email.strip().lower()
 
@@ -393,7 +401,7 @@ _AUDIT_SELECT = (
 _OPERATOR_SELECT = (
     "SELECT o.operator_id, o.email, o.display_name, o.role, o.status, o.created_at, o.bootstrap_origin, o.created_by, o.approved_by, o.approved_at, "
     "o.disabled_at, o.disabled_reason, (o.totp_enrolled_at IS NOT NULL) AS second_factor_enrolled, o.locked_until, "
-    "(o.activation_code_hash IS NOT NULL AND o.activation_code_expires_at > now()) AS activation_code_open "
+    "(o.activation_code_set AND o.activation_code_expires_at > now()) AS activation_code_open "
     "FROM platform_operators o "
 )
 
@@ -542,11 +550,10 @@ class PlatformAccess:
     # ── failure accounting and the second factor ────────────────────────────────────────────────────────────────────────────────
 
     def _bump(self, operator_id: uuid.UUID) -> None:
+        # ONB-41 (migration 0025): the counter is written by a definer function; this role holds no UPDATE on the column
         self._exec(
-            "UPDATE platform_operators SET failed_login_attempts = failed_login_attempts + 1, "
-            "    locked_until = CASE WHEN failed_login_attempts + 1 >= %s THEN %s ELSE locked_until END, updated_at = now() "
-            "WHERE operator_id = %s",
-            (MAX_FAILED_LOGIN_ATTEMPTS, self._now() + _dt.timedelta(minutes=LOCKOUT_MINUTES), operator_id),
+            "SELECT platform_cred_bump_failure(%s, %s, %s)",
+            (operator_id, MAX_FAILED_LOGIN_ATTEMPTS, self._now() + _dt.timedelta(minutes=LOCKOUT_MINUTES)),
         )
 
     def _audit_failure(self, operator_id: Optional[uuid.UUID], reason: str, ip: Optional[str]) -> None:
@@ -562,20 +569,9 @@ class PlatformAccess:
         self._conn.commit()
         return PlatformAuthenticationError()
 
-    def _equalise(self, password: str) -> None:
-        """Spend one bcrypt verification so an unknown operator costs what a wrong password costs; the result is discarded."""
-        self._hasher.verify(password, _dummy_hash_for(self._hasher))
-
     def _spend_step(self, operator_id: uuid.UUID, step: int) -> bool:
         """Compare-and-set of the single-use rule (RFC 6238 5.2): the step is accepted only if newer than the last one accepted FOR THIS OPERATOR."""
-        return (
-            self._rowcount(
-                "UPDATE platform_operators SET totp_last_used_step = %s, updated_at = now() "
-                "WHERE operator_id = %s AND (totp_last_used_step IS NULL OR totp_last_used_step < %s)",
-                (step, operator_id, step),
-            )
-            == 1
-        )
+        return bool(self._value("SELECT platform_cred_spend_totp_step(%s, %s)", (operator_id, step)))
 
     def _totp_step(self, secret_enc: str, code: Optional[str]) -> Optional[int]:
         """The step an authenticator code belongs to, or None. A missing key RAISES `ConfigurationError` (an operator fault, never counted against an
@@ -596,40 +592,17 @@ class PlatformAccess:
             return self._spend_step(operator_id, step)
         if not code or not isinstance(code, str):
             return False
-        rows = self._dicts(
-            "SELECT code_id, code_hash FROM platform_operator_backup_codes WHERE operator_id = %s AND used_at IS NULL ORDER BY created_at",
-            (operator_id,),
-        )
-        matched: Optional[uuid.UUID] = None
-        for row in rows:
-            if self._hasher.verify(code, row["code_hash"]) and matched is None:
-                matched = row["code_id"]
-        if not rows:
-            self._equalise(code)
-        if matched is None:
-            return False
-        return (
-            self._rowcount(
-                "UPDATE platform_operator_backup_codes SET used_at = now() WHERE code_id = %s AND used_at IS NULL",
-                (matched,),
-            )
-            == 1
-        )
+        # ONB-41 (migration 0025): the database compares every unused backup code (the same work whichever matches) and consumes the match
+        return bool(self._value("SELECT platform_cred_consume_backup_code(%s, %s)", (operator_id, _db_secret(code))))
 
     def _step_up(self, op: PlatformSession, code: Optional[str]) -> None:
         """A FRESH authenticator code for a sensitive act. Missing / wrong / replayed / account locked -> `PlatformStepUpError` (one text); a wrong
         code is counted toward the lockout and COMMITTED before the error (the surrounding transaction would otherwise discard the count)."""
         self._bound(op)
-        row = self._one(
-            "SELECT totp_secret, locked_until FROM platform_operators WHERE operator_id = %s AND status = 'active'",
-            (op.operator_id,),
-        )
-        if row is None or row[0] is None:
+        secret_enc = self._value("SELECT platform_cred_step_up_secret(%s)", (self._now(),))
+        if secret_enc is None:  # not active, not enrolled or locked
             raise PlatformStepUpError()
-        locked_until = row[1]
-        if locked_until is not None and locked_until > self._now():
-            raise PlatformStepUpError()
-        step = self._totp_step(row[0], code)
+        step = self._totp_step(secret_enc, code)
         if step is None:
             self._bump(op.operator_id)
             raise self._commit_then(PlatformStepUpError())
@@ -641,10 +614,7 @@ class PlatformAccess:
     def _mint(self, operator_id: uuid.UUID, ip: Optional[str], user_agent: Optional[str]) -> IssuedSession:
         """Mark this operator freshly verified (the database refuses to mint without that single-use mark), mint, and return the raw token ONCE."""
         raw = new_token()
-        self._exec(
-            "UPDATE platform_operators SET auth_verified_at = now(), updated_at = now() WHERE operator_id = %s",
-            (operator_id,),
-        )
+        self._exec("SELECT platform_cred_mark_verified(%s)", (operator_id,))
         session_id = self._value(
             "SELECT platform_mint_session(%s, %s, %s, %s, %s::inet, %s)",
             (
@@ -659,15 +629,6 @@ class PlatformAccess:
         if session_id is None:
             raise PlatformAuthenticationError()
         return IssuedSession(token=encode_token(raw), session_id=session_id, operator_id=operator_id)
-
-    def _operator_by_email(self, email: str) -> Optional[Dict[str, Any]]:
-        rows = self._dicts(
-            "SELECT operator_id, email, role, status, password_hash, totp_secret, failed_login_attempts, locked_until, bootstrap_origin, "
-            "       approved_by, activation_code_hash, activation_code_expires_at "
-            "FROM platform_operators WHERE email = %s",
-            (_email_key(email),),
-        )
-        return rows[0] if rows else None
 
     # ── login ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -689,25 +650,28 @@ class PlatformAccess:
         """
         self._conn.rollback()
         try:
-            row = self._operator_by_email(email) if isinstance(email, str) else None
+            # ONB-41 (migration 0025): the database verifies the password (one bcrypt comparison on every path) and hands back facts, never a hash;
+            # the ENCRYPTED authenticator secret is released only for a verified password on an active, unlocked operator
+            rows = self._dicts(
+                "SELECT * FROM platform_cred_password_check(%s, %s, %s)",
+                (_email_key(email) if isinstance(email, str) else "", _db_secret(password), self._now()),
+            )
+            row = rows[0] if rows else None
             if row is None:
-                self._equalise(password)
                 raise self._refusal("invalid_credentials", None, ip)
             operator_id = row["operator_id"]
             locked = row["locked_until"]
             if locked is not None and locked > self._now():
-                self._equalise(password)
                 raise self._refusal("locked", operator_id, ip)
-            if not row["password_hash"]:
-                self._equalise(password)
+            if not row["has_password"]:
                 raise self._refusal("operator_not_active", operator_id, ip)
-            if not self._hasher.verify(password, row["password_hash"]):
+            if not row["password_ok"]:
                 raise self._refusal("invalid_credentials", operator_id, ip, count=True)
             if row["status"] == "disabled":
                 raise self._refusal("operator_disabled", operator_id, ip)
             if row["status"] != "active":
                 raise self._refusal("operator_not_active", operator_id, ip)
-            if row["totp_secret"] is None:
+            if not row["second_factor_enrolled"] or row["totp_secret"] is None:
                 self._audit_failure(operator_id, "second_factor_enrolment_required", ip)
                 self._conn.commit()
                 raise PlatformSecondFactorEnrolmentRequiredError()
@@ -739,23 +703,19 @@ class PlatformAccess:
     def _activation_candidate(self, email: str, code: str, ip: Optional[str]) -> Dict[str, Any]:
         """Verify the activation code of the operator named by `email`. Every failure is the one generic refusal, counted toward the lockout when
         the code was wrong; an unknown address costs the same one bcrypt verification."""
-        row = self._operator_by_email(email) if isinstance(email, str) else None
+        # ONB-41 (migration 0025): eligibility (not locked, activatable status, a live code) and the bcrypt comparison are the database's; one
+        # comparison on every path. `fingerprint` (SHA-256 of the stored hash) is what the sealed enrolment ticket binds to.
+        rows = self._dicts(
+            "SELECT * FROM platform_cred_activation_check(%s, %s, %s)",
+            (_email_key(email) if isinstance(email, str) else "", _db_secret(code), self._now()),
+        )
+        row = rows[0] if rows else None
         if row is None:
-            self._equalise(code)
             raise self._refusal("activation_failed", None, ip)
-        operator_id = row["operator_id"]
-        locked = row["locked_until"]
-        now = self._now()
-        activatable = (
-            row["status"] == "pending_activation" and (row["bootstrap_origin"] or row["approved_by"] is not None)
-        ) or (row["status"] == "active" and row["totp_secret"] is None)
-        stored = row["activation_code_hash"]
-        expires = row["activation_code_expires_at"]
-        if (locked is not None and locked > now) or not activatable or not stored or expires is None or expires <= now:
-            self._equalise(code)
-            raise self._refusal("activation_failed", operator_id, ip)
-        if not self._hasher.verify(code, stored):
-            raise self._refusal("activation_failed", operator_id, ip, count=True)
+        if not row["eligible"]:
+            raise self._refusal("activation_failed", row["operator_id"], ip)
+        if not row["code_ok"]:
+            raise self._refusal("activation_failed", row["operator_id"], ip, count=True)
         return row
 
     def _check_new_password(self, password: str, email: str) -> None:
@@ -783,7 +743,7 @@ class PlatformAccess:
                         "o": str(row["operator_id"]),
                         "s": secret,
                         "b": codes,
-                        "c": hashlib.sha256(row["activation_code_hash"].encode("utf-8")).hexdigest(),
+                        "c": row["fingerprint"],
                         "x": (self._now() + _dt.timedelta(minutes=ENROLMENT_TICKET_MINUTES)).isoformat(),
                     },
                     separators=(",", ":"),
@@ -822,7 +782,7 @@ class PlatformAccess:
                 valid = (
                     payload["v"] == 1
                     and payload["o"] == str(operator_id)
-                    and payload["c"] == hashlib.sha256(row["activation_code_hash"].encode("utf-8")).hexdigest()
+                    and payload["c"] == row["fingerprint"]
                     and _dt.datetime.fromisoformat(payload["x"]) > self._now()
                     and isinstance(secret, str)
                     and isinstance(backup_codes, list)
@@ -845,10 +805,7 @@ class PlatformAccess:
             if step is None:
                 raise self._refusal("activation_failed", operator_id, ip, count=True)
             # the database refuses to activate unless this operator was JUST verified (the activation code and the first authenticator code)
-            self._exec(
-                "UPDATE platform_operators SET auth_verified_at = now(), updated_at = now() WHERE operator_id = %s",
-                (operator_id,),
-            )
+            self._exec("SELECT platform_cred_mark_verified(%s)", (operator_id,))
             self._exec(
                 "SELECT platform_operator_activate(%s, %s, %s, %s, %s::text[], %s::inet)",
                 (
@@ -922,13 +879,13 @@ class PlatformAccess:
         """The operator's own new password (AUTH-14 policy). Every OTHER session of theirs ends; this one continues. A wrong current password is
         counted toward the lockout. Returns how many sessions ended."""
         self._bound(op)
-        row = self._one("SELECT password_hash, email FROM platform_operators WHERE operator_id = %s", (op.operator_id,))
-        if row is None or not row[0]:
+        row = self._one("SELECT email FROM platform_operators WHERE operator_id = %s", (op.operator_id,))
+        if row is None:
             raise PlatformAuthenticationError()
-        if not self._hasher.verify(current_password, row[0]):
+        if not self._value("SELECT platform_cred_current_password_ok(%s)", (_db_secret(current_password),)):
             self._bump(op.operator_id)
             raise self._commit_then(PlatformNotAllowedError("invalid_current_password"))
-        self._check_new_password(new_password, row[1])
+        self._check_new_password(new_password, row[0])
         if new_password == current_password:
             raise PlatformInvalidError("password_unchanged")
         ended = self._value(

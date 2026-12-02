@@ -75,7 +75,7 @@ def run_log(world):
             ids.append(got[1][0][0])
         c.commit()
         for op in ids:
-            run(c, "UPDATE public.platform_operators SET auth_verified_at = now() WHERE operator_id = %s", (op,))
+            run(c, "SELECT public.platform_cred_mark_verified(%s)", (op,))
             assert (
                 run(
                     c,
@@ -91,7 +91,7 @@ def run_log(world):
         raw, digest_ = tokens()
         markers += [raw.hex(), digest_.hex()]
         with platform_conn() as c:
-            run(c, "UPDATE public.platform_operators SET auth_verified_at = now() WHERE operator_id = %s", (op,))
+            run(c, "SELECT public.platform_cred_mark_verified(%s)", (op,))
             assert (
                 run(
                     c,
@@ -197,7 +197,7 @@ def run_log(world):
         )
         c.commit()
     with platform_conn() as c:
-        run(c, "UPDATE public.platform_operators SET auth_verified_at = now() WHERE operator_id = %s", (x,))
+        run(c, "SELECT public.platform_cred_mark_verified(%s)", (x,))
         assert (
             run(
                 c,

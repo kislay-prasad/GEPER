@@ -8,6 +8,8 @@ Evidence files (session scratchpad `verify2/`, outside the repository): `FIN_E.m
 
 ## 0. FINAL FREEZE UPDATE (2026-11-30 (3)): read this first; it supersedes the counts and the ONB-49 / ONB-87 rows below
 
+**Follow-up 2026-12-02:** the Stage 1 reconciliation and the execution plan for the directed work (ONB-41, ONB-51, ONB-64) are in `docs/review/REMAINING_GAPS_EXECUTION_PLAN.md`; no status in this report changed.
+
 Sections 1 onward describe the state at the START of the freeze (HEAD d8589b5, work uncommitted); where they differ from this section, this section governs.
 
 Base: `master` = `d8589b54bc38b433f668c14f6bdc3e0ff8cc118c`. The founder's freeze order authorised the final commit and push once four checks pass; this section records them. Done by one engineer in this session; **no independent verifier was used, and nothing here is claimed as independently verified.**

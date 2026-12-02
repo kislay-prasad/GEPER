@@ -49,9 +49,10 @@ WHAT IS NOT HERE:
   * NO NEW `_create_system_session` CALL SITE. The four stay four. Sessions
     here are minted only by `login` / `patient_login`, which authenticate
     first.
-  * NO CSRF TOKEN, NO ORIGIN CHECK, NO CORS. `SameSite=Strict` below is the
-    control this wave ships; an Origin check needs a ruling on the portal's
-    origin that does not exist. Stated so the absence is read as a gap with a
+  * NO CSRF TOKEN, NO CORS. (ONB-64: a state-changing request carrying a cross-site Origin / Sec-Fetch-Site is refused by
+    `clinical.origin_guard.require_same_origin`, an application-level dependency on the app.) `SameSite=Strict` below is the
+    primary control; the Origin check above is defence in depth.
+    Stated so the absence is read as a gap with a
     reason, not as a box someone ticked.
 """
 

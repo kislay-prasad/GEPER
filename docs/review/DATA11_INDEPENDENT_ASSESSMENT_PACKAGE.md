@@ -256,7 +256,7 @@ SELECT has_schema_privilege(r, 'clinical_private', 'USAGE') FROM unnest(ARRAY['c
 
 ## 8. File inventory (SHA-256)
 
-**The hashes in the tables below were RE-MEASURED at 2026-12-02T21:33Z (WP13, final package refresh, after the final freeze changes of 17.11; a script computed SHA-256 over the file bytes and wrote the values, nothing was typed by hand; the previous measurement was WP7's at 2026-11-29T16:37Z); the values W5 measured at 2026-11-29T05:34:49Z are kept in section 8a for every file whose hash differs from them.** Re-compute at the final freeze. A locally computed hash is an integrity check of what was measured, not authentication of the publisher. `clinical/schema.sql`, `clinical/data_access.py` and the other shared files are edited by other workers: re-hash before relying on a value.
+**The hashes in the tables below were RE-MEASURED at 2026-12-02T21:51Z (WP13, final package refresh, after the final freeze changes of 17.11; a script computed SHA-256 over the file bytes and wrote the values, nothing was typed by hand; the previous measurement was WP7's at 2026-11-29T16:37Z); the values W5 measured at 2026-11-29T05:34:49Z are kept in section 8a for every file whose hash differs from them.** Re-compute at the final freeze. A locally computed hash is an integrity check of what was measured, not authentication of the publisher. `clinical/schema.sql`, `clinical/data_access.py` and the other shared files are edited by other workers: re-hash before relying on a value.
 
 **Migrations**
 
@@ -305,12 +305,12 @@ SELECT has_schema_privilege(r, 'clinical_private', 'USAGE') FROM unnest(ARRAY['c
 | `3089c9de6511a0d5d0e44a7510ef4856bef176e66458f90e1b9f990de9fec34d` | `clinical/session_tokens.py` |
 | `35ab33bad7b4f6c697a128f8121f843c2d77cd74d2107e1b54f5fae4dac47c8d` | `clinical/tenancy.py` |
 | `b1143f28e628570c7ef21920b0fd38b9565326fb6c48aa8a563d55385c2a6f3b` | `clinical/data_access.py` |
-| `53eabd08bbc761970fcb80f7303eeb6cc39eec4c278d82a522aacb732b3aa4b4` | `clinical/auth_endpoints.py` |
+| `7a0c8c2ce18f673c37a68680e96bbc25e03df1397037eba8c28ec5ce8e627cbd` | `clinical/auth_endpoints.py` |
 | `e53d29bd83cc6220baef83f26e20d9b2a4bc5fd166f00dc3a5cc47fa76d2adc1` | `clinical/credential_endpoints.py` |
 | `3f69021310584255ac0a4d5ae658c251a502d3432599adfc7d5a1aff9e00bec4` | `clinical/endpoints.py` |
 | `77d6a80d4ea753e0513e44ea18436f167a5ed481ef26d00d272305f5557fe581` | `clinical/admin_endpoints.py` |
 | `bdd408012a87ee31d253cc69b3399c9925185efc2ec4f3ddf154b15e036e40e2` | `clinical/portal_endpoints.py` |
-| `723270a9eb119ac24e0a990bef314208bbdb4235a8eefa079039fdaa2e3df9a1` | `clinical/app.py` |
+| `2da9a483ebdffe1940167430f303b81d609c80f1f4066af64f66fe057b5d5dcb` | `clinical/app.py` |
 | `958c0d79ef91b6b4d95a47f49ef3ec5b6ca4ad8eabb15425695a6fc67f912a6d` | `clinical/provision.py` |
 | `69782c77c2f9f2a336edabd1313a232958e49cea017b26dd1d3f48c4cba93ff0` | `clinical/maintenance.py` |
 | `345cb07df8559d00178011644ede4cfca6537bde1347b0cad8db5beeaf2e1638` | `clinical/migrate.py` |
@@ -371,17 +371,17 @@ SELECT has_schema_privilege(r, 'clinical_private', 'USAGE') FROM unnest(ARRAY['c
 
 ### 8a. Files whose hash differs from the W5 measurement of 2026-11-29T05:34:49Z
 
-30 of the 76 hashed files of section 8 differ from the W5 measurement of 2026-11-29T05:34:49Z (re-measured at 2026-12-02T21:33Z). **No migration or rollback of 0012 to 0023 is among them; neither are the 0024 migration and rollback (they did not exist at W5), which are listed in section 8 only.** Causes, as far as they are established: `clinical/schema.sql` gained the 0024 block and stamp; the test files carry the **pins moved by 0024** (section 17.7) and other closure edits; the application sources (`tenancy.py`, `data_access.py`, `auth_endpoints.py`, `credential_endpoints.py`, `admin_endpoints.py`, `app.py`, `maintenance.py`, `bootstrap.py`) were edited by the onboarding work (organisation-aware login, invitations, the platform plane, the maintenance call for `purge_operator_binding`), **since the first 0024 write-up also by the final-freeze work of 17.11** (`data_access.py` and `admin_endpoints.py`: the Administrator-grant and reset-resend step-up; `test_w154_role_revocation.py`: its Administrator grants now send a real fresh code), and by other closure work; the documents were edited by the 0024 documentation pass (status notes; the DBA runbook's section 7f). **Each difference was NOT individually diffed against the W5 version here** (that version is not kept in the repository); an assessor who relies on a W5-era statement about `data_access.py` or another source must re-read the current file.
+30 of the 76 hashed files of section 8 differ from the W5 measurement of 2026-11-29T05:34:49Z (re-measured at 2026-12-02T21:51Z). **No migration or rollback of 0012 to 0023 is among them; neither are the 0024 migration and rollback (they did not exist at W5), which are listed in section 8 only.** Causes, as far as they are established: `clinical/schema.sql` gained the 0024 block and stamp; the test files carry the **pins moved by 0024** (section 17.7) and other closure edits; the application sources (`tenancy.py`, `data_access.py`, `auth_endpoints.py`, `credential_endpoints.py`, `admin_endpoints.py`, `app.py`, `maintenance.py`, `bootstrap.py`) were edited by the onboarding work (organisation-aware login, invitations, the platform plane, the maintenance call for `purge_operator_binding`), **since the first 0024 write-up also by the final-freeze work of 17.11** (`data_access.py` and `admin_endpoints.py`: the Administrator-grant and reset-resend step-up; `test_w154_role_revocation.py`: its Administrator grants now send a real fresh code), and by other closure work; the documents were edited by the 0024 documentation pass (status notes; the DBA runbook's section 7f). **Each difference was NOT individually diffed against the W5 version here** (that version is not kept in the repository); an assessor who relies on a W5-era statement about `data_access.py` or another source must re-read the current file.
 
-| File | SHA-256 at W5's measurement (2026-11-29T05:34:49Z) | SHA-256 now (2026-12-02T21:33Z) |
+| File | SHA-256 at W5's measurement (2026-11-29T05:34:49Z) | SHA-256 now (2026-12-02T21:51Z) |
 |---|---|---|
 | `clinical/schema.sql` | `3a10a9338a6a6ffbe19f0524b69d4a47aba6c1220afe6f91a8c0eda91aa93b7c` | `dc105eef4d2beda108c4f033e747d132cdec033555186b178bfa9705bbfd752c` |
 | `clinical/tenancy.py` | `27068473a69bce5945e985fb36b7c363e4acc64480a0d8b71b28235e3596b146` | `35ab33bad7b4f6c697a128f8121f843c2d77cd74d2107e1b54f5fae4dac47c8d` |
 | `clinical/data_access.py` | `5024a72a5b15c86efeb00afc3e4c291644951b67b7513d05264304632d1f3638` | `b1143f28e628570c7ef21920b0fd38b9565326fb6c48aa8a563d55385c2a6f3b` |
-| `clinical/auth_endpoints.py` | `5252efa3100a78b003071afd4dfa7175c3e8345a88778adaa06a2d03f13a7376` | `53eabd08bbc761970fcb80f7303eeb6cc39eec4c278d82a522aacb732b3aa4b4` |
+| `clinical/auth_endpoints.py` | `5252efa3100a78b003071afd4dfa7175c3e8345a88778adaa06a2d03f13a7376` | `7a0c8c2ce18f673c37a68680e96bbc25e03df1397037eba8c28ec5ce8e627cbd` |
 | `clinical/credential_endpoints.py` | `0b4bbf5b80b9f16a81083fc40add8ecae6c7ec1f0bedd95fed2d9293284e9580` | `e53d29bd83cc6220baef83f26e20d9b2a4bc5fd166f00dc3a5cc47fa76d2adc1` |
 | `clinical/admin_endpoints.py` | `5f576befec7a72f59b721b17dca89d7e0eba99c7a350959eb087719ad2782240` | `77d6a80d4ea753e0513e44ea18436f167a5ed481ef26d00d272305f5557fe581` |
-| `clinical/app.py` | `f0caf94ddfd16bb36f66e23a3b9e87de74c3b30003804f2bb0af71b463c83fc4` | `723270a9eb119ac24e0a990bef314208bbdb4235a8eefa079039fdaa2e3df9a1` |
+| `clinical/app.py` | `f0caf94ddfd16bb36f66e23a3b9e87de74c3b30003804f2bb0af71b463c83fc4` | `2da9a483ebdffe1940167430f303b81d609c80f1f4066af64f66fe057b5d5dcb` |
 | `clinical/maintenance.py` | `71f1802035111057a6dbb18fcdb945ece8f0982422e1f57e8ea11126a4a0be7b` | `69782c77c2f9f2a336edabd1313a232958e49cea017b26dd1d3f48c4cba93ff0` |
 | `clinical/bootstrap.py` | `39dd4a35c62c514052fb94da7f901fcbda094b7d632d8f47a5b2bf99424770ae` | `e0255d9e61746b9a1ee2a6f795adfb4e9bb7efa4b9559c7583fc033efb9d6b24` |
 | `clinical/tests/bound_roles.py` | `2b256c951ef22be35de5f55ebde573a0be40ded97af474637617d5a7658f3c6b` | `d5e26c45711cf4778d8b35c292a019aa4c2ce42114ee15e6ae8092ed83931c0c` |
@@ -406,7 +406,7 @@ SELECT has_schema_privilege(r, 'clinical_private', 'USAGE') FROM unnest(ARRAY['c
 | `docs/review/B11_BOUND_ROLE_SUITE_COVERAGE.md` | `8e326d44c8c4caf49a2348f132e6c510e6c15f1614b53fc4e3fe64d573192470` | `f56e181572f2dc65a9b9418bfaae51382d90c3b5de56dd9d54f49cd4b47febe2` |
 | `docs/DEPLOYMENT_SECURITY_HEADERS.md` | `689ad8f692c9fae4bb4eb461fabb02fbad79ea0c7611eda66218ca69e281231f` | `42d9c6e5027c779d9822137af4fd2aa82e03c86f0f9c745c2054cc0617bd2f09` |
 
-### 8b. Files added for 0024 and the final freeze (not part of the frozen package; hashes measured with `sha256sum`-equivalent SHA-256 over the file bytes at 2026-12-02T21:33Z)
+### 8b. Files added for 0024 and the final freeze (not part of the frozen package; hashes measured with `sha256sum`-equivalent SHA-256 over the file bytes at 2026-12-02T21:51Z)
 
 The files below are those that are **not** in the section 8 inventory and were added or re-created after the W5 measurement of 2026-11-29T05:34:49Z (taken from `git status --short --untracked-files=all` and the file creation time), grouped by purpose. It is not a hash of the whole repository: the other untracked files of `clinical/tests/` (older closure and stabilisation tests) are not listed and are not DATA-11 evidence.
 
@@ -507,7 +507,7 @@ The files below are those that are **not** in the section 8 inventory and were a
 |---|---|
 | `ca5c2c571a1df74f783920a4f607e96337013b367799c6bb590de2f351338f28` | `docs/onboarding/AUTHENTICATION_AND_ORGANISATION_RESOLUTION_FLOW.md` |
 | `938b535bd9001559542b0eb62e61a1e17c77c3b4bdeacb37f2cf98aa9f5a5a2a` | `docs/onboarding/COMPOSE_DEPLOYMENT_INSTRUCTIONS.md` |
-| `8f13c3419869bd9171fed0ff4aea9e26410f4e7c19e64a4690e1e894b1a7b14a` | `docs/onboarding/ENVIRONMENT_VARIABLES_AND_SECRETS.md` |
+| `9324c225fd0febea4b7850af158c1be743c735af85280006647e7fb4297b6ef5` | `docs/onboarding/ENVIRONMENT_VARIABLES_AND_SECRETS.md` |
 | `a746f3106428a0dabeffd33255d0e416ca8719d3fa8d885b62640d2eab597400` | `docs/onboarding/HOSPITAL_ADMINISTRATOR_GUIDE.md` |
 | `4080b35d492167e6b4406e3b9a6e12a74ae3ccc3a48b1d77f623f6cee1e6b580` | `docs/onboarding/HOSPITAL_ONBOARDING_RUNBOOK.md` |
 | `02349a13b7ca41fe037118f3e1119a4fcbda0f7fe9c3223e25a9602a62f0f127` | `docs/onboarding/MIGRATION_0024_ROLLBACK_AND_DBA_NOTES.md` |
@@ -517,7 +517,7 @@ The files below are those that are **not** in the section 8 inventory and were a
 | `648ecf3a7dcb547224dab4cd8db1b054d6216101f149a1be8688a72b8f5b8fa9` | `docs/onboarding/ROLE_AND_PERMISSION_MATRIX.md` |
 | `fdae88652313cd09a6421e1cc5abbb195b51b9e1f70fd1555e5efae6abb3a2c4` | `docs/onboarding/STAFF_ADMINISTRATION_API.md` |
 | `4a967ea72fae794088bd3d2a286d07e89687d1cf1f04903cbb013ac2667c75e6` | `docs/onboarding/TENANT_ISOLATION_EVIDENCE.md` |
-| `59747be65031be10e2892958f803280af23c19a153a70fa240d24095e42c1064` | `docs/onboarding/TENANT_PLANE_KNOWN_LIMITATIONS.md` |
+| `c88f67dfce579fbc59fc7bf28f01018eb9718465b088ce4a97862d32ebac1e0f` | `docs/onboarding/TENANT_PLANE_KNOWN_LIMITATIONS.md` |
 | `5b088544dae8946bfefcbf1905c9602115ce4ed25b6a03429cd334256555f555` | `docs/review/ONBOARDING_DESIGN.md` |
 | `551fb128abd23cecebf634172172ffb1376a65788fabc99f6b1c35c933436616` | `docs/review/C3_PROTECTED_TESTS_CI_EXCLUSIONS.md` |
 

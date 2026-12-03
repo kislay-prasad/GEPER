@@ -1,0 +1,10 @@
+/tmp/claude-0/-home-user-GEPER/8416f4ea-02fc-517a-b82d-6729309942d3/scratchpad/onb57/recon_vs_35b0c31.patch: OK
+TREE MATCHES MANIFEST
+FILE COUNT MATCHES MANIFEST
+--- second replay, 2026-12-03 (this task) ---
+Clean clone: git clone --no-checkout /home/user/GEPER NEW_DIR; git -C NEW_DIR checkout 35b0c31 -> HEAD 35b0c315648f6221e1d5a9f08205a055def093f0, tree 611c28d76d873b0f1aa03620c14770ba2641bf83, `git status --porcelain` 0 lines.
+Run from inside that clone: replay_from_patch.sh PATCH MANIFEST NEW_OUT (the three lines above are its output; the patch sha256 check printed OK).
+Manifest recomputed over NEW_OUT: (find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum = 567b739e9ba3570b3d4f3d0ac306390294db5461129f788a341aa9755ee34190
+sha256sum MANIFEST_0023_derived.sha256 = 567b739e9ba3570b3d4f3d0ac306390294db5461129f788a341aa9755ee34190 (equal)
+diff -rq NEW_OUT against the original scratchpad reconstruction: no output (identical).
+Patch size: 2230802 bytes; gzip -9 519152; xz -9 370500. Not committed.

@@ -288,13 +288,19 @@ def _clinical_database_is_reachable() -> None:
 
 
 @pytest.fixture(autouse=True)
-def _legacy_tenant_mode_unless_bound(request, monkeypatch):
+def _legacy_tenant_mode_unless_bound(request, _staff_mfa_is_off_unless_asked, monkeypatch):
     """
     DATA-11 cutover. The production default is BOUND: requests connect as `clinical_web` with a 256-bit session token, logins as
     `clinical_auth`, workers as `clinical_worker` (clinical/tenancy.py). The ~4,000 pre-cutover tests build sessions as UUIDs and run
     as the database owner, so they are pinned to the explicit legacy mode HERE, per test. A test carrying `@pytest.mark.bound_tenancy`
     runs on the production default; test_stab_data11_application_cutover.py is the end-to-end proof of that mode, with real logins
     for all five roles. A structural test fails if this fixture ever stops being the only place the suite selects legacy mode.
+
+    VF-25: `_staff_mfa_is_off_unless_asked` is requested BEFORE `monkeypatch` on purpose. This is the first autouse fixture that asks for
+    `monkeypatch`, so the order here fixes the order of both set-up and tear-down for every test: the MFA pin is set up first and
+    therefore torn down LAST, after the test's own `monkeypatch.undo()`. In the other order a test that does
+    `monkeypatch.setattr(data_access_module, <the pin>, True)` on top of the suite's OFF pin had its patch undone AFTER the pin and
+    wrote the OFF value back, leaving the policy OFF for whatever ran next (see docs/review/VF25_MFA_PIN_INVESTIGATION.md).
     """
     from clinical.tests import bound_roles
 
@@ -361,13 +367,19 @@ def _staff_mfa_is_off_unless_asked(request):
         # (the autouse tenant-mode fixture requests `monkeypatch` first) re-applies the pinned OFF value on its way out and would
         # otherwise leave it behind for the next test that expects the production state
         data_access_module._STAFF_MFA_MANDATORY = production_value
-        yield
+        try:
+            yield
+        finally:
+            data_access_module._STAFF_MFA_MANDATORY = production_value  # VF-25: whatever the test did, the next one starts from production
         return
     from clinical.tests import bound_roles
 
     if bound_roles.mfa_assist_for(request.node.nodeid, False):
         data_access_module._STAFF_MFA_MANDATORY = production_value  # same reason as above
-        yield  # W9, opt-in only (CLINICAL_TEST_BOUND_ROLES_MFA=1): the policy stays at its production default and the harness enrols the users
+        try:
+            yield  # W9, opt-in only (CLINICAL_TEST_BOUND_ROLES_MFA=1): the policy stays at its production default and the harness enrols the users
+        finally:
+            data_access_module._STAFF_MFA_MANDATORY = production_value  # VF-25: as above
         return
 
     # ITS OWN MonkeyPatch, not the test's: about ten older tests call `monkeypatch.undo()` to drop their own patches mid-test, which
@@ -378,6 +390,38 @@ def _staff_mfa_is_off_unless_asked(request):
         yield
     finally:
         pin.undo()
+        data_access_module._STAFF_MFA_MANDATORY = production_value  # VF-25: production after the test, not "what it was before this pin"
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    """
+    VF-25 PERMANENT GUARD. After every test's teardown (every function-scoped fixture finalised, `monkeypatch` included) the MFA pin
+    must hold its PRODUCTION value. If it does not, the pin is put back (so one leak is reported once, against the test that caused it,
+    and cannot corrupt the next test) and that test ERRORS at teardown, naming the value. `_staff_mfa_is_off_unless_asked` already
+    restores in every branch; this hook is what notices if anything ever defeats it (a fixture reordering, a new branch, a test that
+    writes the module global from another fixture). Proved to fire in test_vf25_mfa_pin_guard.py.
+    """
+    import sys
+
+    in_flight = None
+    try:
+        return (yield)
+    except BaseException as exc:  # noqa: BLE001 - a teardown error of the test itself is reported as it is; the pin is still checked below
+        in_flight = exc
+        raise
+    finally:
+        import clinical.data_access as data_access_module
+
+        found = data_access_module._STAFF_MFA_MANDATORY
+        if found is not _PRODUCTION_STAFF_MFA_MANDATORY:
+            data_access_module._STAFF_MFA_MANDATORY = _PRODUCTION_STAFF_MFA_MANDATORY
+            if in_flight is None and sys.exc_info()[0] is None:
+                pytest.fail(
+                    f"VF-25: {item.nodeid} left the staff MFA pin at {found!r} after teardown; the production value is "
+                    f"{_PRODUCTION_STAFF_MFA_MANDATORY!r}. The pin has been restored; the test (or a fixture) that wrote it must restore it.",
+                    pytrace=False,
+                )
 
 
 @pytest.fixture(scope="session", autouse=True)

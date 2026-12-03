@@ -41,3 +41,22 @@ Run 680 (id 47058835771, push of 22e66fd to c3-ps1-assembly-identity; the second
 - VF-06: docs/review/VF06_INDEPENDENT_REVIEW_PACKAGE.md (independent reviewer required; none named).
 - Still open on founder decisions: ONB-53, ONB-72, VF-26 (protected files untouched). VF-25 OPEN (cause unproven). ONB-55 FIXED AND VERIFIED.
 - NOT hospital-ready. Commits after 22e66fd are local only and not covered by a CI run.
+
+## Backlog closure (2026-12-03, local until the final push)
+
+Run 681 (push of cf36e31) failed only in the gitleaks job: two generic-api-key findings in `docs/review/evidence/onb59/publisher_metadata/facebook_esm2.json` line 1 (public Hugging Face Space names, a false positive). Fixed by removing the Space list (model sha, modelId, siblings and LFS digests preserved) and adding a `path:rule:line` entry to `.gitleaksignore` (the scan covers the full history, so a new commit alone cannot clear it).
+
+Classification:
+- DONE AND VERIFIED: VF-25 (root cause proved by mutation, fixed in test support, 12-test permanent guard); ONB-55, ONB-77, ONB-79, ONB-90; scipy dependency added (scipy==1.18.1, compatibility tested); Gitleaks false positive fixed (local full-history scan clean; CI confirmation is the final run).
+- FIXED BUT NOT VERIFIED: ONB-53 Option C (routes, step-up, floor; Clinical-approved floor pending); VF-06 (independent reviewer required, none named).
+- NOT VERIFIED: ONB-57 (derived reconstruction only, never the original; 20 of 42 hashes reclassified, 22 unverifiable); ONB-59 (six models verified with real weights; Evo2 not run: no GPU; synthetic-input validation is not clinical accuracy).
+- OPEN, awaiting independent assessment: ONB-41 (Option B), ONB-51 (restricted visibility), ONB-64 (Option B). Founder-decision rows ONB-72 (Option 1) and VF-26 (Option A) stay OPEN with decisions recorded.
+- Licences (docs/onboarding/MODEL_LICENCE_AND_PROVENANCE_FINDINGS.md): SpliceFormer UNCONFIRMED, RNA-FM weights licence CONFLICT; neither resolved by upstream evidence. 13 transformers advisories noted, not assessed.
+- BLOCKED BY EXTERNAL APPROVAL: evidence packages in `docs/review/external_packages/` (assessments of 0024/0025 and ONB-41/51/64, VF-06 reviewer, hospital DBA and staging, Clinical and Legal/Privacy). No approval, reviewer identity or original artifact is claimed.
+- NOT hospital-ready.
+
+### Local verification of the backlog-closure tree (scratch PostgreSQL, fresh clusters, FastAPI 0.141.1)
+- clinical/ full suite: PG 15 6720 passed, 2 skipped; PG 16 6720 passed, 2 skipped; PG 17 6720 passed, 2 skipped; 0 failed (the 2 skips need an unprivileged PostgreSQL server log; local-only). Includes the migration upgrade and rollback tests, ONB-53 (75 tests) and the VF-25 guard (12 tests).
+- geper/ (CI selection, 18 protected ids deselected): 5810 passed, 424 skipped (locally missing optional stack; CI skips fewer), 0 failed. kim_pipeline/: 1426 passed, 28 skipped. shared/: 43 passed. A first local clinical run showed 8 failures caused by my own environment error (an unrelated package install into the test venv); reverted and rerun clean, not a code defect.
+- ruff clean; mypy.ini 14 files and mypy-wide.ini 187 files clean; protected-file and allow-list guard tests 17 passed; gitleaks 8.30.1 full history: the previous allow-list reports 2 findings, the new one none; pip-audit on clinical/requirements.lock, clinical/requirements-dev.lock, geper/requirements.constraints.txt: no known vulnerabilities.
+- Not run locally: Docker-based and hospital-version PostgreSQL compatibility, GPU model runs. CI result for this tree is recorded only once the final run completes.

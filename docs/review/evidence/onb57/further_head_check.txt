@@ -1,0 +1,7 @@
+Checked 2026-12-03 after all fetches and before the documentation edit.
+HEAD cf36e31105196b5c22142ae2a66e31865fc6aaa7, HEAD^{tree} c5e8af2ac382082963867fd8486495ace0245ba8 (git rev-parse), no commit made by this task.
+The only change to .git by this task: refs/remotes/all/* (55 refs) and the objects they brought in. No branch, tag or HEAD was moved.
+The working tree was NOT clean when checked: 12 tracked files modified and 2 untracked paths besides logs/ that this task did not touch (another session is working in the same checkout):
+ M .gitleaksignore, clinical/admin_endpoints.py, clinical/data_access.py, clinical/tests/conftest.py, clinical/tests/test_w132_structural_guards.py, clinical/tests/test_w157_laboratory_reachability.py, docs/onboarding/ONB59_REAL_MODEL_VALIDATION.md, docs/onboarding/ROLE_AND_PERMISSION_MATRIX.md, docs/review/VF06_INDEPENDENT_REVIEW_PACKAGE.md, docs/review/evidence/onb59/publisher_metadata/facebook_esm2.json, geper/requirements-model-stack.lock, geper/requirements.txt
+ ?? clinical/tests/test_onb53_retention_policy_routes.py, docs/review/external_packages/
+At the start of this task `git status --short` showed only `?? logs/`; these appeared while this task was running. They are not part of the reconstruction work and were not edited, staged or reverted here.

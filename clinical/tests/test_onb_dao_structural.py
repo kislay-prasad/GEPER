@@ -408,6 +408,7 @@ class TestTheHooksAreInPlace:
             "contact_change",
             "administrator_grant",
             "privileged_invitation_resend",
+            "retention_policy_change",  # ONB-53 (option C), appended
         )
         body = ast.unparse(METHODS["login_resolving"])
         assert (
@@ -454,6 +455,7 @@ class TestWp9TheStepUpIsPairedWithItsAudit:
         "assign_role_confirmed",
         "revoke_role_confirmed",
         "update_organisation_profile",
+        "set_retention_policy_confirmed",  # ONB-53 (option C)
     }
 
     @staticmethod

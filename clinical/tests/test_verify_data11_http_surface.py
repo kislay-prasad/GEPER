@@ -483,6 +483,9 @@ class TestResponseHeaders:
         }
         allowed = [w for w in with_headers if w[1] in one_time_secret_routes and w[3] == ["cache-control"]]
         assert allowed, "the one-time-secret routes no longer carry Cache-Control: no-store (or this census no longer reaches them)"
+        # ONB-53 (option C): the retention PUT carries a fresh authenticator code and is registered with `NoEchoRoute`, whose 422 sets `Cache-Control: no-store` (the same
+        # header, only on that route's malformed-body answer; this census sends it a body of the wrong shape). Declared by name and status, never by wildcard.
+        allowed += [w for w in with_headers if w == ("PUT", "/admin/organisation/retention-policy", 422, ["cache-control"])]
         unexpected = [w for w in with_headers if w not in allowed]
         assert unexpected == [], (
             unexpected

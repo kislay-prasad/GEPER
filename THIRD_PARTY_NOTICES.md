@@ -96,14 +96,14 @@ going to include it -- exactly the scope gap this file exists to close.
 |---|---|---|---|---|---|
 | HyenaDNA | geper | Apache-2.0 | BSD-3-Clause | Yes | |
 | Evo 2 | geper | Apache-2.0 (composite) | Apache-2.0 | Yes | No CPU inference path; effectively unreachable in this CPU-only image (see the Dockerfile's own torch-CPU-wheel note) -- listed for completeness, not because it is expected to actually run here. |
-| RNA-FM | geper | MIT | Apache-2.0 | Yes | |
+| RNA-FM | geper | MIT (`ml4bio/RNA-FM` LICENSE; PyPI `rna-fm` 0.2.2 says MIT) | **CONFLICT, both permissive:** Apache-2.0 per the authors' HF card (`cuhkaih/rnafm`, the source GEPER downloads from first); no weight licence in the GitHub repository (its README labels RNA-FM "MIT" in a comparison table, ambiguous as to weights) | Yes (both candidate licences permit it; attribution required) | Not resolved upstream; see `docs/onboarding/MODEL_LICENCE_AND_PROVENANCE_FINDINGS.md`. |
 | ESM-2 | geper AND kim_pipeline (same model, two load sites, same licence) | MIT | MIT | Yes | |
 | AlphaMissense | geper (lookup-only; code unused) | Apache-2.0 (code, unused) | CC BY 4.0 | Yes | Catalogue file, not weights -- see section 3. |
 | MMSplice | geper | MIT | MIT | Yes | Bundled `.h5` weights, see section 3. |
 | TensorFlow | geper (mandatory MMSplice dependency) | Apache-2.0 | N/A | Yes | |
 | Enformer | geper | MIT | CC BY 4.0 | Yes | |
 | Borzoi | geper | Apache-2.0 | CC BY 4.0 | Yes | |
-| SpliceFormer | geper | MIT | MIT | Yes | |
+| SpliceFormer | geper | MIT at upstream `main` only (LICENSE added 2024-12-18; **absent at the pinned commit `2c225dc`** and tag v1.0.0) -- **UNCONFIRMED at the pin** | **UNCONFIRMED upstream** (no weight licence stated; Zenodo deposit of v1.0.0 is tagged CC-BY-4.0) | Not confirmed -- legal review needed | Enabled by default (`ENABLE_SPLICEFORMER=true`). See `docs/onboarding/MODEL_LICENCE_AND_PROVENANCE_FINDINGS.md` and `docs/review/MODEL_LICENCE_REVIEW_FOR_LEGAL.md`. |
 | SpliceBERT | geper | BSD-3-Clause | CC BY 4.0 | Yes | Disabled by default (`ENABLE_SPLICEBERT=false`, a runtime-stability gate unrelated to licensing) -- still present in the image's code, so still listed. |
 | SPiP | geper | MIT | N/A (public-domain-equivalent reference data) | Yes | |
 | **DNABERT-2** | **kim_pipeline** (`pipeline/ai/engine.py::DnaBertEngine`) | **Apache-2.0** | **Apache-2.0** | **Yes** | Confirmed via `LICENSE_AUDIT.md`'s 2026-09-09 resolution (fetched the HF repo's own `LICENSE` file directly, not the model-card frontmatter, which carries no license key). `kim_pipeline/requirements.txt` has its own `[ai]` extra (torch/transformers/numpy) **commented out**, and `bridge/combined_pipeline.py` always runs Kim in `mode="vcf_only"` -- but this image installs `geper/requirements.txt`'s own torch+transformers into the **same shared venv** (see the Dockerfile's own "ONE shared venv for both projects" comment), so `DnaBertEngine`'s actual runtime dependencies are present and importable in this image even though `kim_pipeline`'s own requirements file never asked for them. **Flagged as a reachability note, not a licensing concern**: Apache-2.0 carries no use restriction either way, so whether this code path is actually invoked in a given run does not change the notices obligation (preserve the LICENSE file), but it does mean "Kim only runs in vcf_only mode through the bridge" is not the same claim as "DNABERT-2 cannot run in this image" -- the image also supports standalone Kim invocation per the Dockerfile's own docstring, and that path can reach `DnaBertEngine` given the packages already present. |
@@ -138,7 +138,7 @@ baked in, into a mounted volume (`geper/model_cache`, per the
 Dockerfile's own `VOLUME` declarations and `GEPER_CACHE_DIR` setting):**
 
 - HyenaDNA's pretrained checkpoint (BSD-3-Clause)
-- Enformer weights (CC BY 4.0), Borzoi weights (CC BY 4.0), SpliceBERT weights (CC BY 4.0), SpliceFormer weights (MIT), RNA-FM weights (Apache-2.0), ESM-2 weights (MIT), SPiP's randomForest/RefSeq/genome reference data
+- Enformer weights (CC BY 4.0), Borzoi weights (CC BY 4.0), SpliceBERT weights (CC BY 4.0), SpliceFormer weights (licence unconfirmed upstream), RNA-FM weights (Apache-2.0 per the HF card; conflicts with the GitHub table's "MIT" label -- see section 2 table), ESM-2 weights (MIT), SPiP's randomForest/RefSeq/genome reference data
 - AlphaMissense's precomputed pathogenicity catalogue (CC BY 4.0) -- downloaded whole from Google Cloud Storage on first use, not bundled
 - DNABERT-2's own HF weights (Apache-2.0), if `kim_pipeline`'s standalone AI-mode path is ever exercised in this image (see section 2's reachability note)
 

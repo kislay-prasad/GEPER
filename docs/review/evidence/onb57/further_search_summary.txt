@@ -1,0 +1,11 @@
+ONB-57 further search, 2026-12-03. Every figure below was produced by a command run in this task.
+Remote refs (gh api REST, repos/kislay-prasad/GEPER): 55 refs = 2 heads + 1 tag + 51 pull/*/head; 0 pull/*/merge refs are advertised; /branches 3, /tags 1, /pulls?state=all 51 (52 total minus PR number 12 is absent from the list).
+git fetch origin '+refs/heads/*:refs/remotes/all/heads/*' '+refs/tags/*:refs/remotes/all/tags/*' '+refs/pull/*/head:refs/remotes/all/pull/*/head' '+refs/pull/*/merge:refs/remotes/all/pull/*/merge': 55 refs fetched.
+Reachable commits (git rev-list --all): 573 before, 867 after.
+Object store after: 1019 commits, 3404 trees, 4060 blobs, 1 tag (git cat-file --batch-all-objects). Unreachable (git fsck --unreachable --no-reflogs): 152 commits, 316 trees, 65 blobs (was 441, 1161, 352 before the fetch: the fetch made the pull heads reachable).
+Highest migration number per commit over all 1019 commits: 0:835 3:2 4:11 5:2 6:39 9:71 10:2 11:34 24:17 25:6 (23 commits at 24 or higher); none between 12 and 23.
+SHA-256 of all 4060 blobs against the 190 distinct 64-hex values in DATA11_INDEPENDENT_ASSESSMENT_PACKAGE.md (incl. the 30 W5 values of section 8a): 158 hits, 0 on the 17 W5 values the reconstruction does not match; 295 of the 4060 blobs are new from the fetch.
+Actions artifacts: GET /actions/artifacts total_count 0. Actions caches: HTTP 403 (path not permitted through the proxy). Run logs 673-681 downloaded (9 zips, 1.78 to 3.33 MB): see further_ci_logs_673_681_hash_check.txt.
+Backup .git directories (3 distinct 2_git_dir.tar.gz, plus 4 restore_*/repo/.git, restore_freeze): 3827 blobs, 1003 commits in the alternates repo; objects not in the repository store: 0.
+Claude transcripts: /root/.claude/projects/-home-user-GEPER has 1 session file (149751414 bytes) and 121 jsonl files in all; 5 full Reads of the target basenames, none hash to a W5 value; the 17 W5 values occur only in 6 subagent transcripts of this task that read the package.
+Commit SHAs named in docs, verify2 notes and CI logs: 101, 94 present locally, 6 missing locally (and 1 placeholder aaaa...), all 6 return 404 from GET /git/commits/SHA.

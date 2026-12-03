@@ -74,6 +74,9 @@ ALLOWED_WRITE_THEN_REFUSE = {
     "commit the invitation and its verified row together)",
     "invite_password_reset": "WP9: as `invite_staff`, for the password-reset invitation (refusal row committed; verified row written with the act)",
     "resend_invitation": "WP9: as `invite_staff`, for the resend of a password-reset invitation or of one that proposes Administrator (refusal row committed; verified row written with the rotation)",
+    "set_retention_policy_confirmed": "ONB-53 (option C): as `assign_role_confirmed`: `_require_step_up_ticket` writes `admin_step_up_refused` and COMMITS it before it raises; the delegate "
+    "`set_retention_policy` then writes the act (its own `_require_role` repeats the gate this method already passed, so it cannot refuse here), and `admin_step_up_verified` follows in the act's "
+    "transaction, so a refused or failed act leaves no verified row",
 }
 
 

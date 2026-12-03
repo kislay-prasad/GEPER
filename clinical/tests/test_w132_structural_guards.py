@@ -720,6 +720,9 @@ class TestTheRouteCensus:
             ("/admin/users/{user_id}/password-reset-invitation", ("POST",)),
             ("/admin/users/{user_id}", ("PATCH",)),
             ("/admin/organisation", ("PATCH",)),
+            #   ONB-53 (founder decision, option C): the retention policy, Administrator, the PUT behind a step-up ticket and the clinical floor:
+            ("/admin/organisation/retention-policy", ("GET",)),
+            ("/admin/organisation/retention-policy", ("PUT",)),
             ("/admin/staff", ("GET",)),
             ("/admin/activity", ("GET",)),
         }
@@ -765,7 +768,8 @@ class TestTheRouteCensus:
         # AUTH-15 (+5): the two first-enrolment routes and the three Administrator enrolment-code / recovery routes.
         # RPT-13 (+1): the audit-only read of a retracted report's original artefact.
         # 107 with HOSPITAL ONBOARDING (migration 0024, WP4): four token routes and nine Administrator routes (EXPECTED above names each).
-        assert len(census) == 107, census
+        # 109 with ONB-53 (option C): `GET` and `PUT /admin/organisation/retention-policy`.
+        assert len(census) == 109, census
         assert all(path and path.startswith("/") for path, _ in census), census
         assert all(methods for _, methods in census), census
 

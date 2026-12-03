@@ -131,6 +131,15 @@ Roles that exist: `Orderer`, `Lab technician`, `Interpreter`, `Approver`, `Admin
 
 The name, code, status, authorised contact and deployment metadata are operator-only (`ORGANISATION_MANAGEMENT_API.md`).
 
+### 5.1 Retention policy (Administrator; ONB-53, option C)
+
+| Method and path | Request | Success | Errors |
+|---|---|---|---|
+| `GET /admin/organisation/retention-policy` | none | 200 `{artefact_class, retention_days, retention_days_minor, effective_retention_days, effective_retention_days_minor, min_days, max_days, floor_days, floor_minor_days}` (`null` = not set) | 401; 403 (not an Administrator) |
+| `PUT /admin/organisation/retention-policy` | `retention_days` (whole number, required), `retention_days_minor` (whole number or `null`/omitted: clears the override), `totp_code` (**always required**: a fresh code of the caller's own) | 200 the policy as `GET` shows it | 401; 403 (not an Administrator, or `step_up_failed`); 422 `below_clinical_floor`, `above_maximum`, `invalid_value` or a malformed body |
+
+The PUT replaces the stored policy. The floor values are an **engineering default pending Clinical's range**: `ONB53_RETENTION_POLICY_ROUTES.md`.
+
 ---
 
 ## 6. Session routes (any staff session)

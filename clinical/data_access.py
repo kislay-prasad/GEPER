@@ -611,7 +611,7 @@ def _step_up_refusal(message: str, reason: str) -> StepUpVerificationError:
 def _step_up_audit_target(purpose: str, target: Any, org_id: Any) -> tuple[str, Optional[str]]:
     """WP9. (kind, id) of a step-up's target for its audit row. An address (an invitation not yet created) is NOT recorded: the kind says `invitee_address` and
     there is no id; the `staff_invited` row of the act that follows names the person as it always did."""
-    if purpose == "contact_change":
+    if purpose in ("contact_change", "retention_policy_change"):
         return "organisation", str(org_id)
     try:
         ident: Optional[str] = str(uuid.UUID(str(target)))
@@ -801,7 +801,10 @@ STEP_UP_PURPOSES = (
     "contact_change",
     "administrator_grant",
     "privileged_invitation_resend",
+    "retention_policy_change",
 )
+#: ONB-53 (founder decision, option C) appends `retention_policy_change`: a PUT of the organisation's retention policy (target = `vcf:<adult days>:<minor days or
+#: "default">`, so the ticket is bound to the exact values it confirms and cannot be reused for another value).
 #: WP9: the audit actions of the step-up. `admin_step_up_verified` is written by the act, in the act's own transaction, AFTER it succeeded (so it exists
 #: iff the act committed); `admin_step_up_refused` records a refusal (a code that was not accepted, or a ticket that was missing / wrong / expired /
 #: spent). Details: the act, the target's kind and id, the outcome and (refusal) a fixed-vocabulary reason: NEVER a code, a ticket or any secret.
@@ -813,6 +816,11 @@ ADMIN_STEP_UP_ACTIVITY_DETAIL_KEYS = {
     STEP_UP_AUDIT_VERIFIED: ("act", "target_kind", "target_id", "role", "roles"),
     STEP_UP_AUDIT_REFUSED: ("act", "target_kind", "target_id", "reason"),
 }
+
+
+def retention_policy_step_up_target(artefact_class: str, retention_days: Any, retention_days_minor: Any) -> str:
+    """ONB-53. The step-up target of a retention PUT: the class and the exact values (so a ticket confirms THIS change only). A pure label builder."""
+    return f"{artefact_class}:{retention_days}:{'default' if retention_days_minor is None else retention_days_minor}"
 
 
 def role_grant_step_up_purpose(role: Any) -> str:
@@ -945,6 +953,58 @@ class PasswordResetResult:
 
 class ConfigurationError(Exception):
     """Raised when the layer is asked to do something it was not configured for."""
+
+
+# ONB-53 OPTION C. THE CLINICAL FLOOR of `PUT /admin/organisation/retention-policy`. A floor is NOT the DAO's sanity range above (1 day): it is the shortest
+# retention an Administrator may set THROUGH THE ROUTE. CLINICAL HAS NOT SUPPLIED THE RANGE. The defaults below are an ENGINEERING DEFAULT, not a clinical rule: the
+# product's own defaults (clinical/retention.py DEFAULT_ADULT_VCF_RETENTION_DAYS = 1825 and DEFAULT_MINOR_VCF_RETENTION_DAYS = 3650, "five years minimum, ten for
+# minors", chosen within NABL 112A 7.8.5(b)(iv)), so that through the route a retention can be LENGTHENED but never SHORTENED below what an organisation that
+# configured nothing already gets. Clinical's approved range (docs/onboarding/ONB53_RETENTION_POLICY_ROUTES.md, section "What Clinical must still confirm") must
+# replace them before go-live, as a configuration change (CLINICAL_RETENTION_POLICY_FLOOR_DAYS / CLINICAL_RETENTION_POLICY_FLOOR_MINOR_DAYS), not a code change.
+# The literals are kept equal to the retention.py constants by a test (importing clinical.retention here would be a circular import).
+RETENTION_POLICY_FLOOR_DEFAULT_DAYS = 1825
+RETENTION_POLICY_FLOOR_DEFAULT_MINOR_DAYS = 3650
+
+
+def resolve_retention_floors(environ: Any = None) -> tuple[int, int]:
+    """
+    ONB-53. The (adult, minor) clinical floors in days, FAIL CLOSED. Unset or blank: the engineering default, raised to the DAO minimum if a deployment
+    raised that above the default. A value that is not a whole number, is below `RETENTION_POLICY_MIN_DAYS` (never lower than the DAO bound) or above
+    `RETENTION_POLICY_MAX_DAYS`, or a minor floor below the adult floor, is a `ConfigurationError`: the service does not start (this runs at import) rather
+    than accept a floor that would let the route shorten retention below the DAO's own bound.
+    """
+    source = os.environ if environ is None else environ
+    low, high = RETENTION_POLICY_MIN_DAYS, RETENTION_POLICY_MAX_DAYS
+    out: list[int] = []
+    for name, default in (
+        ("CLINICAL_RETENTION_POLICY_FLOOR_DAYS", RETENTION_POLICY_FLOOR_DEFAULT_DAYS),
+        ("CLINICAL_RETENTION_POLICY_FLOOR_MINOR_DAYS", RETENTION_POLICY_FLOOR_DEFAULT_MINOR_DAYS),
+    ):
+        raw = source.get(name)
+        if raw is None or not str(raw).strip():
+            out.append(min(max(default, low), high))
+            continue
+        try:
+            value = int(str(raw).strip())
+        except ValueError:
+            raise ConfigurationError(f"{name} must be a whole number of days.") from None
+        if not (low <= value <= high):
+            raise ConfigurationError(f"{name} must be between {low} (the DAO minimum) and {high} days.")
+        out.append(value)
+    if out[1] < out[0]:
+        raise ConfigurationError("CLINICAL_RETENTION_POLICY_FLOOR_MINOR_DAYS must not be below CLINICAL_RETENTION_POLICY_FLOOR_DAYS.")
+    return out[0], out[1]
+
+
+RETENTION_POLICY_FLOOR_DAYS, RETENTION_POLICY_FLOOR_MINOR_DAYS = resolve_retention_floors()
+
+
+class RetentionPolicyBoundsError(ValueError):
+    """ONB-53. A retention value the route refuses; `reason` is a stable word (`invalid_value`, `below_clinical_floor`, `above_maximum`). Never echoes the value."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class ImmutabilityViolationError(Exception):
@@ -11921,6 +11981,95 @@ class DataAccess:
             (session.org_id, artefact_class),
         )
         return row[0] if row else None
+
+    @auditable(
+        action="retention_policy_read",
+        resource_type="retention_policy",
+        requires_session=True,
+        auditable=False,
+        reason="read is not a resource action",
+    )
+    @transactional
+    def read_retention_policy(self, session: Session, artefact_class: str) -> dict[str, Any]:
+        """
+        ONB-53. Administrator only: the caller's OWN organisation's retention policy for `artefact_class` as the route shows it: the configured adult and minor
+        overrides (None = not set), the period each then EFFECTIVELY gets (the override, else the product default), and the bounds a PUT is held to (the
+        DAO's sanity range and the clinical floors). Reads nothing outside the session's organisation.
+        """
+        self._require_role(session, "Administrator")
+        if artefact_class not in RETENTION_ARTEFACT_CLASSES:
+            raise ValueError(f"Unknown retention artefact_class: {artefact_class!r}.")
+        return self._retention_policy_view(session, artefact_class)
+
+    def _retention_policy_view(self, session: Session, artefact_class: str) -> dict[str, Any]:
+        """ONB-53. The policy view, with no gate of its own (both callers have passed the Administrator gate): a pure read, so it cannot refuse after a write."""
+        row = self._query_one(
+            "SELECT retention_days, retention_days_minor FROM retention_policies WHERE org_id = %s AND artefact_class = %s",
+            (session.org_id, artefact_class),
+        )
+        adult, minor = (row[0], row[1]) if row else (None, None)
+        return {
+            "artefact_class": artefact_class,
+            "retention_days": adult,
+            "retention_days_minor": minor,
+            "effective_retention_days": adult if adult is not None else RETENTION_POLICY_FLOOR_DEFAULT_DAYS,
+            "effective_retention_days_minor": minor if minor is not None else RETENTION_POLICY_FLOOR_DEFAULT_MINOR_DAYS,
+            "min_days": RETENTION_POLICY_MIN_DAYS,
+            "max_days": RETENTION_POLICY_MAX_DAYS,
+            "floor_days": RETENTION_POLICY_FLOOR_DAYS,
+            "floor_minor_days": RETENTION_POLICY_FLOOR_MINOR_DAYS,
+        }
+
+    @auditable(
+        action="retention_policy_set",
+        resource_type="retention_policy",
+        requires_session=True,
+        auditable=False,
+        audit_denials_only=True,
+        reason="gate-and-delegate: `set_retention_policy` writes the one `retention_policy_set` row for the act",
+    )
+    @transactional
+    def set_retention_policy_confirmed(
+        self,
+        session: Session,
+        artefact_class: str,
+        retention_days: Any,
+        retention_days_minor: Any = None,
+        step_up_ticket: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """
+        ONB-53 (option C). The ONLY route-facing way to set a retention policy: `set_retention_policy` (Administrator, audited, DAO sanity range) plus (1) the
+        CLINICAL FLOOR (`RETENTION_POLICY_FLOOR_DAYS` adult, `RETENTION_POLICY_FLOOR_MINOR_DAYS` minor; an unset minor override is the product default, which is
+        never below its floor) and (2) a fresh second-factor ticket (`retention_policy_change`, target = `retention_policy_step_up_target`). Order: role, values
+        (a refused value spends no ticket), ticket, then the write; `admin_step_up_verified` is recorded after the write in the same transaction. A refusal of
+        the floor raises `RetentionPolicyBoundsError`. PUT semantics: the stored row is REPLACED, so an omitted minor override is cleared. Returns the
+        policy as `read_retention_policy` shows it (read in the same transaction, so a handler needs one call only).
+        """
+        self._require_role(session, "Administrator")
+        if artefact_class not in RETENTION_ARTEFACT_CLASSES:
+            raise ValueError(f"Unknown retention artefact_class: {artefact_class!r}.")
+        high = RETENTION_POLICY_MAX_DAYS
+        for label, value, floor in (
+            ("retention_days", retention_days, RETENTION_POLICY_FLOOR_DAYS),
+            ("retention_days_minor", retention_days_minor, RETENTION_POLICY_FLOOR_MINOR_DAYS),
+        ):
+            if value is None and label == "retention_days_minor":
+                continue
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise RetentionPolicyBoundsError("invalid_value", f"{label} must be a whole number of days.")
+            if value > high:
+                raise RetentionPolicyBoundsError("above_maximum", f"{label} must be between {floor} and {high} days.")
+            if value < floor:
+                raise RetentionPolicyBoundsError("below_clinical_floor", f"{label} must be between {floor} and {high} days.")
+        proof = self._require_step_up_ticket(
+            session,
+            step_up_ticket,
+            "retention_policy_change",
+            retention_policy_step_up_target(artefact_class, retention_days, retention_days_minor),
+        )
+        self.set_retention_policy(session, artefact_class, retention_days, retention_days_minor)
+        self._record_step_up_verified(session, proof, "organisation", session.org_id)
+        return self._retention_policy_view(session, artefact_class)
 
     # Read methods (org-isolated, non-auditable)
 

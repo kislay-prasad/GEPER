@@ -1,0 +1,11 @@
+cilogs_new/run_673.zip members 18 distinct-64hex (per file, summed) 80 hits-package 13 hits-unmatched17 0 mentions 0012-0023 migration files 75
+cilogs_new/run_674.zip members 18 distinct-64hex (per file, summed) 79 hits-package 13 hits-unmatched17 0 mentions 0012-0023 migration files 75
+cilogs_new/run_675.zip members 18 distinct-64hex (per file, summed) 78 hits-package 13 hits-unmatched17 0 mentions 0012-0023 migration files 75
+cilogs_new/run_676.zip members 18 distinct-64hex (per file, summed) 78 hits-package 13 hits-unmatched17 0 mentions 0012-0023 migration files 75
+cilogs_new/run_677.zip members 18 distinct-64hex (per file, summed) 78 hits-package 13 hits-unmatched17 0 mentions 0012-0023 migration files 75
+cilogs_new/run_678.zip members 18 distinct-64hex (per file, summed) 79 hits-package 13 hits-unmatched17 0 mentions 0012-0023 migration files 80
+cilogs_new/run_679.zip members 18 distinct-64hex (per file, summed) 79 hits-package 13 hits-unmatched17 0 mentions 0012-0023 migration files 75
+cilogs_new/run_680.zip members 18 distinct-64hex (per file, summed) 79 hits-package 13 hits-unmatched17 0 mentions 0012-0023 migration files 75
+cilogs_new/run_681.zip members 29 distinct-64hex (per file, summed) 130 hits-package 26 hits-unmatched17 0 mentions 0012-0023 migration files 150
+Content of the hits: the 13 package hashes found in every log (26 in run 681) are the migration checksums that clinical/ pytest prints for versions 1 to 24 (run 673, step log '2_clinical_ pytest (PostgreSQL).txt': (23, 'application_cutover_legacy_role_retirement', 'c922d8f58f3554698e4abfb7abbdde7838d42aea513855ab9307ea0fb7b9e1fd')). They are migration-file hashes only. No application source or test file hash of the 0023 era is logged; the 17 unmatched W5 values: 0 hits.
+The 0023 migration hash in the log equals the hash in the reconstruction (sha256sum of clinical/migrations/0023_*.sql in the replayed tree: c922d8f5...).

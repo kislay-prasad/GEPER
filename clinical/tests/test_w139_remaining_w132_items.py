@@ -302,6 +302,9 @@ AUTHENTICATED_STAFF_ROUTES = (
     ("POST", f"/admin/users/{_UNKNOWN_UUID}/password-reset-invitation", {"totp_code": "123456"}),
     ("PATCH", f"/admin/users/{_UNKNOWN_UUID}", {"full_name": "x", "registration_number": "1", "hospital": "h"}),
     ("PATCH", "/admin/organisation", {"city": "x"}),
+    # ONB-53 (option C): the retention policy, behind the same session dependency.
+    ("GET", "/admin/organisation/retention-policy", None),
+    ("PUT", "/admin/organisation/retention-policy", {"retention_days": 2000, "totp_code": "123456"}),
     ("GET", "/admin/staff", None),
     ("GET", "/admin/activity", None),
 )
@@ -503,6 +506,9 @@ def _call(client, method, path, cookies, body=None):
         return client.get(path, cookies=cookies)
     if method == "PATCH":
         return client.patch(path, json=body, cookies=cookies)
+    # ONB-53 (option C): the retention policy PUT.
+    if method == "PUT":
+        return client.put(path, json=body, cookies=cookies)
     # w154: the role-revocation route is a DELETE and declares no body at all,
     # so it is sent bodyless the way the bodyless POSTs are.
     if method == "DELETE":
@@ -1778,7 +1784,8 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 79 (AUTH-15): the enrolment-code route and the two recovery routes.
         # 80 (RPT-13): the audit-only read of a retracted report's original artefact.
         # 89 (HOSPITAL ONBOARDING, migration 0024, WP4): the nine invitation / directory / activity / profile / identity probes above.
-        assert len(AUTHENTICATED_STAFF_ROUTES) == 89, "a staff route left the list without being probed"
+        # 91 (ONB-53, option C): `GET` and `PUT /admin/organisation/retention-policy`.
+        assert len(AUTHENTICATED_STAFF_ROUTES) == 91, "a staff route left the list without being probed"
         assert any(path.startswith("/auth/logout") for _, path, _ in AUTHENTICATED_STAFF_ROUTES), (
             "the logout route left the list -- it is the entire reason this class exists"
         )
@@ -1810,7 +1817,8 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 360 from Milestone 1's eight staff read routes; 384 from Milestone 2 Phase A's three directory routes.
         # 608 from AUTH-14's six credential-lifecycle staff routes (76 x 8); 632 with AUTH-15's three Administrator routes (79 x 8); 640 with RPT-13's audit-only read route (80 x 8).
         # 712 with HOSPITAL ONBOARDING's nine staff probes (89 x 8; extended, never loosened).
-        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 712, observed
+        # 728 with ONB-53 (option C): the two retention-policy probes (91 x 8).
+        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 728, observed
         assert len(set(observed.values())) == 1, {k: (s, b[:120]) for k, (s, b) in observed.items()}
         assert set(observed.values()) == {THE_REFUSAL}, observed
 
@@ -1910,11 +1918,18 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
                 ("GET", "/admin/staff"): 200,
                 ("GET", "/admin/activity"): 200,
                 ("PATCH", "/admin/organisation"): 200,
+                ("GET", "/admin/organisation/retention-policy"): 200,  # ONB-53 (option C)
             }
             if (method, path) in own_shape:
                 made = _call(client, method, path, credential, body)
                 assert (made.status_code, made.content) != THE_REFUSAL, (path, made.text)
                 assert made.status_code == own_shape[(method, path)], (method, path, made.text)
+                continue
+            if method == "PUT" and path == "/admin/organisation/retention-policy":
+                # ONB-53 (option C). Like the password-reset invitation, it needs a fresh code, which this Administrator (no enrolled authenticator) cannot give.
+                needs_code = _call(client, method, path, credential, body)
+                assert (needs_code.status_code, needs_code.content) != THE_REFUSAL, needs_code.text
+                assert (needs_code.status_code, needs_code.json()) == (403, {"detail": "step_up_failed"}), needs_code.text
                 continue
             if method == "POST" and path.endswith("/password-reset-invitation"):
                 needs_code = _call(client, method, path, credential, body)

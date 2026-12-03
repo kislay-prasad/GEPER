@@ -1789,7 +1789,8 @@ class TestTheRouteCensusGrewByExactlyTwo:
         # 94 with RPT-13 (closure mission): the audit-only retracted-final-report read on `review_endpoints.py`, a module already in the set above.
         # 107 with HOSPITAL ONBOARDING (migration 0024, WP4): thirteen routes (four token routes on `auth_endpoints.py`, nine Administrator routes on `admin_endpoints.py` and
         # the new `onboarding_endpoints.py`), each declared by name in `test_w132_structural_guards.py::TestTheRouteCensus` (extended, never loosened).
-        assert len(served_routes(app)) == 107, served_routes(app)
+        # 109 with ONB-53 (option C): `GET` and `PUT /admin/organisation/retention-policy` on `admin_endpoints.py`, a module already in the set.
+        assert len(served_routes(app)) == 109, served_routes(app)
         sites = {path for path, _ in _call_sites("_release_report")}
         assert sites & modules == set(), sites
         # The needle's single origin, proved rather than asserted.

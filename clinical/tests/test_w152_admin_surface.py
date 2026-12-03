@@ -1058,6 +1058,8 @@ class TestNoCallerControlledOrganisationEscape:
             # step-up code). Both declare `extra="forbid"` and neither names an organisation, so both sit inside this "no inbound organisation" scan.
             "OrganisationProfilePatch",
             "PatientLoginEnrolmentRequest",
+            # ONB-53 (option C): the retention PUT's body. `extra="forbid"`, no organisation, no artefact class, no actor.
+            "RetentionPolicyPut",
             "RetractionRequest",
             "RoleAssignmentRequest",
             "RoleRevocationRequest",
@@ -1266,6 +1268,9 @@ class TestTheHandlersComposeNoDecoratedCalls:
             "read_own_organisation",
             # HOSPITAL ONBOARDING (migration 0024, WP4): the profile edit. One decorated call on the request connection.
             "update_own_organisation",
+            # ONB-53 (option C): the retention policy. The read is one call; the PUT is ONE call too (`set_retention_policy_confirmed` returns the policy it wrote).
+            "read_retention_policy",
+            "put_retention_policy",
         }, per_handler
         # WP4 / 0024: four handlers wrap the ONBOARDING variant of their domain method. Each is still ONE call on `dao`; the D5 step-up proof is obtained
         # BEFORE it by `_issue_step_up` (one non-decorating-for-success `issue_admin_step_up` call on the AUTHENTICATOR connection, never named `dao`), and
@@ -1275,6 +1280,7 @@ class TestTheHandlersComposeNoDecoratedCalls:
             "revoke_role": "revoke_role_confirmed",
             "read_own_organisation": "read_organisation_profile",
             "update_own_organisation": "update_organisation_profile",
+            "put_retention_policy": "set_retention_policy_confirmed",
         }
         for handler, calls in per_handler.items():
             assert len(calls) == 1, (handler, calls)

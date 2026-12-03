@@ -10,30 +10,24 @@ self-contained, same convention as EnformerPlugin/BorzoiPlugin):
     section links to (Jonsson et al., "Transformers significantly
     improve splice site prediction", Communications Biology 7, 1-9
     (2024), https://doi.org/10.1038/s42003-024-07298-9).
-  - License: MIT, confirmed by reading the repository's own `LICENSE`
-    file directly (github.com/benniatli/Spliceformer/blob/main/LICENSE,
-    "MIT License / Copyright (c) 2024 Benedikt Atli Jonsson"), and by
-    the "MIT license" badge on the repo's own README. Both the model
-    source code and the pretrained weights ("Pre-trained Weights:
-    Ready-to-use PyTorch models for splice site prediction..." per the
-    repo's own README) are covered -- there is no separate,
-    more-restrictive weight license anywhere in the repository.
-  - Note on the Zenodo archive: the Zenodo-hosted release snapshot of
-    this repo (DOI 10.5281/zenodo.14019451, cited by the paper) is
-    additionally tagged CC-BY-4.0 at the *archive/deposit* level --
-    this is Zenodo's own metadata license for the deposit as a
-    scholarly artifact, not a separate, more restrictive license on
-    the code itself. The operative license for the code GEPER
-    vendors/imports is the repository's own MIT `LICENSE` file, which
-    governs actual use/modification/redistribution of the source
-    (mirrors the same "archive-level metadata license is not the
-    code's license" distinction already documented for Enformer's
-    CC-BY-4.0 note in enformer_plugin.py -- there it was a separate
-    dataset; here it's the archive wrapper, but the same principle
-    applies: check what the notice actually attaches to).
-  - Net result: both code and weights are commercially usable and
-    redistributable (MIT: attribution + license notice preserved).
-    No copyleft concern.
+  - License: UNCONFIRMED AT THE PINNED COMMIT (corrected 2026-12-03;
+    docs/onboarding/MODEL_LICENCE_AND_PROVENANCE_FINDINGS.md has the
+    evidence). The upstream repository's `LICENSE` file (MIT, "Copyright
+    (c) 2024 Benedikt Atli Jonsson") exists on `main`, but it was added
+    on 2024-12-18 (upstream commit 24c0d2fe), AFTER the commit GEPER
+    pins (2c225dc, 2024-08-22, == tag v1.0.0), and returns 404 at that
+    commit. The README states no licence at the pin or on `main`; an
+    earlier version of this note cited a README "MIT license badge" that
+    was not found. The upstream licence file does not mention the
+    pretrained weights, and the paper only says the weights "can be
+    found in our GitHub repository". The only licence statement attached
+    to the pinned snapshot is the Zenodo deposit (DOI
+    10.5281/zenodo.14019451, v1.0.0): CC-BY-4.0 record metadata.
+    Whether the later MIT file governs the pinned snapshot and the
+    weights is a legal question not settled by upstream evidence.
+  - Net result: no upstream text found that forbids commercial use, but
+    MIT for the weights at the pin is NOT confirmed. Do not describe
+    this model as MIT-licensed without that qualifier.
 
 Implementation note (why this plugin looks different from Enformer/
 Borzoi's `from_pretrained(...)` one-liner): unlike Enformer
@@ -154,8 +148,8 @@ class SpliceFormerPlugin(PluginModel):
     `CONFIG.splicing.ENABLE_SPLICEFORMER` (defaults to enabled); vendors
     and runs the official, unmodified model source
     (`pipeline/models/spliceformer/vendor/`) with one official
-    pretrained checkpoint downloaded from the upstream MIT-licensed
-    repository (`pipeline/models/spliceformer/loader.py`)."""
+    pretrained checkpoint downloaded from the upstream
+    repository (licence unconfirmed at the pin, see above) (`pipeline/models/spliceformer/loader.py`)."""
 
     @classmethod
     def metadata(cls) -> ModelMetadata:
@@ -170,22 +164,19 @@ class SpliceFormerPlugin(PluginModel):
             license_url="https://github.com/benniatli/Spliceformer/blob/main/LICENSE",
             commercial_use_allowed=True,
             license_notes=(
-                "Verified against the primary source: the repository's own "
-                "LICENSE file (MIT, (c) 2024 Benedikt Atli Jonsson) and "
-                "README license badge. Covers both the model source code "
-                "and the pretrained weights (no separate weight license is "
-                "published). The Zenodo archive deposit (DOI "
-                "10.5281/zenodo.14019451) additionally carries a CC-BY-4.0 "
-                "archive-level metadata tag; that governs the scholarly "
-                "deposit as an artifact, not the code itself, which remains "
-                "governed by the repository's own MIT LICENSE file -- see "
-                "this module's docstring for the full reasoning. GEPER "
-                "vendors the official, unmodified model.py/weight_init.py "
-                "(pipeline/models/spliceformer/vendor/) and loads one "
-                "official pretrained replicate checkpoint (of the ten the "
-                "paper's own headline numbers average) from the pinned "
-                "v1.0.0 release tag -- see "
-                "pipeline/models/spliceformer/loader.py."
+                "UNCONFIRMED UPSTREAM at the pinned commit (corrected "
+                "2026-12-03). The upstream LICENSE (MIT, (c) 2024 Benedikt "
+                "Atli Jonsson) exists on `main` but was added 2024-12-18, "
+                "after the pinned commit/v1.0.0 (2024-08-22); it 404s at the "
+                "pin and the README states no licence. It does not mention "
+                "the weights. The Zenodo deposit of v1.0.0 (DOI "
+                "10.5281/zenodo.14019451) is tagged CC-BY-4.0. The MIT "
+                "label here reflects upstream `main` only. See "
+                "docs/onboarding/MODEL_LICENCE_AND_PROVENANCE_FINDINGS.md. "
+                "GEPER vendors the official, unmodified model.py/"
+                "weight_init.py (pipeline/models/spliceformer/vendor/) and "
+                "loads one official pretrained replicate checkpoint from the "
+                "pinned commit -- see pipeline/models/spliceformer/loader.py."
             ),
         )
 

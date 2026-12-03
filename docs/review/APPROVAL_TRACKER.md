@@ -353,3 +353,7 @@ Counts after this reconciliation are in section 11 (160 rows).
 
 
 **UPDATE 2026-12-03 (2):** run 680 (id 47058835771, 22e66fd): 9 of 9 green. Founder decisions recorded: VF-06 Option B (independent reviewer required, none named); ONB-57 reconstruction done as a DERIVED artifact (NOT VERIFIED); ONB-59 six models validated with real weights, Evo2 not run. No further run is authorised.
+
+## Backlog closure update (2026-12-03)
+
+Founder decisions recorded: ONB-41 Option B; ONB-51 restricted invitation audit visibility; ONB-53 Option C (implemented, floor pending Clinical, F-43 decided); ONB-55 Option A; ONB-64 Option B; ONB-72 Option 1; VF-26 Option A; VF-06 independent reviewer required (none named). VF-25 closed by engineering (root cause proved). External evidence packages: `docs/review/external_packages/`; every status there is BLOCKED BY EXTERNAL APPROVAL, signature fields blank.

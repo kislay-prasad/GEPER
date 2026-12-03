@@ -2319,13 +2319,14 @@ class SplicingConfig:
         (`BORZOI_HF_REPO` below). Calico's original GCS `.h5`
         checkpoints have no equivalent explicit weight license and
         are never used, regardless of this flag.
-      - SpliceFormer: cleared for commercial use. Both the official
-        model source (vendored unmodified under
-        `pipeline/models/spliceformer/vendor/`) and its pretrained
-        weights are MIT licensed, per the upstream repository's own
-        `LICENSE` file. See pipeline/models/spliceformer_plugin.py for
-        the full verification writeup, including the note on the
-        Zenodo archive's separate, archive-level CC-BY-4.0 tag.
+      - SpliceFormer: licence UNCONFIRMED UPSTREAM at the pinned commit
+        (corrected 2026-12-03). The upstream `LICENSE` (MIT) exists only
+        on `main` (added 2024-12-18, after the pin), the README states no
+        licence, nothing covers the weights explicitly, and the Zenodo
+        deposit is CC-BY-4.0. The model is still enabled by default
+        (ENABLE_SPLICEFORMER below); that default is a pending human
+        decision, see docs/onboarding/MODEL_LICENCE_AND_PROVENANCE_FINDINGS.md
+        and pipeline/models/spliceformer_plugin.py.
       - SpliceBERT: cleared for commercial use. Code is BSD-3-Clause
         (repo's own LICENSE file); pretrained weights are published
         only on Zenodo and are CC-BY-4.0 there (attribution required,

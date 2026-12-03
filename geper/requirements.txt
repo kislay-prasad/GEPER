@@ -305,6 +305,17 @@ Pillow>=9.0
 # this file as its authority -- a pin this file does not contain and,
 # above, explicitly tells you not to add.
 tensorflow>=2.16.0,<3.0.0
+# scipy: imported directly by the MMSplice Keras layer code GEPER loads
+# (pipeline/models/mmsplice/loader.py and utils.py: "layers.py itself imports
+# only tensorflow/scipy/numpy"). Undeclared until 2026-12-03: it reached the
+# image and CI only transitively (rna-fm -> scikit-learn/scipy), so any
+# environment built from this file without rna-fm resolving it (ONB-59's
+# MMSplice venv) failed with `ModuleNotFoundError: No module named 'scipy'`.
+# Pinned EXACTLY to 1.18.1, the version already hash-locked in
+# requirements-model-stack.lock (which the shipped image installs), so this
+# declaration changes nothing the image resolves. Compatibility measured in
+# docs/onboarding/MODEL_LICENCE_AND_PROVENANCE_FINDINGS.md section 1.
+scipy==1.18.1
 
 # --- Test-only dependencies (not imported by pipeline/ at runtime) -----------
 # These belong HERE, not in a separate requirements-dev.txt, because this

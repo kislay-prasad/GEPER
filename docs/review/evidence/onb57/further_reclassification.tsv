@@ -1,0 +1,45 @@
+file	class	evidence	later_different_versions
+.env.clinical.example	DERIVED	H1:wp7_manifest 2026-11-29T16:41Z	0
+clinical/docker-entrypoint.sh	COPIED 	H1:wp7_manifest 2026-11-29T16:41Z;S:5 earlier copies, latest 2026-11-29T04:20Z	0
+clinical/migration_preflight.py	COPIED 	H1:wp7_manifest 2026-11-29T16:41Z;H0:record 2026-11-27;S:17 earlier copies, latest 2026-11-29T04:20Z	0
+clinical/tests/bound_roles.py	DERIVED	NONE	0
+clinical/tests/bound_roles_classification.py	DERIVED	NONE	0
+clinical/tests/precutover.py	DERIVED	S:1 earlier copies, latest 2026-11-28T17:03Z	0
+clinical/tests/test_b11_catalogue_conformance.py	DERIVED	NONE	0
+clinical/tests/test_dbp31_transaction_guard.py	DERIVED	S:1 earlier copies, latest 2026-11-28T22:07Z	0
+clinical/tests/test_idn08_handlers_run_off_the_event_loop.py	DERIVED	NONE	0
+clinical/tests/test_privilege_boundary.py	DERIVED	S:1 earlier copies, latest 2026-11-28T16:15Z	0
+clinical/tests/test_rem_data_preflight.py	DERIVED	H0:record 2026-11-27;S:11 earlier copies, latest 2026-11-27T12:13Z	0
+clinical/tests/test_stab_auth14_credential_lifecycle.py	DERIVED	NONE	0
+clinical/tests/test_stab_data11_application_cutover.py	DERIVED	NONE	0
+clinical/tests/test_stab_founder_batch2_two_person.py	DERIVED	S:1 earlier copies, latest 2026-11-27T18:39Z	0
+clinical/tests/test_stab_migrations_0014_0017.py	DERIVED	NONE	0
+clinical/tests/test_stab_overnight_data_gates.py	DERIVED	S:1 earlier copies, latest 2026-11-28T11:30Z	0
+clinical/tests/test_stab_tst_n09_tenant_isolation_route_census.py	DERIVED	S:1 earlier copies, latest 2026-11-28T04:05Z	0
+clinical/tests/test_staff_directory_endpoints.py	DERIVED	S:53 earlier copies, latest 2026-11-27T22:32Z	0
+clinical/tests/test_verify_data11_http_surface.py	DERIVED	NONE	0
+clinical/tests/test_verify_data11_migrations_and_rollback.py	DERIVED	NONE	0
+clinical/tests/test_verify_data11_privileges_and_bypass.py	DERIVED	NONE	0
+clinical/tests/test_verify_data11_tenant_matrix.py	DERIVED	NONE	0
+clinical/tests/test_vf07_trusted_proxies.py	DERIVED	NONE	0
+clinical/tests/test_vf08_package_generator.py	DERIVED	NONE	0
+clinical/tests/test_w121_audit_optin_identifier.py	DERIVED	S:1 earlier copies, latest 2026-11-28T08:47Z	0
+clinical/tests/test_w129_laboratory_authority.py	DERIVED	S:53 earlier copies, latest 2026-11-27T12:13Z	0
+clinical/tests/test_w129_ordering_authority.py	DERIVED	S:53 earlier copies, latest 2026-11-27T12:13Z	0
+clinical/tests/test_w132_login_refusal_parity.py	DERIVED	S:53 earlier copies, latest 2026-11-27T12:13Z	0
+clinical/tests/test_w132_structural_guards.py	DERIVED	NONE	0
+clinical/tests/test_w139_remaining_w132_items.py	DERIVED	NONE	0
+clinical/tests/test_w141_system_role_is_not_assignable.py	DERIVED	S:1 earlier copies, latest 2026-11-28T08:47Z	0
+clinical/tests/test_w147_migration_0003_retraction.py	DERIVED	NONE	0
+clinical/tests/test_w149_migration_0004_amendment.py	DERIVED	H0:record 2026-11-27;S:10 earlier copies, latest 2026-11-27T12:13Z	0
+clinical/tests/test_w152_admin_surface.py	DERIVED	S:1 earlier copies, latest 2026-11-27T19:31Z	0
+clinical/tests/test_w153_first_administrator_bootstrap.py	DERIVED	S:1 earlier copies, latest 2026-11-28T21:09Z	0
+clinical/tests/test_w157_laboratory_reachability.py	DERIVED	NONE	0
+clinical/tests/test_w170_deployment_files.py	DERIVED	NONE	0
+clinical/tests/test_w171_compose_and_secrets.py	DERIVED	NONE	0
+clinical/tests/verify_data11_support.py	DERIVED	NONE	0
+docker-compose.clinical.yml	DERIVED	H1:wp7_manifest 2026-11-29T16:41Z	0
+docs/CLINICAL_DEPLOYMENT.md	DERIVED	NONE	0
+mypy-wide.ini	DERIVED	H1:wp7_manifest 2026-11-29T16:41Z;S:1 earlier copies, latest 2026-11-28T18:52Z	0
+scripts/build_staged_migration_package.py	DERIVED	NONE	0
+scripts/clinical-secrets.sh	DERIVED	H1:wp7_manifest 2026-11-29T16:41Z	0

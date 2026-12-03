@@ -256,7 +256,7 @@ SELECT has_schema_privilege(r, 'clinical_private', 'USAGE') FROM unnest(ARRAY['c
 
 ## 8. File inventory (SHA-256)
 
-**The hashes in the tables below were RE-MEASURED at 2026-12-03T08:59Z (WP13, final package refresh, after the final freeze changes of 17.11; a script computed SHA-256 over the file bytes and wrote the values, nothing was typed by hand; the previous measurement was WP7's at 2026-11-29T16:37Z); the values W5 measured at 2026-11-29T05:34:49Z are kept in section 8a for every file whose hash differs from them.** Re-compute at the final freeze. A locally computed hash is an integrity check of what was measured, not authentication of the publisher. `clinical/schema.sql`, `clinical/data_access.py` and the other shared files are edited by other workers: re-hash before relying on a value.
+**The hashes in the tables below were RE-MEASURED at 2026-12-03T14:34Z (WP13, final package refresh, after the final freeze changes of 17.11; a script computed SHA-256 over the file bytes and wrote the values, nothing was typed by hand; the previous measurement was WP7's at 2026-11-29T16:37Z); the values W5 measured at 2026-11-29T05:34:49Z are kept in section 8a for every file whose hash differs from them.** Re-compute at the final freeze. A locally computed hash is an integrity check of what was measured, not authentication of the publisher. `clinical/schema.sql`, `clinical/data_access.py` and the other shared files are edited by other workers: re-hash before relying on a value.
 
 **Migrations**
 
@@ -304,11 +304,11 @@ SELECT has_schema_privilege(r, 'clinical_private', 'USAGE') FROM unnest(ARRAY['c
 |---|---|
 | `3089c9de6511a0d5d0e44a7510ef4856bef176e66458f90e1b9f990de9fec34d` | `clinical/session_tokens.py` |
 | `35ab33bad7b4f6c697a128f8121f843c2d77cd74d2107e1b54f5fae4dac47c8d` | `clinical/tenancy.py` |
-| `b1143f28e628570c7ef21920b0fd38b9565326fb6c48aa8a563d55385c2a6f3b` | `clinical/data_access.py` |
+| `292a37b9e6aa7b52af9cde43e56ae7521b2e954d82901ad56d531264097fc602` | `clinical/data_access.py` |
 | `7a0c8c2ce18f673c37a68680e96bbc25e03df1397037eba8c28ec5ce8e627cbd` | `clinical/auth_endpoints.py` |
 | `e53d29bd83cc6220baef83f26e20d9b2a4bc5fd166f00dc3a5cc47fa76d2adc1` | `clinical/credential_endpoints.py` |
 | `3f69021310584255ac0a4d5ae658c251a502d3432599adfc7d5a1aff9e00bec4` | `clinical/endpoints.py` |
-| `77d6a80d4ea753e0513e44ea18436f167a5ed481ef26d00d272305f5557fe581` | `clinical/admin_endpoints.py` |
+| `773b08ec9bb72a342a0645317c54af5f002530779d86e835b3def5981421d282` | `clinical/admin_endpoints.py` |
 | `bdd408012a87ee31d253cc69b3399c9925185efc2ec4f3ddf154b15e036e40e2` | `clinical/portal_endpoints.py` |
 | `2da9a483ebdffe1940167430f303b81d609c80f1f4066af64f66fe057b5d5dcb` | `clinical/app.py` |
 | `958c0d79ef91b6b4d95a47f49ef3ec5b6ca4ad8eabb15425695a6fc67f912a6d` | `clinical/provision.py` |
@@ -326,7 +326,7 @@ SELECT has_schema_privilege(r, 'clinical_private', 'USAGE') FROM unnest(ARRAY['c
 | `39b16a7fc1579627168e15cc6b8fb2a03773201a656e5d78fedc694f1b47660d` | `clinical/tests/bound_roles_classification.py` |
 | `c132e7af9667164ef92546aa009d78dc32c01cdf57fd6e3ccfbcc8eb0f7a4d1a` | `clinical/tests/bound_roles_report.py` |
 | `991ffd6dcd3d87ac7d9f3b9c13535830f21daa31378d025612f132406513ba4c` | `clinical/tests/pg_server_log.py` |
-| `ebadea061d1ea354c5c19c466c938bad9dd9bc1c61cfa462558b03543003ed7c` | `clinical/tests/conftest.py` |
+| `3004e26882574fee20d44535b21d2ffcdb5013f4883919aac58736953b765367` | `clinical/tests/conftest.py` |
 | `aa3d89c8a7ba4c4f35e37bb1476528cc8b7e32cb3c4c6be659f5db47514a00e5` | `clinical/tests/test_b11_http_real_login_bound_roles.py` |
 | `8c24156b1431803f8e25e84df4d197ac987d85834695cc3ebdef884ed0980228` | `clinical/tests/test_b11_bound_role_regressions.py` |
 | `d4388e7c0f024d6077edff828d1185fdfb7f4055eaeaf2239c295040af66095b` | `clinical/tests/test_b11_dao_cross_tenant_census.py` |
@@ -338,7 +338,7 @@ SELECT has_schema_privilege(r, 'clinical_private', 'USAGE') FROM unnest(ARRAY['c
 | SHA-256 | file |
 |---|---|
 | `beb01d9b1785ffefc697092eaae38701755d461db655bb71f62b9f46bcb2b040` | `clinical/tests/test_verify_data11_bound_role_functional.py` |
-| `d5671e0f7ab9ef4cb404976b4606a4546f6ffb8bd07c6efd074935a69d053e98` | `clinical/tests/test_verify_data11_http_surface.py` |
+| `cc966c04a4f427f2801f42e91726cff0c799ada25beb8586eef0f3bcfba6864e` | `clinical/tests/test_verify_data11_http_surface.py` |
 | `0f330bcfc78f7b73d7962b6eafb1b261f910be0fc8715484b2a99e8bec6248ce` | `clinical/tests/test_verify_data11_migrations_and_rollback.py` |
 | `8964dbf6c4b11eac296f4abb6016b8e243e52795e6fa4b887dc798ee6ff63bb2` | `clinical/tests/test_verify_data11_pooling_and_transactions.py` |
 | `bfab6864546d549f7d58d71436838d307f697d161918f910bfc7f7b083d41976` | `clinical/tests/test_verify_data11_privileges_and_bypass.py` |
@@ -371,25 +371,25 @@ SELECT has_schema_privilege(r, 'clinical_private', 'USAGE') FROM unnest(ARRAY['c
 
 ### 8a. Files whose hash differs from the W5 measurement of 2026-11-29T05:34:49Z
 
-30 of the 76 hashed files of section 8 differ from the W5 measurement of 2026-11-29T05:34:49Z (re-measured at 2026-12-03T08:59Z). **No migration or rollback of 0012 to 0023 is among them; neither are the 0024 migration and rollback (they did not exist at W5), which are listed in section 8 only.** Causes, as far as they are established: `clinical/schema.sql` gained the 0024 block and stamp; the test files carry the **pins moved by 0024** (section 17.7) and other closure edits; the application sources (`tenancy.py`, `data_access.py`, `auth_endpoints.py`, `credential_endpoints.py`, `admin_endpoints.py`, `app.py`, `maintenance.py`, `bootstrap.py`) were edited by the onboarding work (organisation-aware login, invitations, the platform plane, the maintenance call for `purge_operator_binding`), **since the first 0024 write-up also by the final-freeze work of 17.11** (`data_access.py` and `admin_endpoints.py`: the Administrator-grant and reset-resend step-up; `test_w154_role_revocation.py`: its Administrator grants now send a real fresh code), and by other closure work; the documents were edited by the 0024 documentation pass (status notes; the DBA runbook's section 7f). **Each difference was NOT individually diffed against the W5 version here** (that version is not kept in the repository); an assessor who relies on a W5-era statement about `data_access.py` or another source must re-read the current file.
+30 of the 76 hashed files of section 8 differ from the W5 measurement of 2026-11-29T05:34:49Z (re-measured at 2026-12-03T14:34Z). **No migration or rollback of 0012 to 0023 is among them; neither are the 0024 migration and rollback (they did not exist at W5), which are listed in section 8 only.** Causes, as far as they are established: `clinical/schema.sql` gained the 0024 block and stamp; the test files carry the **pins moved by 0024** (section 17.7) and other closure edits; the application sources (`tenancy.py`, `data_access.py`, `auth_endpoints.py`, `credential_endpoints.py`, `admin_endpoints.py`, `app.py`, `maintenance.py`, `bootstrap.py`) were edited by the onboarding work (organisation-aware login, invitations, the platform plane, the maintenance call for `purge_operator_binding`), **since the first 0024 write-up also by the final-freeze work of 17.11** (`data_access.py` and `admin_endpoints.py`: the Administrator-grant and reset-resend step-up; `test_w154_role_revocation.py`: its Administrator grants now send a real fresh code), and by other closure work; the documents were edited by the 0024 documentation pass (status notes; the DBA runbook's section 7f). **Each difference was NOT individually diffed against the W5 version here** (that version is not kept in the repository); an assessor who relies on a W5-era statement about `data_access.py` or another source must re-read the current file.
 
-| File | SHA-256 at W5's measurement (2026-11-29T05:34:49Z) | SHA-256 now (2026-12-03T08:59Z) |
+| File | SHA-256 at W5's measurement (2026-11-29T05:34:49Z) | SHA-256 now (2026-12-03T14:34Z) |
 |---|---|---|
 | `clinical/schema.sql` | `3a10a9338a6a6ffbe19f0524b69d4a47aba6c1220afe6f91a8c0eda91aa93b7c` | `81d3b16510612fd776e3f94c4dab84bd1bbd8428d7a802f5ac06610852235a88` |
 | `clinical/tenancy.py` | `27068473a69bce5945e985fb36b7c363e4acc64480a0d8b71b28235e3596b146` | `35ab33bad7b4f6c697a128f8121f843c2d77cd74d2107e1b54f5fae4dac47c8d` |
-| `clinical/data_access.py` | `5024a72a5b15c86efeb00afc3e4c291644951b67b7513d05264304632d1f3638` | `b1143f28e628570c7ef21920b0fd38b9565326fb6c48aa8a563d55385c2a6f3b` |
+| `clinical/data_access.py` | `5024a72a5b15c86efeb00afc3e4c291644951b67b7513d05264304632d1f3638` | `292a37b9e6aa7b52af9cde43e56ae7521b2e954d82901ad56d531264097fc602` |
 | `clinical/auth_endpoints.py` | `5252efa3100a78b003071afd4dfa7175c3e8345a88778adaa06a2d03f13a7376` | `7a0c8c2ce18f673c37a68680e96bbc25e03df1397037eba8c28ec5ce8e627cbd` |
 | `clinical/credential_endpoints.py` | `0b4bbf5b80b9f16a81083fc40add8ecae6c7ec1f0bedd95fed2d9293284e9580` | `e53d29bd83cc6220baef83f26e20d9b2a4bc5fd166f00dc3a5cc47fa76d2adc1` |
-| `clinical/admin_endpoints.py` | `5f576befec7a72f59b721b17dca89d7e0eba99c7a350959eb087719ad2782240` | `77d6a80d4ea753e0513e44ea18436f167a5ed481ef26d00d272305f5557fe581` |
+| `clinical/admin_endpoints.py` | `5f576befec7a72f59b721b17dca89d7e0eba99c7a350959eb087719ad2782240` | `773b08ec9bb72a342a0645317c54af5f002530779d86e835b3def5981421d282` |
 | `clinical/app.py` | `f0caf94ddfd16bb36f66e23a3b9e87de74c3b30003804f2bb0af71b463c83fc4` | `2da9a483ebdffe1940167430f303b81d609c80f1f4066af64f66fe057b5d5dcb` |
 | `clinical/maintenance.py` | `71f1802035111057a6dbb18fcdb945ece8f0982422e1f57e8ea11126a4a0be7b` | `69782c77c2f9f2a336edabd1313a232958e49cea017b26dd1d3f48c4cba93ff0` |
 | `clinical/bootstrap.py` | `39dd4a35c62c514052fb94da7f901fcbda094b7d632d8f47a5b2bf99424770ae` | `e0255d9e61746b9a1ee2a6f795adfb4e9bb7efa4b9559c7583fc033efb9d6b24` |
 | `clinical/tests/bound_roles.py` | `2b256c951ef22be35de5f55ebde573a0be40ded97af474637617d5a7658f3c6b` | `d5e26c45711cf4778d8b35c292a019aa4c2ce42114ee15e6ae8092ed83931c0c` |
 | `clinical/tests/bound_roles_classification.py` | `e6cfae6cdfa00808720eee50ef5b39957f9e62746cbe09cbf75f4925f47d6e0d` | `39b16a7fc1579627168e15cc6b8fb2a03773201a656e5d78fedc694f1b47660d` |
-| `clinical/tests/conftest.py` | `bc3d0b3b71657b3d590c35a50a82f10e2c38057acc345e998e19e6e572608e35` | `ebadea061d1ea354c5c19c466c938bad9dd9bc1c61cfa462558b03543003ed7c` |
+| `clinical/tests/conftest.py` | `bc3d0b3b71657b3d590c35a50a82f10e2c38057acc345e998e19e6e572608e35` | `3004e26882574fee20d44535b21d2ffcdb5013f4883919aac58736953b765367` |
 | `clinical/tests/test_b11_dao_cross_tenant_census.py` | `b5515ebe7657a06c30e9822278e41c1d856b946487f3ce653d64ee5d2254edf9` | `d4388e7c0f024d6077edff828d1185fdfb7f4055eaeaf2239c295040af66095b` |
 | `clinical/tests/test_b11_catalogue_conformance.py` | `56c162216acc7c549c041e23edd851d5cd2aa4db5356eae52cde8d441e539ff7` | `747eb21a67766965329ed8efd6e82cbb017bbf46b78543ef1f2449ea70897dd1` |
-| `clinical/tests/test_verify_data11_http_surface.py` | `ef868d4fcf684f4dfd6fc976f0b815e0cfb2ee31a6be525d0bcef070f700a5af` | `d5671e0f7ab9ef4cb404976b4606a4546f6ffb8bd07c6efd074935a69d053e98` |
+| `clinical/tests/test_verify_data11_http_surface.py` | `ef868d4fcf684f4dfd6fc976f0b815e0cfb2ee31a6be525d0bcef070f700a5af` | `cc966c04a4f427f2801f42e91726cff0c799ada25beb8586eef0f3bcfba6864e` |
 | `clinical/tests/test_verify_data11_migrations_and_rollback.py` | `d43b17b89bb071860f899d0602c5e248f1bb787ef8d0161f180e93696677d7e9` | `0f330bcfc78f7b73d7962b6eafb1b261f910be0fc8715484b2a99e8bec6248ce` |
 | `clinical/tests/test_verify_data11_privileges_and_bypass.py` | `0d95c81eda4c2bb9f91bc4c7e351a09661832a362cf0212f087549173e297297` | `bfab6864546d549f7d58d71436838d307f697d161918f910bfc7f7b083d41976` |
 | `clinical/tests/test_verify_data11_tenant_matrix.py` | `bbdc0217e8bea21047c0ef5c19a7054561defa859c7205f6aaa8fdb669fb96a4` | `8fb99c378c79f1e8850b62b90e8d4b38c65c760ae542c947897889a49e2cb219` |
@@ -406,7 +406,7 @@ SELECT has_schema_privilege(r, 'clinical_private', 'USAGE') FROM unnest(ARRAY['c
 | `docs/review/B11_BOUND_ROLE_SUITE_COVERAGE.md` | `8e326d44c8c4caf49a2348f132e6c510e6c15f1614b53fc4e3fe64d573192470` | `f56e181572f2dc65a9b9418bfaae51382d90c3b5de56dd9d54f49cd4b47febe2` |
 | `docs/DEPLOYMENT_SECURITY_HEADERS.md` | `689ad8f692c9fae4bb4eb461fabb02fbad79ea0c7611eda66218ca69e281231f` | `42d9c6e5027c779d9822137af4fd2aa82e03c86f0f9c745c2054cc0617bd2f09` |
 
-### 8b. Files added for 0024 and the final freeze (not part of the frozen package; hashes measured with `sha256sum`-equivalent SHA-256 over the file bytes at 2026-12-03T08:59Z)
+### 8b. Files added for 0024 and the final freeze (not part of the frozen package; hashes measured with `sha256sum`-equivalent SHA-256 over the file bytes at 2026-12-03T14:34Z)
 
 The files below are those that are **not** in the section 8 inventory and were added or re-created after the W5 measurement of 2026-11-29T05:34:49Z (taken from `git status --short --untracked-files=all` and the file creation time), grouped by purpose. It is not a hash of the whole repository: the other untracked files of `clinical/tests/` (older closure and stabilisation tests) are not listed and are not DATA-11 evidence.
 
@@ -432,7 +432,7 @@ The files below are those that are **not** in the section 8 inventory and were a
 | `69db8311c3ce33a58fc230fe9b0bdbc15e4e3381e81f0a93e4d599df8bfc42d8` | `clinical/tests/onb_stepup_support.py` |
 | `e9a67f76ed9a54d855cac1d27f0bbf7721e788fed82247f681893aa2b25fa493` | `clinical/tests/platform_support.py` |
 | `ca9148dbb421dac3b98a9af9966a221faa99774247c9ea992f4a40d76d12350f` | `clinical/tests/test_closure_worker_job_bind_race.py` |
-| `fc0dd5c6874106bc396155d05464e373dccdcb34faf4e70e9eeaec7501158519` | `clinical/tests/test_dbp31_transaction_guard.py` |
+| `149c0d73a6622f3deb81c23f3efcd5220b713133dd4c3e33c90a376fd5f5a32e` | `clinical/tests/test_dbp31_transaction_guard.py` |
 | `ed89fea2b72b67735f1654146c54ed745e3c25689e2deff9827f8aa3cea5595d` | `clinical/tests/test_onb_dao_activation.py` |
 | `e2efc435cfcf063381f0d095879d1f40d7ebae8f86be0b12925b05117caea116` | `clinical/tests/test_onb_dao_cross_tenant.py` |
 | `0cbbc61224b9d21e0e3e2222c316db4dd271c7c2b49f96f054873eb83a890381` | `clinical/tests/test_onb_dao_invitations.py` |
@@ -440,7 +440,7 @@ The files below are those that are **not** in the section 8 inventory and were a
 | `6f1b39865371eb22171e3b3d0e3498ff341441c4cbc29bb786a41d33f7971049` | `clinical/tests/test_onb_dao_login.py` |
 | `b03e9f513b1d1d6a3064ab496f7f764d5fb09afa4fe2aeb4f320c8b2f55f65a9` | `clinical/tests/test_onb_dao_profile.py` |
 | `4cec943cfe357b698575607c508e4737bdbadecc580a5afdc1ba4bb5010e8c9f` | `clinical/tests/test_onb_dao_roles.py` |
-| `1d6ce542656abcbc0c21337f0d14632a956a17f4a84b51024dfc83b9fb90748f` | `clinical/tests/test_onb_dao_structural.py` |
+| `13ba3392dbe2cf3a279df6007c8f2e6e1349f3d59f401bd93a74b40b4322e9a3` | `clinical/tests/test_onb_dao_structural.py` |
 | `d71460e190d7116c2e8eed9a0ddc942b132552d6c0107a244072194e9f114a31` | `clinical/tests/test_onb_dao_two_person.py` |
 | `e3533a655d149eba6ac7c28f772f70e6fbc1fa65dfab03f56cb038dbdbc224da` | `clinical/tests/test_onb_db_audit.py` |
 | `0c3c97c80cdf7eedfa27a2fa4f078c407758a9323fad00985cc3765ae0cdcf7c` | `clinical/tests/test_onb_db_bootstrap.py` |
@@ -471,7 +471,7 @@ The files below are those that are **not** in the section 8 inventory and were a
 | `42dc71cfd970b5018c3eb36d9bca735bce7f99e0a0f40370e840859d5a0c1c82` | `clinical/tests/test_onb_platform_separation.py` |
 | `9a5d00c998f82446bf863575349ab084242fbbfc68cd83ef3d1d0f2e92467d4f` | `clinical/tests/test_onb_platform_structural.py` |
 | `24d7e0bc5ca51e86b50e76e2df6d7f629d515c8ca0cf91b4340405c5345fd50b` | `clinical/tests/test_onb_platform_unit.py` |
-| `42919492d48cc35d2bc440ffe8ff6397dc3097ad63e807e71ba5b9a58901a1d5` | `clinical/tests/test_onb_stepup_admin_grant_dao.py` |
+| `730b5af3100c9f1d62b336dfb3acbaa3d761cbbb0a1cd39122bfb7fc101fb7f8` | `clinical/tests/test_onb_stepup_admin_grant_dao.py` |
 | `51d67007e99f428d8bcdca46c5b63e474d1d757bb58c1e1c20f450abb769717c` | `clinical/tests/test_onb_stepup_admin_grant_http.py` |
 | `85517d8bac1d87bf3e0f281d788a706844cedc2fae20b19b479a7fde17ba28d9` | `clinical/tests/test_w9_bound_roles_mfa_harness.py` |
 
@@ -507,15 +507,15 @@ The files below are those that are **not** in the section 8 inventory and were a
 |---|---|
 | `ca5c2c571a1df74f783920a4f607e96337013b367799c6bb590de2f351338f28` | `docs/onboarding/AUTHENTICATION_AND_ORGANISATION_RESOLUTION_FLOW.md` |
 | `938b535bd9001559542b0eb62e61a1e17c77c3b4bdeacb37f2cf98aa9f5a5a2a` | `docs/onboarding/COMPOSE_DEPLOYMENT_INSTRUCTIONS.md` |
-| `9324c225fd0febea4b7850af158c1be743c735af85280006647e7fb4297b6ef5` | `docs/onboarding/ENVIRONMENT_VARIABLES_AND_SECRETS.md` |
+| `c818c46778893e587b15cd1e37276a10711fc8d420a53618e3f2af115d53903d` | `docs/onboarding/ENVIRONMENT_VARIABLES_AND_SECRETS.md` |
 | `a746f3106428a0dabeffd33255d0e416ca8719d3fa8d885b62640d2eab597400` | `docs/onboarding/HOSPITAL_ADMINISTRATOR_GUIDE.md` |
 | `4080b35d492167e6b4406e3b9a6e12a74ae3ccc3a48b1d77f623f6cee1e6b580` | `docs/onboarding/HOSPITAL_ONBOARDING_RUNBOOK.md` |
 | `02349a13b7ca41fe037118f3e1119a4fcbda0f7fe9c3223e25a9602a62f0f127` | `docs/onboarding/MIGRATION_0024_ROLLBACK_AND_DBA_NOTES.md` |
 | `6da46efb615acc246a51ad66eb1294ee45fe1ce651380c30373a10bfeaa14241` | `docs/onboarding/OPERATOR_PLANE_KNOWN_LIMITATIONS_AND_EXTERNAL_APPROVALS.md` |
 | `6981aad081864c107319a1141c9dde35da2a0474a46a9479fe264832cba23de8` | `docs/onboarding/ORGANISATION_MANAGEMENT_API.md` |
 | `47dbbf7c056bae916d10a3744d737ea7660eaf59407fa25c1e77702ef9010f1a` | `docs/onboarding/PLATFORM_OPERATOR_GUIDE.md` |
-| `648ecf3a7dcb547224dab4cd8db1b054d6216101f149a1be8688a72b8f5b8fa9` | `docs/onboarding/ROLE_AND_PERMISSION_MATRIX.md` |
-| `fdae88652313cd09a6421e1cc5abbb195b51b9e1f70fd1555e5efae6abb3a2c4` | `docs/onboarding/STAFF_ADMINISTRATION_API.md` |
+| `b594204da25977f83b4b1dca311eec3809bf53721a60d2cabc6d399f86ea0b5b` | `docs/onboarding/ROLE_AND_PERMISSION_MATRIX.md` |
+| `a30a62a9051aeca48029d16e720c644c1adbec49fb944d0c40586916cc1f42e3` | `docs/onboarding/STAFF_ADMINISTRATION_API.md` |
 | `4a967ea72fae794088bd3d2a286d07e89687d1cf1f04903cbb013ac2667c75e6` | `docs/onboarding/TENANT_ISOLATION_EVIDENCE.md` |
 | `c88f67dfce579fbc59fc7bf28f01018eb9718465b088ce4a97862d32ebac1e0f` | `docs/onboarding/TENANT_PLANE_KNOWN_LIMITATIONS.md` |
 | `5b088544dae8946bfefcbf1905c9602115ce4ed25b6a03429cd334256555f555` | `docs/review/ONBOARDING_DESIGN.md` |

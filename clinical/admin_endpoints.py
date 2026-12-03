@@ -337,7 +337,7 @@ from datetime import datetime
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from clinical.data_access import (
     AuthorizationError,
@@ -351,8 +351,10 @@ from clinical.data_access import (
     NotFoundError,
     PatientAlreadyEnrolledError,
     PatientLoginEmailInUseError,
+    RetentionPolicyBoundsError,
     Session,
     StepUpVerificationError,
+    retention_policy_step_up_target,
     role_grant_step_up_purpose,
     scrub_audit_details,
 )
@@ -1679,5 +1681,117 @@ router.add_api_route(
         403: {"model": ErrorResponse, "description": "Not permitted, or `step_up_failed` (changing `phone` or `general_email` needs the caller's fresh `totp_code`)"},
         409: {"model": ErrorResponse, "description": "`organisation_not_active`: a pending or suspended organisation cannot be edited"},
         422: {"model": ErrorResponse, "description": "A field outside the allow-list, an empty patch, or a value the database refused"},
+    },
+)
+
+
+# ─── ONB-53 (founder decision, option C): the organisation's retention policy ───────────────────────────────────────────────────────────────────────────────────────
+#
+# `GET` / `PUT /admin/organisation/retention-policy`. Translations of `DataAccess.read_retention_policy` and `DataAccess.set_retention_policy_confirmed`: the role gate,
+# the clinical floor, the step-up ticket (`retention_policy_change`, bound to the exact values) and the audit are the data layer's. The artefact class is fixed (`vcf`, the
+# only class with a purge path) and the organisation is the session's; neither is in the request. docs/onboarding/ONB53_RETENTION_POLICY_ROUTES.md.
+
+RETENTION_ROUTE_ARTEFACT_CLASS = "vcf"
+
+
+class RetentionPolicyOut(BaseModel):
+    """The organisation's retention policy: the overrides as stored (`null` = not set), the period each then effectively gets, and the bounds a PUT is held to."""
+
+    artefact_class: str
+    retention_days: Optional[int] = None
+    retention_days_minor: Optional[int] = None
+    effective_retention_days: int
+    effective_retention_days_minor: int
+    min_days: int
+    max_days: int
+    floor_days: int
+    floor_minor_days: int
+
+
+class RetentionPolicyPut(BaseModel):
+    """
+    The body of `PUT /admin/organisation/retention-policy` (`extra="forbid"`: no organisation, no artefact class). The PUT REPLACES the stored policy: an omitted or
+    `null` `retention_days_minor` clears the minor override (minors then get the product default). Whole numbers only (a string, a float or a boolean is a 422).
+    `totp_code` is the caller's own fresh authenticator code, which this act always needs (D5).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    retention_days: StrictInt
+    retention_days_minor: Optional[StrictInt] = None
+    totp_code: Optional[str] = Field(default=None, max_length=64)
+
+
+def _retention_view(row: Dict[str, Any]) -> RetentionPolicyOut:
+    return RetentionPolicyOut(**row)
+
+
+def read_retention_policy(
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> RetentionPolicyOut:
+    """`DataAccess.read_retention_policy`, and nothing else. It takes no identifier."""
+    try:
+        return _retention_view(dao.read_retention_policy(session, RETENTION_ROUTE_ARTEFACT_CLASS))
+    except AuthorizationError:
+        raise _forbidden()
+
+
+def put_retention_policy(
+    body: RetentionPolicyPut,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+    open_authenticator: Callable[[], DataAccess] = Depends(_lazy_authenticator),
+) -> RetentionPolicyOut:
+    """
+    `DataAccess.set_retention_policy_confirmed`, and nothing else. The ticket (`retention_policy_change`) is bound to the class and the exact values in the body, so it
+    cannot confirm another value. Refusals: 401, 403 (not an Administrator, or `step_up_failed` for a missing, wrong, replayed or mismatched code or ticket), 422 with
+    `below_clinical_floor`, `above_maximum` or `invalid_value`.
+    """
+    ticket = _issue_step_up(
+        open_authenticator,
+        session,
+        body.totp_code,
+        "retention_policy_change",
+        retention_policy_step_up_target(RETENTION_ROUTE_ARTEFACT_CLASS, body.retention_days, body.retention_days_minor),
+    )
+    try:
+        return _retention_view(
+            dao.set_retention_policy_confirmed(
+                session, RETENTION_ROUTE_ARTEFACT_CLASS, body.retention_days, body.retention_days_minor, ticket
+            )
+        )
+    except StepUpVerificationError:
+        raise _step_up_failed()
+    except AuthorizationError:
+        raise _forbidden()
+    except RetentionPolicyBoundsError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=exc.reason)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid_input")
+
+
+router.add_api_route(
+    "/organisation/retention-policy",
+    read_retention_policy,
+    methods=["GET"],
+    response_model=RetentionPolicyOut,
+    summary="The CALLER'S OWN organisation's retention policy for VCF-derived records, with the bounds a change is held to (Administrator)",
+    responses={
+        401: {"model": ErrorResponse, "description": "Not authenticated"},
+        403: {"model": ErrorResponse, "description": "Not permitted"},
+    },
+)
+router.add_api_route(
+    "/organisation/retention-policy",
+    put_retention_policy,
+    methods=["PUT"],
+    route_class_override=NoEchoRoute,
+    response_model=RetentionPolicyOut,
+    summary="Replace the CALLER'S OWN organisation's retention policy (Administrator; step-up; clinical floor)",
+    responses={
+        401: {"model": ErrorResponse, "description": "Not authenticated"},
+        403: {"model": ErrorResponse, "description": "Not permitted, or `step_up_failed` (the caller's fresh `totp_code` is required for every change)"},
+        422: {"model": ErrorResponse, "description": "`below_clinical_floor`, `above_maximum`, `invalid_value`, or a malformed body"},
     },
 )

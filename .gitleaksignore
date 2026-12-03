@@ -48,3 +48,10 @@ geper/tests/test_pipe12_w4_esm2_evo2_pins.py:generic-api-key:43
 #    `probe_value`, so HEAD no longer matches, but the finding stays in the history, hence this entry (the short path:rule:line form the guard test requires; it also matches the historic commit 35b0c31). Not a credential: it
 #    is not configured anywhere. Reviewer line for the founder, as for the other entries.
 clinical/tests/test_onb_platform_no_store.py:generic-api-key:61
+
+# 7. PUBLIC SPACE NAMES IN AN EVIDENCE FILE (CI run 681, 2026-12-03): `docs/review/evidence/onb59/publisher_metadata/facebook_esm2.json` was committed in cf36e31
+#    as the raw HuggingFace API response for the ESM2 model, whose `spaces` array lists 100 PUBLIC HuggingFace Space names (owner/name strings, some containing the
+#    word "api"); the generic rule matched two of them. They are public repository names, not credentials. HEAD no longer contains the list (the evidence copy
+#    omits it and says so), but the finding stays in the history (no rewrite), hence this entry (short path:rule:line form; line 1 is the file's single JSON line).
+#    The independent reviewer of VF-06 is asked to confirm this entry as well (docs/review/VF06_INDEPENDENT_REVIEW_PACKAGE.md).
+docs/review/evidence/onb59/publisher_metadata/facebook_esm2.json:generic-api-key:1

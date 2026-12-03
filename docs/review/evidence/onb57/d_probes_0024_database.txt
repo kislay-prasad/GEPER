@@ -1,0 +1,19 @@
+# ONB-57 D probes on scratch PostgreSQL 16.15, port 55574 (throw-away cluster). chain23 = migrations 0001..0023 applied by the 0023-level runner; chain24 = 0001..0024 applied by the 35b0c31 runner.
+[chain23 clinical_web] SELECT * FROM organisations LIMIT 1 -> 0
+[chain23 clinical_worker] SELECT * FROM organisations LIMIT 1 -> 0
+[chain23 clinical_auth] SELECT * FROM organisations LIMIT 1 -> ERROR:  permission denied for table organisations
+[chain23 clinical_web] SELECT org_id,name,disabled FROM organisations -> 0
+[chain23 clinical_web] INSERT INTO organisations -> ERROR:  new row violates row-level security policy for table "organisations"
+[chain23 clinical_app] INSERT INTO organisations (probe, not committed to anything else) -> 1
+[chain24 clinical_web] SELECT * FROM organisations LIMIT 1 -> ERROR:  permission denied for table organisations
+[chain24 clinical_worker] SELECT * FROM organisations LIMIT 1 -> ERROR:  permission denied for table organisations
+[chain24 clinical_auth] SELECT * FROM organisations LIMIT 1 -> ERROR:  permission denied for table organisations
+[chain24 clinical_web] SELECT org_id,name,disabled FROM organisations -> 0
+[chain24 clinical_web] INSERT INTO organisations -> ERROR:  permission denied for table organisations
+[chain24 clinical_app] INSERT INTO organisations (probe, not committed to anything else) -> 1
+
+# 0023-level migration runner (recon tree) against the 0024 database:
+applied       : 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24
+pending       : (none)
+version       : 24
+verdict       : OK

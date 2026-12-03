@@ -1,0 +1,7 @@
+2026-12-03 07:47:58 | WARNING  | geper.utils.device_utils | No GPU detected. Falling back to CPU. Large models (ESM-2 650M) will be slow or may exceed available RAM on CPU; Evo 2 has no practical CPU path at all and will be skipped entirely in this environment.
+2026-12-03 07:47:58 | INFO     | geper.utils.model_cache | Cache miss for model 'mmsplice'. Loading now...
+2026-12-03 07:47:58 | INFO     | geper.pipeline.models.mmsplice.loader | Loaded all 5 MMSplice submodels (acceptor_intron, acceptor, exon, donor, donor_intron) from '/tmp/claude-0/-home-user-GEPER/8416f4ea-02fc-517a-b82d-6729309942d3/scratchpad/onb59/vtf/lib/python3.12/site-packages/mmsplice' onto TensorFlow device '/CPU:0'.
+2026-12-03 07:47:58 | INFO     | geper.pipeline.models.mmsplice.loader | Loaded 'mmsplice' on cpu (n/a (TensorFlow/Keras models, device=/CPU:0)) in 0.4s.
+2026-12-03 07:47:58 | INFO     | geper.utils.model_cache | Model 'mmsplice' loaded and cached.
+{"model": "mmsplice", "tag": "A", "load_seconds": 0.351, "peak_rss_mb": 1057.5, "n_parameters": 57445, "within_process_bitwise_equal": true}
+exit=0

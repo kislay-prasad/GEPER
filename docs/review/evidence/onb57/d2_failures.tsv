@@ -1,0 +1,43 @@
+shard	test	first_error_line
+0	TestTheExecuteMatrixIsExact.test_there_are_exactly_these_definer_functions_and_the_count_is_31	AssertionError: {'_invitation_expire_stale(uuid,text)', '_operator_bind(uuid,uuid)', '_organisation_apply_patch(uuid,jsonb,text[],text...tform_audit(uuid,uuid,text,text,text,text,text,jsonb,inet)', '_platform_operator()', '_platfo
+0	TestTheExecuteMatrixIsExact.test_the_catalogue_grants_each_role_exactly_the_expected_set_and_public_holds_none	KeyError: '_invitation_expire_stale(uuid,text)'
+0	TestTheExecuteMatrixIsExact.test_a_role_that_must_not_hold_a_function_is_refused_when_it_calls_it	KeyError: '_invitation_expire_stale(uuid,text)'
+0	TestAFreshDatabaseHasTheAmendmentObjectsAndSaysItIsAtFour.test_schema_sql_produces_all_three_objects_and_a_current_history	assert [1, 2, 3, 4, 5, 6, ...] == [1, 2, 3, 4, 5, 6, ...]
+0	TestFreshCreationAndHistoricalUpgradeConverge.test_the_two_catalogs_are_identical	AssertionError: a fresh database and an upgraded historical one are not the same database:
+0	TestFreshCreationAndHistoricalUpgradeConverge.test_both_paths_record_the_same_history_by_content	AssertionError: assert ((1, 'schema_...fead94'), ...) == ((1, 'schema_...fead94'), ...)
+0	TestTheCatalogueSaysWhatTheBehaviourProved.test_no_other_org_scoped_table_gained_a_composite_key	AssertionError: {'audit_log', 'external_identifiers', 'patient_sessions', 'role_assignments', 'sessions', 'staff_invitations', ...}
+0	TestTheTwoWaysOfBuildingThisDatabaseAgree.test_schema_sql_and_the_migration_set_produce_the_same_catalog	AssertionError: clinical/schema.sql and clinical/migrations/ have drifted apart. A fresh database and an upgraded one are no longer the same database:
+0	TestTheTwoWaysOfBuildingThisDatabaseAgree.test_both_ways_arrive_at_the_same_recorded_version	AssertionError: assert ((1, 'schema_...fead94'), ...) == ((1, 'schema_...fead94'), ...)
+0	TestTheRulingHoldsAcrossEveryDatabaseShape.test_a_fresh_database_from_schema_sql_is_still_ready	assert 24 == 23
+0	TestNothingDeletes.test_update_is_still_permitted[organisations]	psycopg.errors.InsufficientPrivilege: permission denied for table organisations
+1	TestEveryOrganisationScopedTable.test_the_census_is_the_forty_tables_and_the_data_is_not_trivial	AssertionError: ['amendment_notifications', 'amendments', 'audit_log', 'call_set_events', 'call_sets', 'caller_approvals', ...]
+1	TestEveryOrganisationScopedTable.test_bound_to_a_each_table_shows_exactly_as_rows_and_none_of_bs[web]	assert 38 == 37
+1	TestEveryOrganisationScopedTable.test_bound_to_a_each_table_shows_exactly_as_rows_and_none_of_bs[worker]	psycopg.errors.InsufficientPrivilege: permission denied for table staff_invitations
+1	TestEveryOrganisationScopedTable.test_with_no_binding_no_table_shows_a_row_or_accepts_one[worker]	psycopg.errors.InsufficientPrivilege: permission denied for table staff_invitations
+1	TestTheNewRolesHoldWhatTheLegacyRoleHeld.test_every_privilege_the_legacy_role_held_is_held_except_the_credential_tables_and_the_secret_columns[clinical_web]	AssertionError: [('organisations', None, 'INSERT'), ('organisations', None, 'SELECT'), ('organisations', None, 'UPDATE')]
+1	TestTheNewRolesHoldWhatTheLegacyRoleHeld.test_every_privilege_the_legacy_role_held_is_held_except_the_credential_tables_and_the_secret_columns[clinical_worker]	AssertionError: [('organisations', None, 'INSERT'), ('organisations', None, 'SELECT'), ('organisations', None, 'UPDATE')]
+1	TestTheNewRolesHoldWhatTheLegacyRoleHeld.test_the_new_roles_hold_nothing_the_legacy_role_did_not[clinical_web]	AssertionError: [('organisations', 'address_line1', 'SELECT'), ('organisations', 'address_line2', 'SELECT'), ('organisations', 'author...ct_name', 'SELECT'), ('organisations', 'authorised_contact_phone', 'SELECT'), ('organisations
+1	TestTheNewRolesHoldWhatTheLegacyRoleHeld.test_the_new_roles_hold_nothing_the_legacy_role_did_not[clinical_worker]	AssertionError: [('organisations', 'address_line1', 'SELECT'), ('organisations', 'address_line2', 'SELECT'), ('organisations', 'author...ct_name', 'SELECT'), ('organisations', 'authorised_contact_phone', 'SELECT'), ('organisations
+1	TestAFreshDatabaseHasTheRetractionObjectsAndSaysItIsAtThree.test_schema_sql_creates_the_objects_and_stamps_version_three	assert [1, 2, 3, 4, 5, 6, ...] == [1, 2, 3, 4, 5, 6, ...]
+1	TestFreshCreationAndHistoricalUpgradeConverge.test_the_two_catalogs_are_identical	AssertionError: a fresh database and an upgraded historical one are not the same database:
+1	TestFreshCreationAndHistoricalUpgradeConverge.test_both_paths_record_the_same_history_by_content	AssertionError: assert ((1, 'schema_...fead94'), ...) == ((1, 'schema_...fead94'), ...)
+1	TestReadinessCannotReportHealthyForTheWrongGeneration.test_every_invariant_of_0003_holds_for_the_role_readyz_connects_as	AssertionError: 45
+1	TestAFreshDatabase.test_a_fresh_database_is_already_at_the_latest_version	assert 24 == 23
+1	TestAFreshDatabase.test_schema_sql_stamps_exactly_the_migration_set	AssertionError: assert ((1, 'schema_...fead94'), ...) == ((1, 'schema_...fead94'), ...)
+1	TestFreshApplyEqualsSchemaSql.test_the_catalogue_of_a_migrated_database_equals_the_catalogue_built_from_schema_sql	AssertionError: {'relations': (['clinical_private.operator_binding kind=r owner=postgres rls=false force=false opts= acl=postgres=arwd...nique CREATE UNIQUE INDEX platform_operators_email_unique ON public.platform_operators USING 
+1	TestStructuralIsolation.test_org_scoped_table_coverage_is_derived_from_the_schema	AssertionError: org-owned table(s) in schema.sql that ORG_SCOPED_TABLES does not cover: ['platform_operator_backup_codes', 'platform_operators', 'platform_sessions', 'staff_invitations']. Add the name and bind org_id in every stat
+2	TestTheCensus.test_the_list_is_derived_from_the_catalogue_and_is_the_forty_tables	AssertionError: ['amendment_notifications', 'amendments', 'audit_log', 'call_set_events', 'call_sets', 'caller_approvals', ...]
+2	TestTheCensus.test_every_one_has_rls_and_exactly_the_expected_policies_nothing_else	assert ["audit_log: ..._retention']"] == []
+2	TestTheCensus.test_no_table_with_an_org_id_is_left_without_a_policy_for_any_login_role	AssertionError: ('audit_log', {'clinical_app', 'clinical_auth', 'clinical_platform', 'clinical_retention', 'clinical_web', 'clinical_worker'})
+2	TestTheCensus.test_negative_control_a_new_organisation_scoped_table_without_rls_fails_the_census	AssertionError: assert 42 == (40 + 1)
+2	TestTheCensus.test_negative_control_removing_a_policy_or_disabling_rls_is_a_finding	assert ["audit_log: ..._retention']"] == []
+2	TestTheCensus.test_the_only_public_tables_without_an_org_id_are_the_migration_history	AssertionError: ['platform_operator_backup_codes', 'platform_operators', 'platform_sessions', 'schema_migrations']
+2	TestTheCensus.test_every_table_holds_a_row_for_each_organisation_so_invisibility_is_not_emptiness	AssertionError: assert [('staff_invi...ations', 'b')] == []
+2	TestCrossTenantMatrix.test_bound_to_a_nothing_of_b_is_visible_or_writable_on_any_table[clinical_worker]	AssertionError: assert ['patient_ses...backup_codes'] == ['patient_ses...backup_codes']
+2	TestTheMatrixIsDiscriminating.test_with_a_permissive_policy_the_matrix_reports_violations_on_every_readable_table[clinical_web]	AssertionError: the matrix did not notice the open policy on staff_invitations
+2	TestTheMatrixIsDiscriminating.test_with_a_permissive_policy_the_matrix_reports_violations_on_every_readable_table[clinical_worker]	AssertionError: the matrix did not notice the open policy on staff_invitations
+2	TestTheAuthenticatorReachIsExactlyWhatTheMigrationGave.test_negative_control_a_privilege_given_back_is_a_finding	AssertionError: assert {'audit_log':...)', ...}, ...} == {'users': {'S...rg_id)'}, ...}
+2	TestTheAuthenticatorReachIsExactlyWhatTheMigrationGave.test_table_privileges_are_exactly_these_and_none_is_table_wide_except_the_audit_append	AssertionError: {'users': set(), 'schema_migrations': set(), 'organisations': {'SELECT(status)'}, 'audit_log': set(), ...}
+2	TestFreshAndUpgradedConverge.test_the_whole_catalogue_still_agrees_and_so_does_the_history	AssertionError: assert ((1, 'schema_...fead94'), ...) == ((1, 'schema_...fead94'), ...)
+2	TestBothInstallPathsSatisfyOneSpecification.test_a_fresh_schema_sql_install	assert 24 == 23
+2	TestEveryStatementIsExplainedByTheDocumentedPartition.test_every_refusal_for_the_request_roles_is_the_credential_plane_or_a_role_specific_function	AssertionError: statements the request role is refused and the partition does not explain: [('clinical/data_access.py:4061', 'INSERT INTO organisations (org_id, name, created_at) VALUES (%s, %s, %s)'), ('clinical/data_access.py:40

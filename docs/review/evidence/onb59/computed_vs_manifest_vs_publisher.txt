@@ -1,0 +1,24 @@
+file | size_bytes(local) | sha256(local, computed this session) | manifest_id | equals_GEPER_manifest
+config.json | 536 | bd0e2fe64c4ec1e9fd15021a9bba8574b61b462e67049d64a63f75d96fd7d6fa | hyenadna.hyenadna-medium-450k-seqlen.config.json | True
+weights.ckpt | 165322737 | 3e315ab560f99e26db939267ed40224f3be771791833475c0794928a4cdbca1b | hyenadna.hyenadna-medium-450k-seqlen.weights.ckpt | True
+vocab.txt | 41 | ba67bacb61d3de7d57e11e04ba59020a2cc67dbedbd9ae65715117b9fd4f30bc | splicebert.SpliceBERT.1024nt.vocab.txt | True
+tokenizer.json | 2792 | b380c8c93ba20313c0c0239b8c70f0c67253028ca76cfda4f55b46049abe4fa3 | splicebert.SpliceBERT.1024nt.tokenizer.json | True
+tokenizer_config.json | 457 | a8f9a3828553689c1cb215689fc82af7551c1bb6ba642606612e834fda0c607c | splicebert.SpliceBERT.1024nt.tokenizer_config.json | True
+special_tokens_map.json | 125 | b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3 | splicebert.SpliceBERT.1024nt.special_tokens_map.json | True
+pytorch_model.bin | 78883755 | 2ad91428c318e6c49233154073ca7a35f5f7899c9f4be3444775bae3dba0149d | splicebert.SpliceBERT.1024nt.pytorch_model.bin | True
+config.json | 685 | 51ea51e42951f18cc1d3455d7111fe0a41cebad476ba8314afc161a0e956303e | splicebert.SpliceBERT.1024nt.config.json | True
+transformer_encoder_40k_171022_0 | 4677821 | ca3f4f4388838255a110b06491152db5bad2f7d6e14a601e99db41ee654455b1 | spliceformer.transformer_encoder_40k_171022_0 | True
+RNA-FM_pretrained.pth | 1194424423 | 5b5d7d87b37c291ef42c140ef9edf7aea29f255fa2a4fd435f776c52e93d5e99 | rna-fm.rna_fm_t12 | True
+vocab.txt | 93 | 0b82cc0a7c7cf9e567b1e5892d793285b9fbae822c964ca48696f7db44598e03 | hf:facebook/esm2_t33_650M_UR50D:vocab.txt | True
+tokenizer_config.json | 95 | 7e9161ecdb548ec45a41cbc6b24aa4476fdd418461f491c4207baa99419a29ad | hf:facebook/esm2_t33_650M_UR50D:tokenizer_config.json | True
+model.safetensors | 2609506392 | a08adabb949fa67ad3c14b509d04fd60368b35007b0095e3358f81200c4f4db0 | hf:facebook/esm2_t33_650M_UR50D:model.safetensors | True
+special_tokens_map.json | 125 | 3aedcd4211c0d43aec4e607ff60a63255f3174ead795e997350f09a5f8cd9ee1 | hf:facebook/esm2_t33_650M_UR50D:special_tokens_map.json | True
+config.json | 724 | 539095c22efc52a09d6147074ba4ca119f76a890df5901213b2b55f7d2f96b2b | hf:facebook/esm2_t33_650M_UR50D:config.json | True
+Acceptor.h5 | 104208 | e696c29ead85b167a9102dc24020d8c072a232236be6e75bbae4515efb46aa44 | mmsplice.Acceptor.h5 | True
+Donor.h5 | 268760 | d1e17b9fd7462e492d2c520af539d93e092527ba19d835cd8602f376912ff5c6 | mmsplice.Donor.h5 | True
+Exon.h5 | 45248 | aea7f0aff45e14e81c6c79bac0dad488721882c45fb39f6c66e4182a5d033c94 | mmsplice.Exon.h5 | True
+Intron3.h5 | 70484 | f52a1100429752c0992a555625a4cd19b7cfd6d85fccfc288b076f51d7299363 | mmsplice.Intron3.h5 | True
+Intron5.h5 | 70436 | 84738869bd2a1d07aa6a9a1c650d78ba893a973cb59d7909a3ca76efe24265f6 | mmsplice.Intron5.h5 | True
+layers.py | 15173 | 11baa6b203541461d8e36f75537178f06f12eec812d1234b79699d732583da71 | mmsplice.layers.py | True
+models.tar.gz | 217605407 | 2d07fb041c3784a538559c368805ae84ca3daeb888772aa3bbe82f48dd576662 | splicebert.archive.models.tar.gz | True
+ALL EQUAL: True

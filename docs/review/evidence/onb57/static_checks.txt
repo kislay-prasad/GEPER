@@ -1,0 +1,9 @@
+# ruff ruff 0.16.9, run with --no-cache over the reconstructed tree (config: ruff.toml in the tree)
+All checks passed!
+# same command over the pristine 35b0c31 archive (for comparison)
+All checks passed!
+# python compileall over the tested copy (identical to the manifested tree, verified by diff -rq)
+compileall exit=0
+# import of every clinical.* top-level module
+python 3.13.18 | imported 29 of 29 | failed []
+clinical.app imports; FastAPI routes served: 14

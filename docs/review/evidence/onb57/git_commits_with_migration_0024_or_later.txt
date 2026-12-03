@@ -1,0 +1,21 @@
+24 12fc496 2026-11-30T06:03:32+00:00 ci: confirmation run of the current master content | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;  remotes/origin/mast
+24 15e491b 2026-11-30T00:39:38+00:00 test(geper): make the optional-plugin and mmsplice tests hermetic (ONB-67) | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;  remotes/origin/mast
+24 15e58aa 2026-11-30T00:08:48+00:00 test(clinical): ONB-70 measure the connection bound per application, determi | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;  remotes/origin/mast
+24 186d038 2026-11-30T00:58:06+00:00 test(clinical): the parallel-login lockout test asserted a timing outcome, n | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;  remotes/origin/mast
+25 22e66fd 2026-12-03T06:45:17+00:00 docs: record GitHub Actions run 679 (9/9 green) and close ONB-77 | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;
+24 2a5f002 2026-12-01T22:19:01+00:00 fix(deployment): track the HyenaDNA Dockerfile as deployment/hyena-dna/Docke | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;  remotes/origin/mast
+24 35b0c31 2026-11-29T23:19:55+00:00 feat(clinical): hospital onboarding backend, migration 0024, DATA-11 closure | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;  remotes/origin/mast
+24 37f08ad 2026-11-30T00:10:15+00:00 docs: PostgreSQL 15/17 Docker validation, rollout order for 0024, backup/res | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;  remotes/origin/mast
+24 40ab644 2026-11-30T10:37:39+00:00 fix(clinical,geper): final freeze: ONB-49 uniform 404, ONB-87 offline HyenaD | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;  remotes/origin/mast
+25 6af842f 2026-12-02T23:15:18+00:00 ONB-41 + ONB-51: migration 0025 (DB credential verifier, initial-admin audit | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;
+24 6bf3e7a 2026-11-30T00:40:31+00:00 test(kim): regression test for the upload sweep on a freshly booted host | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;  remotes/origin/mast
+24 82c7eb7 2026-11-30T01:12:18+00:00 fix(ci): clinical job findings: server-log child pytest cwd and the root-onl | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;  remotes/origin/mast
+25 8ea7c27 2026-12-03T00:16:30+00:00 ONB-41 / ONB-51 / ONB-64 closure: data-minimised audit function, parameter-l | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;
+24 aa0b17f 2026-11-30T10:38:00+00:00 chore(ci): the one authorised verification run of the final freeze tree (tre | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;  remotes/origin/mast
+25 ce2b206 2026-12-03T01:56:13+00:00 Fix the five clinical census pins that migration 0025 changes (CI run 678 fa | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;
+24 d7e702c 2026-12-02T21:33:45+00:00 docs: Stage 1 reconciliation of the remaining gaps (decision log, tracker ro | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;
+24 d8589b5 2026-11-30T06:56:45+00:00 fix(ci): .gitleaksignore entry in the path:rule:line form the allow-list gua | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;  remotes/origin/mast
+24 da5f544 2026-11-30T11:20:59+00:00 fix(deployment): track the HyenaDNA Dockerfile that the deployment package l | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;  remotes/origin/mast
+24 db8907f 2026-11-30T00:28:21+00:00 fix(ci): first real CI run findings: kim upload sweep on a freshly booted ho | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;  remotes/origin/mast
+24 e068b38 2026-11-30T01:23:16+00:00 docs: final records after the first real CI run, ONB-67/ONB-70 evidence, Pos | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;  remotes/origin/mast
+24 fbf9cd6 2026-12-02T22:13:04+00:00 ONB-64: Origin / Sec-Fetch-Site guard on the tenant app (local, unpushed) | * c3-ps1-assembly-identity;  remotes/origin/c3-ps1-assembly-identity;

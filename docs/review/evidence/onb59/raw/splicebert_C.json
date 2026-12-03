@@ -1,0 +1,92 @@
+{
+  "model": "splicebert",
+  "tag": "C",
+  "torch": "2.7.1+cpu",
+  "torch_threads": 4,
+  "cpu_count": 4,
+  "platform": "Linux-6.18.44-fc-v1157-x86_64-with-glibc2.39",
+  "python": "3.12.3",
+  "device_cuda_available": false,
+  "transformers": "4.56.2",
+  "input": {
+    "kind": "synthetic ref/alt SNV window",
+    "len": 1000,
+    "ref_sha256": "dbf4d491b7a486b1d5eb8eaa87eed700213e3e4dad96f4d3353ec2dcaabe819d",
+    "alt_sha256": "80d1a420c208a1a293ba317c418e873839a39bcff8c0ba5e2d7c4fb931a86164"
+  },
+  "class": "pipeline.models.splicebert_plugin.SpliceBERTPlugin",
+  "is_available": true,
+  "import_seconds": 0.036,
+  "load_seconds": 3.184,
+  "rss_mb_after_load": 512.9,
+  "peak_rss_mb_after_load": 512.9,
+  "rss_mb_before": 274.4,
+  "n_parameters": 19710474,
+  "param_dtype": "torch.float32",
+  "first_result_keys": [
+    "classification",
+    "confidence",
+    "details",
+    "meta",
+    "score"
+  ],
+  "first_result_meta": {
+    "model": "splicebert",
+    "version": "splicebert;zenodo_record=7995778;checkpoint=SpliceBERT.1024nt",
+    "device": "cpu",
+    "inference_seconds": 0.1855
+  },
+  "runs": [
+    {
+      "run": 1,
+      "predict_wall_seconds": 0.1856,
+      "n_floats": 5,
+      "finite": true,
+      "output_sha256": "140a671ecc2655079b4f3d34f5d90ebc7a9430ddd83d9f9a3718bf5bb0f08c60",
+      "min": 0.08607994019985199,
+      "max": 1.0,
+      "mean": 0.4516479760799408,
+      "std": 0.44772755267552755,
+      "first8": [
+        0.08607994019985199,
+        1.0,
+        1.0,
+        0.08608,
+        0.08607994019985199
+      ],
+      "non_float_summary": {
+        "score": 0.08607994019985199,
+        "classification": "no_significant_effect",
+        "confidence": 0.08607994019985199
+      }
+    },
+    {
+      "run": 2,
+      "predict_wall_seconds": 0.1589,
+      "n_floats": 5,
+      "finite": true,
+      "output_sha256": "140a671ecc2655079b4f3d34f5d90ebc7a9430ddd83d9f9a3718bf5bb0f08c60",
+      "min": 0.08607994019985199,
+      "max": 1.0,
+      "mean": 0.4516479760799408,
+      "std": 0.44772755267552755,
+      "first8": [
+        0.08607994019985199,
+        1.0,
+        1.0,
+        0.08608,
+        0.08607994019985199
+      ],
+      "non_float_summary": {
+        "score": 0.08607994019985199,
+        "classification": "no_significant_effect",
+        "confidence": 0.08607994019985199
+      }
+    }
+  ],
+  "within_process_max_abs_diff_run1_vs_run2": 0.0,
+  "within_process_bitwise_equal": true,
+  "rss_mb_end": 642.2,
+  "peak_rss_mb": 676.5,
+  "total_wall_seconds": 3.567
+}

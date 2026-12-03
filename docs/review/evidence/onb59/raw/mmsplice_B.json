@@ -1,0 +1,86 @@
+{
+  "model": "mmsplice",
+  "tag": "B",
+  "torch": "2.7.1+cpu",
+  "torch_threads": 4,
+  "cpu_count": 4,
+  "platform": "Linux-6.18.44-fc-v1157-x86_64-with-glibc2.39",
+  "python": "3.12.3",
+  "device_cuda_available": false,
+  "transformers": "4.56.2",
+  "input": {
+    "kind": "synthetic overhanged-exon window",
+    "len": 400,
+    "overhang": [
+      100,
+      100
+    ],
+    "sha256": "c75846b00654055a8aedf405d0809800c9a7792a4c555eabe954b6e09516c8c2"
+  },
+  "class": "pipeline.models.mmsplice.loader.MMSpliceModel",
+  "is_available": true,
+  "import_seconds": 4.266,
+  "load_seconds": 0.28,
+  "rss_mb_after_load": 1039.2,
+  "peak_rss_mb_after_load": 1038.9,
+  "rss_mb_before": 222.2,
+  "param_dtype": "keras (see tensorflow version)",
+  "tensorflow": "2.22.0",
+  "keras": "3.15.1",
+  "n_parameters": 57445,
+  "first_result_keys": [
+    "meta",
+    "modular_scores"
+  ],
+  "first_result_meta": {
+    "model": "mmsplice",
+    "device": "cpu",
+    "sequence_length": 400,
+    "inference_seconds": 0.4919
+  },
+  "runs": [
+    {
+      "run": 1,
+      "predict_wall_seconds": 0.4919,
+      "n_floats": 5,
+      "finite": true,
+      "output_sha256": "227d5d64c29a285b4d0bf8a55f095895409fa84d9b4e15d31a1fc9e1dd72372f",
+      "min": -4.442640725630899,
+      "max": 0.3522891402244568,
+      "mean": -3.112530264670961,
+      "std": 1.751715310556492,
+      "first8": [
+        -3.7234301567077637,
+        -3.743725938815064,
+        -4.005143642425537,
+        -4.442640725630899,
+        0.3522891402244568
+      ],
+      "non_float_summary": {}
+    },
+    {
+      "run": 2,
+      "predict_wall_seconds": 0.2774,
+      "n_floats": 5,
+      "finite": true,
+      "output_sha256": "227d5d64c29a285b4d0bf8a55f095895409fa84d9b4e15d31a1fc9e1dd72372f",
+      "min": -4.442640725630899,
+      "max": 0.3522891402244568,
+      "mean": -3.112530264670961,
+      "std": 1.751715310556492,
+      "first8": [
+        -3.7234301567077637,
+        -3.743725938815064,
+        -4.005143642425537,
+        -4.442640725630899,
+        0.3522891402244568
+      ],
+      "non_float_summary": {}
+    }
+  ],
+  "within_process_max_abs_diff_run1_vs_run2": 0.0,
+  "within_process_bitwise_equal": true,
+  "rss_mb_end": 1056.6,
+  "peak_rss_mb": 1056.3,
+  "total_wall_seconds": 5.318
+}

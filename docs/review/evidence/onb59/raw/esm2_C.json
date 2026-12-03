@@ -1,0 +1,95 @@
+{
+  "model": "esm2",
+  "tag": "C",
+  "torch": "2.7.1+cpu",
+  "torch_threads": 4,
+  "cpu_count": 4,
+  "platform": "Linux-6.18.44-fc-v1157-x86_64-with-glibc2.39",
+  "python": "3.12.3",
+  "device_cuda_available": false,
+  "transformers": "4.56.2",
+  "input": {
+    "kind": "protein",
+    "len": 238,
+    "sha256": "44f2688342a00e4b01e82be5e655b26499f981515d5da9a6076315627355b403"
+  },
+  "class": "models.esm2.ESM2Model",
+  "is_available": true,
+  "import_seconds": 2.911,
+  "load_seconds": 3.162,
+  "rss_mb_after_load": 854.3,
+  "peak_rss_mb_after_load": 854.1,
+  "rss_mb_before": 274.2,
+  "n_parameters": 651040661,
+  "param_dtype": "torch.float32",
+  "first_result_keys": [
+    "embedding_cls",
+    "embedding_dim",
+    "embedding_mean",
+    "meta",
+    "num_residues"
+  ],
+  "first_result_meta": {
+    "model": "esm2",
+    "device": "cpu",
+    "sequence_length": 238,
+    "inference_seconds": 1.0047
+  },
+  "runs": [
+    {
+      "run": 1,
+      "predict_wall_seconds": 1.0047,
+      "n_floats": 2562,
+      "finite": true,
+      "output_sha256": "973b00e7ff8b19c36838da4af05098723c1849ef435e5e976aa352d4a6ca9798",
+      "min": -9.406416893005371,
+      "max": 1280.0,
+      "mean": 0.5909263700182219,
+      "std": 25.716466807427896,
+      "first8": [
+        0.0413116030395031,
+        -0.02294282056391239,
+        0.0692228227853775,
+        0.028880270197987556,
+        -0.05963343381881714,
+        -0.014385268092155457,
+        0.04669221490621567,
+        -0.06773680448532104
+      ],
+      "non_float_summary": {
+        "embedding_dim": 1280,
+        "num_residues": 238
+      }
+    },
+    {
+      "run": 2,
+      "predict_wall_seconds": 0.9799,
+      "n_floats": 2562,
+      "finite": true,
+      "output_sha256": "973b00e7ff8b19c36838da4af05098723c1849ef435e5e976aa352d4a6ca9798",
+      "min": -9.406416893005371,
+      "max": 1280.0,
+      "mean": 0.5909263700182219,
+      "std": 25.716466807427896,
+      "first8": [
+        0.0413116030395031,
+        -0.02294282056391239,
+        0.0692228227853775,
+        0.028880270197987556,
+        -0.05963343381881714,
+        -0.014385268092155457,
+        0.04669221490621567,
+        -0.06773680448532104
+      ],
+      "non_float_summary": {
+        "embedding_dim": 1280,
+        "num_residues": 238
+      }
+    }
+  ],
+  "within_process_max_abs_diff_run1_vs_run2": 0.0,
+  "within_process_bitwise_equal": true,
+  "rss_mb_end": 3070.0,
+  "peak_rss_mb": 3069.7,
+  "total_wall_seconds": 8.063
+}

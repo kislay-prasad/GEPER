@@ -1,0 +1,53 @@
+# W3 staged migration package (built 2026-11-29 04:19:54Z, built_from_git_head 903cade, files under /tmp/restore_final3_19449/scratch/verify2/w3/pkg) vs the reconstructed tree
+NOT-COMPARABLE MANIFEST.json
+MATCH migrations/0014_report_review_workflow.sql
+MATCH migrations/0015_retraction_notification_worklist.sql
+MATCH migrations/0016_report_presented_artifacts.sql
+MATCH migrations/0017_least_privilege_grants.sql
+MATCH migrations/0018_retraction_clinical_review.sql
+MATCH migrations/0019_report_final_artifacts.sql
+MATCH migrations/0020_legal_hold_workflow.sql
+MATCH migrations/0021_tenant_isolation_and_least_privilege.sql
+MATCH migrations/0022_database_authenticated_tenant_isolation.sql
+DIFFERS migrations/0023_application_cutover_legacy_role_retirement.sql pkg=a17db08a583c3d6e5ab6aafb128d17644c849baf199a3b3d6a615b67bd135238 recon=c922d8f58f3554698e4abfb7abbdde7838d42aea513855ab9307ea0fb7b9e1fd
+MATCH migrations_rollback/0014_report_review_workflow.rollback.sql
+MATCH migrations_rollback/0015_retraction_notification_worklist.rollback.sql
+MATCH migrations_rollback/0016_report_presented_artifacts.rollback.sql
+MATCH migrations_rollback/0017_least_privilege_grants.rollback.sql
+MATCH migrations_rollback/0018_retraction_clinical_review.rollback.sql
+MATCH migrations_rollback/0019_report_final_artifacts.rollback.sql
+MATCH migrations_rollback/0020_legal_hold_workflow.rollback.sql
+MATCH migrations_rollback/0021_tenant_isolation_and_least_privilege.rollback.sql
+MATCH migrations_rollback/0022_database_authenticated_tenant_isolation.rollback.sql
+MATCH migrations_rollback/0023_application_cutover_legacy_role_retirement.rollback.sql
+
+# unified diff of the one differing file (pkg -> reconstructed)
+--- migrations/0023_application_cutover_legacy_role_retirement.sql	2026-11-29 04:19:54.000000000 +0000
++++ /tmp/claude-0/-home-user-GEPER/8416f4ea-02fc-517a-b82d-6729309942d3/scratchpad/onb57/recon/clinical/migrations/0023_application_cutover_legacy_role_retirement.sql	2026-11-29 23:19:55.000000000 +0000
+@@ -205,8 +205,14 @@
+     IF NOT EXISTS (SELECT 1 FROM public.organisations o WHERE o.org_id = p_org AND NOT o.disabled) THEN
+         RAISE EXCEPTION 'worker_job_bind: no such active organisation' USING ERRCODE = '28000';
+     END IF;
+-    SELECT w.org_id, w.ended_at INTO j FROM clinical_private.worker_jobs w WHERE w.job_key = p_job FOR UPDATE;
++    -- INSERT first: two transactions binding the SAME new job key (job keys such as org:<org>:<UTC date> are shared by design) cannot both
++    -- see "no row" and then both INSERT (a row lock cannot lock a row that does not exist: the loser used to fail with 23505).
++    INSERT INTO clinical_private.worker_jobs (job_key, org_id) VALUES (p_job, p_org) ON CONFLICT (job_key) DO NOTHING;
+     IF FOUND THEN
++        INSERT INTO public.audit_log (org_id, user_id, "timestamp", actor_role, action, resource_type, resource_id, outcome, details)
++        VALUES (p_org, NULL, pg_catalog.now(), 'System', 'worker_job_started', 'worker_job', p_job, 'success', '{"source": "worker_job_bind"}'::jsonb);
++    ELSE
++        SELECT w.org_id, w.ended_at INTO j FROM clinical_private.worker_jobs w WHERE w.job_key = p_job FOR UPDATE;
+         IF j.org_id <> p_org THEN
+             RAISE EXCEPTION 'worker_job_bind: this job belongs to another organisation' USING ERRCODE = '42501';
+         END IF;
+@@ -214,10 +220,6 @@
+             RAISE EXCEPTION 'worker_job_bind: this job has ended' USING ERRCODE = '42501';
+         END IF;
+         UPDATE clinical_private.worker_jobs w SET last_bound_at = pg_catalog.clock_timestamp() WHERE w.job_key = p_job;
+-    ELSE
+-        INSERT INTO clinical_private.worker_jobs (job_key, org_id) VALUES (p_job, p_org);
+-        INSERT INTO public.audit_log (org_id, user_id, "timestamp", actor_role, action, resource_type, resource_id, outcome, details)
+-        VALUES (p_org, NULL, pg_catalog.now(), 'System', 'worker_job_started', 'worker_job', p_job, 'success', '{"source": "worker_job_bind"}'::jsonb);
+     END IF;
+     PERFORM public._tenant_bind(p_org, 'system', NULL);
+     RETURN p_org;

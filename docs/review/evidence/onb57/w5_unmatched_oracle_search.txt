@@ -1,0 +1,5 @@
+targets 17
+blobs hashed 3955
+tar members hashed 32684
+loose files hashed 665
+hits [('file', '/tmp/claude-0/-home-user-GEPER/8416f4ea-02fc-517a-b82d-6729309942d3/scratchpad/v2/ci/tree/docs/review/DATA11_ISOLATION_REVIEW.md', 'DATA11_ISOLATION_REVIEW.md')]

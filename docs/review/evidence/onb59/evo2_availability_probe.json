@@ -1,0 +1,1 @@
+{"variant": "evo2_7b_base", "is_available": false, "reason": "no CUDA GPU detected (Evo 2 has no practical CPU path)"}

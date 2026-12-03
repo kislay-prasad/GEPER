@@ -1,0 +1,94 @@
+{
+  "model": "rna_fm",
+  "tag": "A",
+  "torch": "2.7.1+cpu",
+  "torch_threads": 4,
+  "cpu_count": 4,
+  "platform": "Linux-6.18.44-fc-v1157-x86_64-with-glibc2.39",
+  "python": "3.12.3",
+  "device_cuda_available": false,
+  "transformers": "4.56.2",
+  "input": {
+    "kind": "synthetic RNA(ACGT->ACGU in model)",
+    "len": 240,
+    "sha256": "ece6d098935786912d1bb644d86e45b949902cdc8b273b1b856faa195ad0ce04"
+  },
+  "class": "models.rna_fm.RNAFMModel",
+  "is_available": true,
+  "import_seconds": 3.17,
+  "load_seconds": 14.452,
+  "rss_mb_after_load": 1458.4,
+  "peak_rss_mb_after_load": 2217.5,
+  "rss_mb_before": 274.3,
+  "n_parameters": 99521546,
+  "param_dtype": "torch.float32",
+  "first_result_keys": [
+    "embedding_dim",
+    "embedding_mean",
+    "meta",
+    "num_tokens"
+  ],
+  "first_result_meta": {
+    "model": "rna_fm",
+    "device": "cpu",
+    "sequence_length": 240,
+    "inference_seconds": 0.1527
+  },
+  "runs": [
+    {
+      "run": 1,
+      "predict_wall_seconds": 0.1527,
+      "n_floats": 642,
+      "finite": true,
+      "output_sha256": "0249828384666607b225a72cf140a847258a34953ac08e8aa71c2f725030d68d",
+      "min": -3.4677350521087646,
+      "max": 640.0,
+      "mean": 1.3769817292262152,
+      "std": 26.973727760092945,
+      "first8": [
+        640.0,
+        0.1817881464958191,
+        -0.12303894013166428,
+        0.1466120183467865,
+        0.03746001422405243,
+        -0.1029510647058487,
+        0.027860255911946297,
+        0.039376914501190186
+      ],
+      "non_float_summary": {
+        "embedding_dim": 640,
+        "num_tokens": 242
+      }
+    },
+    {
+      "run": 2,
+      "predict_wall_seconds": 0.1276,
+      "n_floats": 642,
+      "finite": true,
+      "output_sha256": "0249828384666607b225a72cf140a847258a34953ac08e8aa71c2f725030d68d",
+      "min": -3.4677350521087646,
+      "max": 640.0,
+      "mean": 1.3769817292262152,
+      "std": 26.973727760092945,
+      "first8": [
+        640.0,
+        0.1817881464958191,
+        -0.12303894013166428,
+        0.1466120183467865,
+        0.03746001422405243,
+        -0.1029510647058487,
+        0.027860255911946297,
+        0.039376914501190186
+      ],
+      "non_float_summary": {
+        "embedding_dim": 640,
+        "num_tokens": 242
+      }
+    }
+  ],
+  "within_process_max_abs_diff_run1_vs_run2": 0.0,
+  "within_process_bitwise_equal": true,
+  "rss_mb_end": 1478.0,
+  "peak_rss_mb": 2217.5,
+  "total_wall_seconds": 17.904
+}

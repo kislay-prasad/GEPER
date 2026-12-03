@@ -1,0 +1,4 @@
+# full log: /tmp/claude-0/-home-user-GEPER/8416f4ea-02fc-517a-b82d-6729309942d3/scratchpad/onb57/res_r5_2.txt  sha256 2da474cc9c8b5f64d2e3797c2fbd8c7ed0c8808b6f1c13125033c82d9f4dc1ad
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+1817 passed, 1 warning in 679.77s (0:11:19)
+EXIT 0

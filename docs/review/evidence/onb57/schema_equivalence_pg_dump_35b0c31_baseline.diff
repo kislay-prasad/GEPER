@@ -1,0 +1,24 @@
+4060a4061
+>     totp_last_used_step bigint,
+4067d4067
+<     totp_last_used_step bigint,
+10179a10180,10188
+> -- Name: COLUMN users.totp_last_used_step; Type: ACL; Schema: public; Owner: -
+> --
+> 
+> GRANT SELECT(totp_last_used_step),UPDATE(totp_last_used_step) ON TABLE public.users TO clinical_web;
+> GRANT SELECT(totp_last_used_step),UPDATE(totp_last_used_step) ON TABLE public.users TO clinical_worker;
+> GRANT SELECT(totp_last_used_step),UPDATE(totp_last_used_step) ON TABLE public.users TO clinical_auth;
+> 
+> 
+> --
+10230,10238d10238
+< 
+< 
+< --
+< -- Name: COLUMN users.totp_last_used_step; Type: ACL; Schema: public; Owner: -
+< --
+< 
+< GRANT SELECT(totp_last_used_step),UPDATE(totp_last_used_step) ON TABLE public.users TO clinical_web;
+< GRANT SELECT(totp_last_used_step),UPDATE(totp_last_used_step) ON TABLE public.users TO clinical_worker;
+< GRANT SELECT(totp_last_used_step),UPDATE(totp_last_used_step) ON TABLE public.users TO clinical_auth;

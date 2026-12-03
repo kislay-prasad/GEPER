@@ -1,0 +1,28 @@
+4a5
+> \restrict 8Y0kBe4Gh3l9Q7x4fMtqDRYtmyqiVenAfLA5j3K168QCs7uI2Joe2gfWKFGA14f
+2497a2499
+>     totp_last_used_step bigint,
+2504d2505
+<     totp_last_used_step bigint,
+7386a7388,7396
+> -- Name: COLUMN users.totp_last_used_step; Type: ACL; Schema: public; Owner: -
+> --
+> 
+> GRANT SELECT(totp_last_used_step),UPDATE(totp_last_used_step) ON TABLE public.users TO clinical_web;
+> GRANT SELECT(totp_last_used_step),UPDATE(totp_last_used_step) ON TABLE public.users TO clinical_worker;
+> GRANT SELECT(totp_last_used_step),UPDATE(totp_last_used_step) ON TABLE public.users TO clinical_auth;
+> 
+> 
+> --
+7440,7448d7449
+< -- Name: COLUMN users.totp_last_used_step; Type: ACL; Schema: public; Owner: -
+< --
+< 
+< GRANT SELECT(totp_last_used_step),UPDATE(totp_last_used_step) ON TABLE public.users TO clinical_web;
+< GRANT SELECT(totp_last_used_step),UPDATE(totp_last_used_step) ON TABLE public.users TO clinical_worker;
+< GRANT SELECT(totp_last_used_step),UPDATE(totp_last_used_step) ON TABLE public.users TO clinical_auth;
+< 
+< 
+< --
+7509a7511
+> \unrestrict 8Y0kBe4Gh3l9Q7x4fMtqDRYtmyqiVenAfLA5j3K168QCs7uI2Joe2gfWKFGA14f

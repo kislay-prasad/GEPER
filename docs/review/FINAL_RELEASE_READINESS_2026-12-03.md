@@ -21,7 +21,7 @@ Branch `c3-ps1-assembly-identity`, head `8ea7c27`, run number 678, id 4700193436
 4. ONB-64: nginx `$host` drops the port and breaks browser writes on non-default ports; documented (`$http_host`).
 
 ## Register items
-VF-25 (not reproduced, cause unproven; three more clean bound+MFA runs on each of PG15/16/17 add no explanation): OPEN. ONB-53, ONB-72, VF-26: founder decisions, protected files untouched. ONB-55: FIXED AND VERIFIED (application rule; residual stated). ONB-57, ONB-59: NOT VERIFIED (no 0023-level image can be built; Docker scope of ONB-59 not run): unchanged, blockers precisely recorded in their rows. VF-06, ONB-79, ONB-90: FIXED AND VERIFIED on run 678 (gitleaks clean, geper job green). ONB-77: FIXED AND VERIFIED on run 679 (all 9 jobs green, clinical 6634 passed). VF-06 (reviewer line blank, a founder entry): FIXED BUT NOT VERIFIED. ONB-41, ONB-51, ONB-64: stay OPEN.
+VF-25 (not reproduced, cause unproven; three more clean bound+MFA runs on each of PG15/16/17 add no explanation): OPEN. ONB-53, ONB-72, VF-26: founder decisions, protected files untouched. ONB-55: FIXED AND VERIFIED (application rule; residual stated). ONB-57, ONB-59: NOT VERIFIED (no 0023-level image can be built; Docker scope of ONB-59 not run): unchanged, blockers precisely recorded in their rows. VF-06, ONB-79, ONB-90: FIXED AND VERIFIED on run 678 (gitleaks clean, geper job green). ONB-77: FIXED AND VERIFIED on runs 679 and 680 (each 9 of 9 jobs green, clinical 6634 passed, 1 skipped). VF-06: independent reviewer REQUIRED (founder Option B), package prepared, no reviewer named: FIXED BUT NOT VERIFIED (sign-off BLOCKED BY EXTERNAL APPROVAL). ONB-57: no original 0023-level artifact exists; a derived reconstruction passes (5341 passed) but is not the original: NOT VERIFIED. ONB-59: six models VERIFIED with real weights, Evo2 NOT RUN (no GPU): row stays NOT VERIFIED. ONB-41, ONB-51, ONB-64: stay OPEN.
 
 ## External-only blockers
 Independent assessment of 0024 then 0025; hospital DBA review and execution; DBA logging pin; maintenance window and rollout; staging on the hospital PostgreSQL version; the hospital's proxy and SSO; founder decisions (ONB-53, ONB-72, VF-26, reviewer line of `.gitleaksignore`).
@@ -31,3 +31,13 @@ Independent assessment of 0024 then 0025; hospital DBA review and execution; DBA
 
 Run 679, id 47046401487, push of ce2b206 to c3-ps1-assembly-identity, 9 of 9 jobs SUCCESS (clinical/ pytest PostgreSQL `6634 passed, 1 skipped` in 45:53; geper/ `6208 passed, 26 skipped, 50 deselected`; kim_pipeline/ `1450 passed, 4 skipped`; shared/ `39 passed, 4 skipped`; ruff, mypy, gitleaks, pip-audit, deployment files green). Local pre-push evidence: clean PG15/16/17 clusters, 6633 passed 2 skipped each (root-only server-log skips), no fixture errors.
 No pull request was opened and no further run was started. This is an engineering CI result, not an approval or a hospital-readiness statement.
+
+## GitHub Actions run 680 and closure items (2026-12-03)
+
+Run 680 (id 47058835771, push of 22e66fd to c3-ps1-assembly-identity; the second authorised run): 9 of 9 jobs success; clinical 6634 passed, 1 skipped; geper 6208 passed, 26 skipped, 50 deselected; kim_pipeline 1450 passed, 4 skipped; shared 39 passed, 4 skipped. No PR opened.
+
+- ONB-57: docs/review/ONB57_0023_LEVEL_RECONSTRUCTION.md (derived tree, not original; NOT VERIFIED).
+- ONB-59: docs/onboarding/ONB59_REAL_MODEL_VALIDATION.md (six models with real weights; Evo2 not run).
+- VF-06: docs/review/VF06_INDEPENDENT_REVIEW_PACKAGE.md (independent reviewer required; none named).
+- Still open on founder decisions: ONB-53, ONB-72, VF-26 (protected files untouched). VF-25 OPEN (cause unproven). ONB-55 FIXED AND VERIFIED.
+- NOT hospital-ready. Commits after 22e66fd are local only and not covered by a CI run.

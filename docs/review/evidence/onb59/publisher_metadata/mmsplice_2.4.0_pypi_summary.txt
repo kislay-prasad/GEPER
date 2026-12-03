@@ -1,0 +1,2 @@
+MIT license https://github.com/gagneurlab/mmsplice
+[('mmsplice-2.4.0-py2.py3-none-any.whl', 'd70a3a281b9433b89e6a8612cc2ca2611f54c35b90f46e16772b2868ec94b60a', 62420667), ('mmsplice-2.4.0.tar.gz', 'e467f5a96485afe1fbd01ab91dc22261df9c256fb67c4bc0d8fb38017b99c0ed', 62412873)]

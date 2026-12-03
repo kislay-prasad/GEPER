@@ -1,0 +1,97 @@
+{
+  "model": "hyenadna",
+  "tag": "A",
+  "torch": "2.7.1+cpu",
+  "torch_threads": 4,
+  "cpu_count": 4,
+  "platform": "Linux-6.18.44-fc-v1157-x86_64-with-glibc2.39",
+  "python": "3.12.3",
+  "device_cuda_available": false,
+  "transformers": "4.56.2",
+  "input": {
+    "kind": "synthetic DNA",
+    "len": 4096,
+    "sha256": "bc9c9a0d1fafc982dcf521c894c5e02c3760356d6000747f1daa2733bea10e9a"
+  },
+  "class": "models.hyenadna.HyenaDNAModel",
+  "is_available": true,
+  "import_seconds": 5.905,
+  "load_seconds": 5.512,
+  "rss_mb_after_load": 651.9,
+  "peak_rss_mb_after_load": 788.9,
+  "rss_mb_before": 274.3,
+  "n_parameters": 6550528,
+  "param_dtype": "torch.float32",
+  "first_result_keys": [
+    "embedding_dim",
+    "embedding_mean",
+    "meta",
+    "num_tokens",
+    "truncated"
+  ],
+  "first_result_meta": {
+    "model": "hyenadna",
+    "device": "cpu",
+    "sequence_length": 4096,
+    "inference_seconds": 0.461
+  },
+  "runs": [
+    {
+      "run": 1,
+      "predict_wall_seconds": 0.4611,
+      "n_floats": 258,
+      "finite": true,
+      "output_sha256": "0c813e8ae71464f4d1e213366423043e692b4ea4ec9c02c11880e492b3c0ec6a",
+      "min": -1.750662088394165,
+      "max": 4098.0,
+      "mean": 16.88595491229347,
+      "std": 255.0707630935975,
+      "first8": [
+        256.0,
+        -0.5012222528457642,
+        -0.4213481843471527,
+        -0.48097658157348633,
+        -0.5629680752754211,
+        -0.6927213668823242,
+        -0.6327889561653137,
+        0.8291073441505432
+      ],
+      "non_float_summary": {
+        "embedding_dim": 256,
+        "num_tokens": 4098,
+        "truncated": false
+      }
+    },
+    {
+      "run": 2,
+      "predict_wall_seconds": 0.4005,
+      "n_floats": 258,
+      "finite": true,
+      "output_sha256": "0c813e8ae71464f4d1e213366423043e692b4ea4ec9c02c11880e492b3c0ec6a",
+      "min": -1.750662088394165,
+      "max": 4098.0,
+      "mean": 16.88595491229347,
+      "std": 255.0707630935975,
+      "first8": [
+        256.0,
+        -0.5012222528457642,
+        -0.4213481843471527,
+        -0.48097658157348633,
+        -0.5629680752754211,
+        -0.6927213668823242,
+        -0.6327889561653137,
+        0.8291073441505432
+      ],
+      "non_float_summary": {
+        "embedding_dim": 256,
+        "num_tokens": 4098,
+        "truncated": false
+      }
+    }
+  ],
+  "within_process_max_abs_diff_run1_vs_run2": 0.0,
+  "within_process_bitwise_equal": true,
+  "rss_mb_end": 742.4,
+  "peak_rss_mb": 806.1,
+  "total_wall_seconds": 12.281
+}

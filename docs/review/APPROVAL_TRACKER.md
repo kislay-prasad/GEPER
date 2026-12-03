@@ -350,3 +350,6 @@ Counts after this reconciliation are in section 11 (160 rows).
 
 
 **UPDATE 2026-12-03:** the founder-approved additional run executed as run 679 (id 47046401487, ce2b206, c3-ps1-assembly-identity): 9 of 9 jobs green (clinical `6634 passed, 1 skipped`). Register ONB-77 is FIXED AND VERIFIED. No pull request was opened and no further run was started.
+
+
+**UPDATE 2026-12-03 (2):** run 680 (id 47058835771, 22e66fd): 9 of 9 green. Founder decisions recorded: VF-06 Option B (independent reviewer required, none named); ONB-57 reconstruction done as a DERIVED artifact (NOT VERIFIED); ONB-59 six models validated with real weights, Evo2 not run. No further run is authorised.

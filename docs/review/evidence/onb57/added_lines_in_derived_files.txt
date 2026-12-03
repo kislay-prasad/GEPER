@@ -1,0 +1,133 @@
+### clinical/tests/precutover.py  (+1 / -8)
++    return ROLLBACK_0023.read_text(encoding="utf-8")
+### clinical/tests/test_b11_catalogue_conformance.py  (+4 / -47)
++does, in two ways, on the final schema (`schema.sql`, 0001..0023), scratch PostgreSQL only:
++    def _explained_for_request_role(where: str, sql: str) -> str | None:
++            if self._explained_for_request_role(where, sql) is None
+### clinical/tests/test_idn08_handlers_run_off_the_event_loop.py  (+2 / -8)
++                    in {"router", "session_router", "clinic_genome_router", "portal_genome_router"}
++        assert count == 83, f"the census of route handlers changed: {count} (was 83)"
+### clinical/tests/test_privilege_boundary.py  (+1 / -20)
++_ROLES = ("clinical_app", "clinical_retention", "clinical_web", "clinical_worker", "clinical_auth")
+### clinical/tests/test_rem_data_preflight.py  (+2 / -3)
++        assert "0 of 14 could be evaluated" in text and "NOT a pass" in text, text
++        assert "14 of 14 evaluated, none would block" in text and blocking == 0, text
+### clinical/tests/test_stab_auth14_credential_lifecycle.py  (+1 / -4)
++        assert auth_source.count("Depends(_get_auth_data_access)") == 4
+### clinical/tests/test_stab_data11_application_cutover.py  (+7 / -54)
++        assert len(tables) == 40, tables
++                assert table in CREDENTIAL_TABLES, f"{role} lost read on {table}"
++        # 40 tables - the 3 credential tables closed to both roles
++        assert readable == 37
++                    assert table in CREDENTIAL_TABLES
++            # 4 with AUTH-15: the two login routes and the two first-enrolment routes (all four are unauthenticated credential routes)
++            auth_source.count("Depends(_get_auth_data_access)") == 4 and "Depends(_get_data_access)" not in auth_source
+### clinical/tests/test_stab_migrations_0014_0017.py  (+2 / -15)
++            f"SELECT md5(coalesce(string_agg((to_jsonb(x) - ({added}))::text, '|' "
++            f"ORDER BY (to_jsonb(x) - ({added}))::text), '')) FROM {t} x"
+### clinical/tests/test_staff_directory_endpoints.py  (+4 / -19)
++            "FROM audit_log WHERE action IN ('staff_directory_list', 'staff_user_read', 'staff_organisation_read') "
++        assert set(a) == {"org_id", "name", "created_at", "disabled"} and a["disabled"] is False
++            ("/admin/organisation", "staff_organisation_read", "organisation", "<none>"),
++        assert {r[0] for r in rows} == {"staff_directory_list", "staff_user_read", "staff_organisation_read"}
+### clinical/tests/test_verify_data11_http_surface.py  (+1 / -18)
++        unexpected = with_headers
+### clinical/tests/test_verify_data11_migrations_and_rollback.py  (+10 / -30)
++  1. a database built by APPLYING 0001..0023 equals one built from schema.sql (catalogue and migration history, checksums included);
++  6. the migration runner's own drift check is clean after 0023.
++        assert [m.version for m in migrations] == list(range(1, 24))
++            assert applied == tuple(range(1, 24)), applied
++            assert hist_schema == hist_migrated and len(hist_migrated) == 23
++            assert history(c) == hist23
++            c.execute("DELETE FROM schema_migrations WHERE version IN (22, 23)")
++            assert migrate.migrate(c) == (22, 23)
++            assert diff(snap23, catalogue_snapshot(c)) == {}, "re-applying does not reproduce the state after 0023"
++            assert history(c) == hist23
+### clinical/tests/test_verify_data11_privileges_and_bypass.py  (+12 / -58)
++DATA-11 independent-verification (V1): PRIVILEGE MATRIX AND BYPASS ATTEMPTS, as REAL LOGINS on the final schema (0001..0023).
++    def test_there_are_exactly_these_definer_functions_and_the_count_is_31(self, world):
++            len(found) == 31
++        )  # 12 from 0022, 18 from 0023 (the 16th, provisioning_may_insert, is the R-7 fix; the 17th and 18th, auth_role_assignments and auth_recovery_request_details, are VF-14), 1 earlier trigger function = 31
++        trigger_functions = 1  # call_sets_require_redaction_audit: a trigger function cannot be called directly
++        # five roles x 31 functions; every (role, function) pair that is not a grant, minus the trigger function, is called and refused
++        assert refused == called == 5 * 31 - sum(len(v) for v in EXPECTED_EXECUTE.values()) - 5 * trigger_functions
++    @pytest.mark.parametrize("role", (WEB, WORKER, RETENTION, APP, AUTH))
++    @pytest.mark.parametrize("role", (WEB, WORKER, RETENTION, APP, AUTH))
++    @pytest.mark.parametrize("role", (WEB, WORKER, RETENTION, APP, AUTH))
++    @pytest.mark.parametrize("role", (WEB, WORKER, RETENTION, APP, AUTH))
++    @pytest.mark.parametrize("role", (WEB, WORKER, RETENTION, APP, AUTH))
+### clinical/tests/test_verify_data11_tenant_matrix.py  (+10 / -35)
++clinical_app (legacy) and clinical_auth on the FINAL schema (0001..0023, from schema.sql).
++  1. CENSUS         every table with an `org_id` column is derived from the catalogue (40 today), has row-level security enabled and exactly
++EXPECTED_ORG_TABLES = 40
++    def test_the_list_is_derived_from_the_catalogue_and_is_the_forty_tables(self, world):
++    def test_the_only_public_tables_without_an_org_id_are_the_migration_history(self, world):
++        assert names == ["schema_migrations"], names
++        assert len(rows) == 5
++            assert sorted(result["select_denied_by_privilege"]) == sorted(CREDENTIAL_TABLES)
++            readable = [t for t in world.tables if t not in CREDENTIAL_TABLES]
++        "organisations": {"SELECT(org_id)", "SELECT(name)", "SELECT(disabled)"},
+### clinical/tests/test_vf07_trusted_proxies.py  (+1 / -7)
++        if name != "clinical-api":
+### clinical/tests/test_vf08_package_generator.py  (+2 / -2)
++    assert [s["version"] for s in manifest["stages"]] == list(range(14, 24))
++    for stage in gen.stages(14, 23):
+### clinical/tests/test_w132_login_refusal_parity.py  (+2 / -6)
++        assert "login" in calls, calls
++        assert {"login", "patient_login"} <= called, called
+### clinical/tests/test_w132_structural_guards.py  (+1 / -19)
++        assert len(census) == 94, census
+### clinical/tests/test_w139_remaining_w132_items.py  (+3 / -40)
++        assert len(AUTHENTICATED_STAFF_ROUTES) == 80, "a staff route left the list without being probed"
++        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 640, observed
++        assert {"org_id", "name", "created_at", "disabled"} <= set(organisation.json()), organisation.text
+### clinical/tests/test_w141_system_role_is_not_assignable.py  (+4 / -12)
++        from clinical.data_access import HUMAN_ASSIGNABLE_ROLES
++        for role in HUMAN_ASSIGNABLE_ROLES:
++        assert set(HUMAN_ASSIGNABLE_ROLES) <= held, held
++        assert "System" not in held, held
+### clinical/tests/test_w147_migration_0003_retraction.py  (+4 / -8)
++        assert app_via_catalog == 41, (
++        )  # 34 + the six tables migrations 0014-0016, 0018 and 0019 grant to clinical_app + 0020's report_legal_hold_events (= 41)
++        assert app_via_is == app_via_catalog - 3, (
++            "tables. Re-read the measurement in this docstring before adjusting anything."
+### clinical/tests/test_w152_admin_surface.py  (+11 / -41)
++def seeded(clinical_dsn):
++            json={"role": "Approver", "basis": "FRCPath, 2019"},
++            json={"role": "Approver", "basis": "FRCPath, 2019"},
++            json={"role": "Approver"},
++            json={"role": "Approver", "basis": "FRCPath, 2019"},
++            json={"role": "Administrator"},
++                json={"role": "Administrator"},
++            json={"role": "Approver", "basis": "planted-in-org-b"},
++                json={"role": "Administrator"},
++            assert calls[0] == handler, (
++                json={"role": "Administrator"},
+### clinical/tests/test_w153_first_administrator_bootstrap.py  (+1 / -6)
++        assert "assign_role" in referenced
+### clinical/tests/test_w157_laboratory_reachability.py  (+1 / -6)
++        assert len(served_routes(app)) == 94, served_routes(app)
+### clinical/tests/test_w171_compose_and_secrets.py  (+5 / -36)
++        for role in ("web", "auth", "worker"):  # DATA-11 cutover: one DSN per role, each carrying its own role's password
++        for name in ("clinical_dsn", "clinical_web_dsn", "clinical_auth_dsn", "clinical_worker_dsn", "clinical_bootstrap_dsn"):
++        assert result.stdout.count("kept") == 12 and "created" not in result.stdout.replace("created  directory", "")
++            if name != "clinical-api":
++        assert set(declared) == set(COMPOSE_SECRETS)  # D-09: the script's files and the two custodian-made shares
+### clinical/tests/verify_data11_support.py  (+3 / -15)
++Shared support for the independent-verification matrix tests `test_verify_data11_*.py` (DATA-11, migrations 0022 + 0023).
++  * `world`            a module-scoped database built from `clinical/schema.sql` (the final state: 0001..0023), two organisations, one real
++ALL_ROLES = (WEB, WORKER, AUTH, APP, RETENTION)
+### docker-compose.clinical.yml  (+1 / -181)
++#   ops       one-shot operator jobs (first-administrator provisioning).
+### docs/CLINICAL_DEPLOYMENT.md  (+3 / -28)
++twelve files in `./secrets/` (DATA-11 cutover: one login role and one DSN per component, see
++`docs/review/DATA11_APPLICATION_CUTOVER.md`):
++2. Recreate the roles with the same passwords: run `python -m clinical.bootstrap`
+### scripts/build_staged_migration_package.py  (+3 / -3)
++B4 / VF-08: builds (and verifies) the STAGED MIGRATION PACKAGE a hospital DBA receives for migrations 0014..0023 (0022/0023 stay frozen).
++What it records, per stage N in FIRST..LAST (default 14..23):
++LAST_DEFAULT = 23
+### scripts/clinical-secrets.sh  (+3 / -23)
++usage: clinical-secrets.sh [--check] [--dir DIR] [--db-host HOST] [--db-name NAME]
++    for pair in "clinical_dsn:clinical_app_password" "clinical_web_dsn:clinical_web_password" "clinical_auth_dsn:clinical_auth_password" "clinical_worker_dsn:clinical_worker_password" "clinical_bootstrap_dsn:postgres_password"; do
++unset app_pw pg_pw web_pw worker_pw auth_pw

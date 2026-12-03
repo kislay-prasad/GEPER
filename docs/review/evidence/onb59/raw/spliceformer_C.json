@@ -1,0 +1,96 @@
+{
+  "model": "spliceformer",
+  "tag": "C",
+  "torch": "2.7.1+cpu",
+  "torch_threads": 4,
+  "cpu_count": 4,
+  "platform": "Linux-6.18.44-fc-v1157-x86_64-with-glibc2.39",
+  "python": "3.12.3",
+  "device_cuda_available": false,
+  "transformers": "4.56.2",
+  "input": {
+    "kind": "synthetic ref/alt SNV window",
+    "len": 10000,
+    "ref_sha256": "1498c6c843a2dbdadb667784785a577cffb3f9cfd5f8f8140e31e8be82fa6947",
+    "alt_sha256": "76f5f14249f1376ed0ebfa8f0f097e7d307b2b7e91a82482466ba255e10c421d"
+  },
+  "class": "pipeline.models.spliceformer_plugin.SpliceFormerPlugin",
+  "is_available": true,
+  "import_seconds": 0.052,
+  "load_seconds": 1.134,
+  "rss_mb_after_load": 375.4,
+  "peak_rss_mb_after_load": 375.2,
+  "rss_mb_before": 274.4,
+  "n_parameters": 1132689,
+  "param_dtype": "torch.float32",
+  "first_result_keys": [
+    "classification",
+    "confidence",
+    "details",
+    "meta",
+    "score"
+  ],
+  "first_result_meta": {
+    "model": "spliceformer",
+    "version": "spliceformer;ref=2c225dc23794007d7fc0db6b710b5addf2330303;checkpoint=transformer_encoder_40k_171022_0",
+    "device": "cpu",
+    "inference_seconds": 0.7475
+  },
+  "runs": [
+    {
+      "run": 1,
+      "predict_wall_seconds": 0.7475,
+      "n_floats": 7,
+      "finite": true,
+      "output_sha256": "450d45cb4eeb4eb607d2386385f0b569207ac44b9e34937dcbcd036afcebc71f",
+      "min": 1.3945282262284309e-08,
+      "max": 5000.0,
+      "mean": 714.2858443025498,
+      "std": 1749.6354774802667,
+      "first8": [
+        0.00028792954981327057,
+        0.00028792954981327057,
+        1.3945282262284309e-08,
+        1.715973485261202e-05,
+        2.9155518859624863e-05,
+        5000.0,
+        0.00028792954981327057
+      ],
+      "non_float_summary": {
+        "score": 0.00028792954981327057,
+        "classification": "no_significant_effect",
+        "confidence": 0.00028792954981327057
+      }
+    },
+    {
+      "run": 2,
+      "predict_wall_seconds": 0.7038,
+      "n_floats": 7,
+      "finite": true,
+      "output_sha256": "450d45cb4eeb4eb607d2386385f0b569207ac44b9e34937dcbcd036afcebc71f",
+      "min": 1.3945282262284309e-08,
+      "max": 5000.0,
+      "mean": 714.2858443025498,
+      "std": 1749.6354774802667,
+      "first8": [
+        0.00028792954981327057,
+        0.00028792954981327057,
+        1.3945282262284309e-08,
+        1.715973485261202e-05,
+        2.9155518859624863e-05,
+        5000.0,
+        0.00028792954981327057
+      ],
+      "non_float_summary": {
+        "score": 0.00028792954981327057,
+        "classification": "no_significant_effect",
+        "confidence": 0.00028792954981327057
+      }
+    }
+  ],
+  "within_process_max_abs_diff_run1_vs_run2": 0.0,
+  "within_process_bitwise_equal": true,
+  "rss_mb_end": 495.6,
+  "peak_rss_mb": 549.3,
+  "total_wall_seconds": 2.638
+}

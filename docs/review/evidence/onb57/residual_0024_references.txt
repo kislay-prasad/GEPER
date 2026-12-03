@@ -1,0 +1,39 @@
+# residual references to 0024 / the onboarding workstream in the reconstructed tree
+# pattern: 0024|WPfix|WP3|WP4|WP9|staff_invitations|onboarding_endpoints|platform_app|clinical_platform|route_classes|login_resolving|inspect_invitation|platform_operators|onboarding
+## CODE AND CONFIG (clinical/ excluding migrations/blocked_credentials, scripts/, compose/env files, geper/, .github/): matching lines
+clinical/provision.py:4:The operator CLI for hospital onboarding: one organisation and its first
+clinical/provision.py:28:        --operating-context "Initial onboarding, ticket OPS-123"
+clinical/tests/test_w165_provision_cli.py:65:        text = provision.operating_context("onboarding OPS-1")
+clinical/tests/test_w165_provision_cli.py:66:        assert text.startswith("onboarding OPS-1 [os-user=") and "host=" in text
+clinical/tests/bound_roles.py:681:    """WPfix (hospital onboarding test-infrastructure pass). The harness enrols an account at the moment a ROUTED call first uses it
+scripts/build_handoff_manifest.py:101:    # added at the final freeze (the onboarding workstream, the B1 replacement harness and the CI exclusion were built after Parts A-H were defined)
+scripts/build_handoff_manifest.py:102:    "I hospital onboarding backend: platform plane, tenant surface, tests, documents, validation scripts": (
+scripts/build_handoff_manifest.py:104:        "clinical/onboarding_endpoints.py",
+scripts/build_handoff_manifest.py:105:        "clinical/route_classes.py",
+scripts/build_handoff_manifest.py:120:        "docs/onboarding/*.md",
+scripts/build_handoff_manifest.py:125:        "scripts/onboarding_demo_seed.py",
+geper/api/tests/test_c3_grch37_full_engine_platform_identity.py:968:    "geper/tests/fixtures/c3_grch37_brca1_capture/provenance.json": "24470024b2b1e26ad6c06c2348dfefbdf71e6db3eead238e02eca3ade4cdda5e",
+geper/LIMS_EXPORT_MAPPING.md:95:  "source": "clinical_platform",
+geper/tests/test_c3_ci_exclusion_guard.py:83:    "geper/tests/fixtures/c3_grch37_brca1_capture/provenance.json": "24470024b2b1e26ad6c06c2348dfefbdf71e6db3eead238e02eca3ade4cdda5e",
+
+## DOCUMENTS that still describe 0024 / the onboarding workstream (NOT reverted: documentation, outside the brief's application/code/test scope)
+./GEPER_BACKEND_MASTER_REGISTER.md
+./GEPER_BACKEND_STABILIZATION_REPORT.md
+./GEPER_DECISION_RECONCILIATION.md
+./docs/DEPLOYMENT_SECURITY_HEADERS.md
+./docs/review/APPROVAL_TRACKER.md
+./docs/review/B11_BOUND_ROLE_SUITE_COVERAGE.md
+./docs/review/B4_STAGED_MIGRATION_PACKAGE.md
+./docs/review/CLOSURE_SPRINT_2026-11-29.md
+./docs/review/DATA11_APPLICATION_CUTOVER.md
+./docs/review/DATA11_INDEPENDENT_ASSESSMENT_PACKAGE.md
+./docs/review/DATA11_SECURITY_ASSESSMENT_CHECKLIST.md
+./docs/review/DEPLOYMENT_PACKAGE_SHA256.txt
+./docs/review/DISASTER_RECOVERY_RUNBOOK.md
+./docs/review/ENGINEERING_HANDOFF_PACKAGE_v1.md
+./docs/review/ENGINEERING_HANDOFF_PACKAGE_v1.sha256
+./docs/review/FINAL_CLOSURE_MISSION_REPORT.md
+./docs/review/HOSPITAL_DBA_MIGRATION_AND_DEPLOYMENT_CHECKLIST.md
+./docs/review/HOSPITAL_INFRASTRUCTURE_AND_DEPLOYMENT_CHECKLIST.md
+./docs/review/MIGRATION_0014_0017_DBA_RUNBOOK.md
+./docs/review/ONBOARDING_DESIGN.md

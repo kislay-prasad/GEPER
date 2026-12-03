@@ -245,6 +245,7 @@ class TestCombinedWorkflow:
             sample_id="S_COMBINED",
             kim_root=kim_root,
             geper_root=geper_root,
+            assembly="GRCh38",
         )
 
         assert result.success is True
@@ -253,7 +254,12 @@ class TestCombinedWorkflow:
         assert result.geper_report_md is not None
 
         report_text = Path(result.geper_report_md).read_text()
-        assert result.filtered_vcf_path in report_text
+        # GEPER consumes the assembly-declared COPY of Kim's VCF; Kim's own file is left untouched.
+        assert result.geper_input_vcf in report_text
+        assert result.geper_input_vcf != result.filtered_vcf_path
+        assert "##assembly=" not in Path(result.filtered_vcf_path).read_text()
+        assert "##assembly=GRCh38" in Path(result.geper_input_vcf).read_text()
+        assert result.assembly == "GRCh38"
 
     def test_qc_metrics_sidecar_is_written_and_threaded_to_geper(self, tmp_path):
         """report review round 7: kim's real checkpoint values must
@@ -275,6 +281,7 @@ class TestCombinedWorkflow:
             sample_id="S_QC",
             kim_root=kim_root,
             geper_root=geper_root,
+            assembly="GRCh38",
         )
         assert result.success is True
 
@@ -342,7 +349,7 @@ class TestRelativePathResolution:
         invocation_dir = tmp_path / "wherever_the_user_ran_this_from"
         invocation_dir.mkdir()
         (invocation_dir / "r1.fastq").write_text("@read\nACGT\n+\nIIII\n")
-        (invocation_dir / "ref.fasta").write_text(">chr1\nACGT\n")
+        (invocation_dir / "ref.fasta").write_text(">chrToy\nACGT\n")
         monkeypatch.chdir(invocation_dir)
 
         result = run_combined(
@@ -353,6 +360,7 @@ class TestRelativePathResolution:
             sample_id="TEST01",
             kim_root=kim_root,
             geper_root=geper_root,
+            assembly="GRCh38",
         )
 
         assert result.success is True
@@ -541,53 +549,46 @@ class TestAssemblyForwardingEndToEnd:
         geper_results = json.loads(Path(result.geper_results_json).read_text())
         assert geper_results["assembly"] == "GRCh38"
 
-    def test_explicit_assembly_is_never_overridden_by_detection(self, tmp_path):
-        # kim's checkpoint says GRCh38; the caller explicitly asked for
-        # GRCh37 -- the explicit, human-supplied value must win, never
-        # silently replaced by auto-detection.
+    def test_explicit_assembly_conflicting_with_detection_is_refused(self, tmp_path):
+        # Kim's checkpoint says GRCh38; the caller declared GRCh37. Neither is silently preferred: refused.
         kim_root = tmp_path / "kim_pipeline"
         kim_root.mkdir()
         _write(kim_root / "main.py", FAKE_KIM_MAIN_WITH_DETECTED_BUILD)
-
         geper_root = tmp_path / "geper"
         geper_root.mkdir()
         _write(geper_root / "main.py", FAKE_GEPER_MAIN)
 
-        result = run_combined(
-            fastq_r1="r1.fastq",
-            reference_fasta="ref.fasta",
-            kim_output_dir=str(tmp_path / "kim_out"),
-            geper_output_dir=str(tmp_path / "geper_out"),
-            sample_id="S_BUILD_EXPLICIT",
-            kim_root=kim_root,
-            geper_root=geper_root,
-            assembly="GRCh37",
-        )
-        assert result.success is True
-        geper_results = json.loads(Path(result.geper_results_json).read_text())
-        assert geper_results["assembly"] == "GRCh37"
+        with pytest.raises(BridgeError, match=r"\[assembly\].*Conflicting"):
+            run_combined(
+                fastq_r1="r1.fastq",
+                reference_fasta="ref.fasta",
+                kim_output_dir=str(tmp_path / "kim_out"),
+                geper_output_dir=str(tmp_path / "geper_out"),
+                sample_id="S_BUILD_EXPLICIT",
+                kim_root=kim_root,
+                geper_root=geper_root,
+                assembly="GRCh37",
+            )
+        assert not (tmp_path / "geper_out" / "geper_results.json").exists()
 
-    def test_undetermined_build_leaves_assembly_unset(self, tmp_path):
-        # The real MT:3243-only fixture's shape: kim's own fake main
-        # here uses the plain FAKE_KIM_MAIN, which carries no
-        # detected_genome_build key at all -- must not fabricate one.
+    def test_undetermined_build_is_refused_not_assumed(self, tmp_path):
+        # The real MT-only shape: Kim records no detected build and no --assembly is given. The bridge must not
+        # assume one; GEPER is never invoked.
         kim_root = tmp_path / "kim_pipeline"
         kim_root.mkdir()
         _write(kim_root / "main.py", FAKE_KIM_MAIN)
-
         geper_root = tmp_path / "geper"
         geper_root.mkdir()
         _write(geper_root / "main.py", FAKE_GEPER_MAIN)
 
-        result = run_combined(
-            fastq_r1="r1.fastq",
-            reference_fasta="ref.fasta",
-            kim_output_dir=str(tmp_path / "kim_out"),
-            geper_output_dir=str(tmp_path / "geper_out"),
-            sample_id="S_NO_BUILD",
-            kim_root=kim_root,
-            geper_root=geper_root,
-        )
-        assert result.success is True
-        geper_results = json.loads(Path(result.geper_results_json).read_text())
-        assert geper_results["assembly"] is None
+        with pytest.raises(BridgeError, match=r"\[assembly\].*No genome build could be established"):
+            run_combined(
+                fastq_r1="r1.fastq",
+                reference_fasta="ref.fasta",
+                kim_output_dir=str(tmp_path / "kim_out"),
+                geper_output_dir=str(tmp_path / "geper_out"),
+                sample_id="S_NO_BUILD",
+                kim_root=kim_root,
+                geper_root=geper_root,
+            )
+        assert not (tmp_path / "geper_out" / "geper_results.json").exists()

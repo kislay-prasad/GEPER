@@ -291,7 +291,11 @@ def resolve_gene_symbol_detail(
             GeneResolutionStatus.RESOLVED,
             symbols[0],
             "ensembl_single_candidate",
-            reason=f"Exactly one protein-coding gene ({symbols[0]}) overlaps this position.",
+            reason=(
+                f"Exactly one protein-coding gene ({symbols[0]}) overlaps this position."
+                if coding
+                else f"Exactly one gene ({symbols[0]}, non-protein-coding) overlaps this position."
+            ),
         )
 
     return _disambiguate_overlapping_genes(symbols, pos, build)

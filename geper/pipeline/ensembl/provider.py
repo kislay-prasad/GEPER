@@ -224,6 +224,8 @@ class LocalDatasetEnsemblProvider:
         self._ensure_loaded()
         chrom = _normalize_chrom(chrom)
         entries = self._by_chrom.get(chrom)
+        if chrom == "MT" and not entries:
+            return None
         if not entries:
             return []
 
@@ -242,6 +244,11 @@ class LocalDatasetEnsemblProvider:
             for start, end, symbol in entries[:cutoff]
             if start <= pos <= end
         ]
+        # MT: the cache holds protein-coding genes only, but 24 of the 37 mitochondrial genes are tRNA/rRNA genes
+        # (e.g. MT-TL1, m.3243A>G). A clean local miss there is NOT authoritative -- return None so the caller falls
+        # through to the live Ensembl overlap/region answer instead of reporting "no gene overlaps this position".
+        if chrom == "MT" and not matches:
+            return None
         return matches
 
 

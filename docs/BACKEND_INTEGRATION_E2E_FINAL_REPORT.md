@@ -6,7 +6,7 @@ Scope: backend only (UI out of scope). Branch `c3-ps1-assembly-identity`, base c
 
 | # | Stage | Status | Summary |
 |---|---|---|---|
-| 1 | Bridge integration (`bridge/combined_pipeline.py`) | **PASS** (one handoff gap, see F-a) | FASTQ → Kim → VCF → GEPER → report ran end to end with exit 0. Resume, timeout and missing-input paths exercised for real. |
+| 1 | Bridge integration (`bridge/combined_pipeline.py`) | **PASS** (F-a assembly handoff fixed in Round 2, uncommitted) | FASTQ → Kim → VCF → GEPER → report ran end to end with exit 0. Resume, timeout and missing-input paths exercised for real. |
 | 2 | Docker (processing + clinical compose) | **PASS with deviations** | Both images built; both stacks launched; migrations 1–25 applied; DB connectivity and worker→clinical-DB link verified. `processing-api` healthcheck reports unhealthy (F-g, environmental). |
 | 3 | E2E on `test_data/` | **PASS** | VCF, annotation, evidence assembly, interpretation, JSON, Markdown and both PDFs produced; clinical DB record persisted via the worker path. |
 | 4 | External integrations | **PASS (no genuine failures observed)** | Ensembl, ClinVar, ClinGen, MaveDB healthy in the run; 30 `live_network` tests passed; gnomAD intentionally skipped for MT; Evo2 not run (no GPU). |
@@ -49,18 +49,67 @@ Scope: backend only (UI out of scope). Branch `c3-ps1-assembly-identity`, base c
 - Clinical suite: 6720 passed on PG15/16/17 (earlier in this session, commit `6492ad9`).
 - `geper/` full suite: **not re-run in this pass** (its venv was no longer present and disk was exhausted); the earlier collected count was 6252 tests. The real E2E exercised the geper code in the built image.
 
-## Findings (none fixed; all need a decision)
-- **F-a** Kim VCF has no `##assembly=` header, but the clinical worker's `validate_vcf_build` requires one; the E2E needed a header added to a VCF copy. Suggested fix: the bridge writes the header when the build is known.
+## Round 2 — blocker fixes (working tree, NOT committed, NOT pushed)
+
+Fixes below are uncommitted changes on `c3-ps1-assembly-identity` (base `6492ad9`, report commit `f92822f`). All test counts in this section were produced in this round.
+
+### Blocker 1 — VCF assembly identity: FIXED (PASS)
+- New `bridge/assembly_identity.py`, wired into `bridge/combined_pipeline.py::run_combined`. Evidence sources: operator `--assembly`, Kim `detected_genome_build`, reference-FASTA `chr1` length (`.fai` or scan), and any `##assembly=` already in the VCF.
+- Refused with `BridgeError [assembly]`: unknown spelling, two sources naming different builds, no build established (including a mitochondrial-only reference, which cannot establish one by itself), any verified build other than GRCh38, an unrecognised chr1 length.
+- `##assembly=GRCh38` is written only after those checks pass, to a **copy** (`filtered_variants.assembly.vcf`); Kim's own VCF is untouched. The decision and its evidence are recorded in `<kim>/<sample>/assembly_identity.json`; `CombinedPipelineResult` gains `geper_input_vcf` and `assembly`.
+- Honest limit: for the MT-only test reference the only evidence is the operator's declaration (rCRS is identical in GRCh37 and GRCh38); the record says "Operator-declared only" rather than claiming independent verification.
+- Behaviour change: a run with no establishable build now fails instead of proceeding with no assembly. Three existing bridge tests that pinned the old behaviour were updated (two now assert refusal), five more now pass `assembly="GRCh38"`.
+- Tests: `bridge/tests/test_assembly_identity.py` (valid and invalid declarations) + updated `bridge/tests/test_bridge.py`. **`bridge/tests`: 55 passed.**
+
+### Blocker 2 — MT-TL1 / m.3243A>G: FIXED (PASS); ClinVar-vs-ACMG disagreement is legitimate, not a defect
+- Search for a "static Ensembl 116 mitochondrial gene table": **none exists in the repository** (searched code, data and git history). Nothing was reused or invented. What exists is `kim_pipeline/pipeline/annotation/mt_gff3_bootstrap.py`, which serves Kim's own annotation stage, not GEPER gene resolution.
+- Root cause: the self-provisioned Ensembl GTF cache keeps protein-coding genes only. `LocalDatasetEnsemblProvider.genes_overlapping` returned `[]` for MT:3243; `resolve_gene_symbol_detail` treats that as authoritative, so the live Ensembl lookup never ran (the live API returns MT-TL1, biotype `Mt_tRNA`, 3230-3304). Result: no gene, no transcript, no ClinGen evidence.
+- Fix (`geper/pipeline/ensembl/provider.py`): on the MT contig a clean local miss returns `None` (not authoritative), so the existing live fallback runs. Nuclear misses still return `[]`. `geper/pipeline/clingen/utils.py`: the resolution reason no longer calls a non-coding gene "protein-coding". If the live lookup is down the result is `FAILED`, not a silent gene-less locus.
+- Test: `geper/tests/test_mt_trna_gene_resolution.py` using the verbatim live Ensembl response. Mitochondrial regression group (5 files): **67 passed, 288 subtests**.
+- Re-run on the real case (combined bridge run, `e2e4`, and the Docker worker path): `transcript.gene_symbol = MT-TL1`, `gene_biotype = Mt_tRNA`; ClinGen now returns a gene-disease validity record (MT-TL1 "Definitive", Mitochondrial Diseases GCEP); interpretation text cites it.
+- Classification is still **Uncertain Significance**, and that is the engine behaving as designed, with the disagreement preserved and surfaced:
+  - ClinVar (VCV000009589, expert panel) = Pathogenic is kept in `clinvar_crossreference` ("cross-reference only; not an input to the combining rules").
+  - PP5 is deliberately not applied (ClinGen SVI, Biesecker & Harrison 2018: circular); BP6 is evaluated but excluded from the points.
+  - Remaining criteria cannot run for this variant: PM2/BA1/BS1 (no gnomAD mitochondrial callset integrated), PP3/BP4/BP7 (nuclear predictors, no mt coverage), PS1/PM1/PM4/PM5/BP1/BP3 (tRNA gene, no protein), PS3/BS3 (no functional-assay evidence found), PP4 (no HPO supplied), PP1/BS4 (no segregation data), PS2/PM3/PM6/PS4/BS2/BP2/BP5/PP2 (not integrated). Points: pathogenic 0, benign 0.
+  - The report states the conflict and floors review priority to Critical: "GEPER classification disagrees with an expert-panel ClinVar classification". No rule was changed and no label forced.
+- Not fixed, needs a clinical/engineering decision: integrating a mitochondrial population source (e.g. MITOMAP/gnomAD-mt) or tRNA-specific evidence would be needed for GEPER's own points to move.
+
+### Blocker 3 — processing-api readiness: ROOT CAUSES FOUND AND RESOLVED (PASS)
+- Original `disk_low:store`/`vcf_root`: free space on the shared sandbox volume fell below `GEPER_MIN_FREE_BYTES` (256 MiB; `df` showed 122 MB free). Cause: build cache (9.2 GB) plus anonymous volumes that every `docker run geper:latest` copies up from the image (`model_cache` 3.9 GB, HF cache 1.2 GB). Freed by pruning build cache and scratch PostgreSQL data; later test runs bind empty directories over those volume paths. `/readyz` then returned 200 and the container reported healthy.
+- A second, self-inflicted readiness failure appeared mid-round: I had `chmod 777` the scratch VCF directory, and the platform correctly refused it (`vcf_root_world_writable`, `/readyz` 503; the worker refused to start). Restored to 755; API and worker healthy again. This is the guard working as designed.
+- Disk filled completely twice during the round (the disk-full events lost some tool output and killed one clinical run and one E2E run, both re-run).
+- The Docker daemon itself died once; it was restarted with the original flags and the compose containers came back via their restart policy.
+
+### Blocker 4 — final verification (this round)
+| Check | Result |
+|---|---|
+| `bridge/tests` | **55 passed** |
+| mitochondrial regression group (5 files incl. new test) | **67 passed**, 288 subtests |
+| `kim_pipeline` | **1436 passed**, 9 skipped, 399 subtests |
+| `geper/` (exact CI command: `-c pytest.ini tests/ api/tests/ ../bridge/tests` + the 18 documented C3 `--deselect`s, run in `geper:latest` with the working tree mounted, no network) | **5851 passed, 11 failed, 402 skipped, 50 deselected** |
+| clinical suite, PG16 | **6720 passed, 2 skipped** (fresh, PG16, 41m54s; PG15/17 not re-run this round) |
+| ruff check / format on every changed file | pass |
+- The 11 `geper/` failures are in `test_tool_version_provenance.py`, `test_onb87_hyenadna_offline_no_git.py` and `api/tests/test_worker_clinical_dsn_fail_closed.py`. The **identical 11 fail on an untouched `git archive HEAD` copy** in the same container, so they are not caused by this round's changes; they depend on `git` / network / a writable submission output root that this sandbox container does not provide. They were not diagnosed further and are not claimed fixed or passing. 348 of the skipped tests need `CLINICAL_TEST_DSN` (they run in the clinical suite).
+- A run without the CI `--deselect`s additionally errors on the 17 documented protected C3 tests (`sample_identity_missing`, by design); those exclusions were not touched.
+- Combined FASTQ -> clinical-database re-run:
+  - Bridge (`run_combined --assembly GRCh38`, patched code): exit 0; `assembly_identity.json` written; `##assembly=GRCh38` present only in the `.assembly.vcf` copy; GEPER results/report/PDFs produced (`e2e4`). A first attempt (`e2e3`) failed with ENOSPC while downloading the Ensembl GTF during a disk-full event and is not counted.
+  - Docker worker path: Kim ran with the platform sample UUID as sample id, the bridge produced the `##assembly=GRCh38` VCF (no manual edit), and `POST /interpretations` returned `complete`, interpretation `e09fe714-e0ca-4b7f-bb11-2eea25328e0b`. The `interpretations` row exists (org `00000000-0000-4000-8000-000000000001`, retention 1825, `run_document` 347 KB, gene MT-TL1, assembly GRCh38, ACMG Uncertain Significance). Worker output holds `geper_results.json`, `geper_report.md`, full and short PDFs, benchmark files and clinical-link markers.
+  - Deviations for that run (be explicit): the worker image was **not rebuilt**; the working-tree `geper/pipeline` and `bridge` were bind-mounted read-only into the recreated worker. The worker container had lost direct internet access, so it was given the sandbox proxy through a small host-side forwarder plus `HF_HUB_OFFLINE=1`. These live only in the scratch compose override outside the repo. An earlier job (`5534c80a`) hung on an unreachable host and was marked failed when the worker was recreated; the clean submission is `c172d7df`.
+- Docker stacks: both healthy at the end (clinical-db, clinical-api, processing-api, processing-worker, processing-retry-worker); clinical DB `schema_migrations` = 25 rows, max 25; processing `/healthz` and `/readyz` 200. Clinical API answers on `/healthz`/`/readyz` (`/health`, `/ready` return 404 there).
+
+## Findings from Round 1 (status updated in Round 2)
+- **F-a — FIXED in Round 2 (uncommitted).** Kim VCF has no `##assembly=` header, but the clinical worker's `validate_vcf_build` requires one; the E2E needed a header added to a VCF copy. Suggested fix: the bridge writes the header when the build is known.
 - **F-b** The clinical worker requires the single VCF sample column to equal the platform sample UUID; pass the UUID as `--sample-id`.
-- **F-c** Local Ensembl cache is protein-coding only, so MT-TL1 (non-coding) never resolves; gene-level evidence is skipped and the classification stays Uncertain while ClinVar says Pathogenic.
+- **F-c — gene resolution FIXED in Round 2 (uncommitted); VUS vs ClinVar Pathogenic remains by design and is surfaced as a Critical conflict.** Local Ensembl cache is protein-coding only, so MT-TL1 (non-coding) never resolves; gene-level evidence is skipped and the classification stays Uncertain while ClinVar says Pathogenic.
 - **F-d** Worker default `GEPER_AI_ONLY=true` disables BLAST unless overridden.
 - **F-e** Evo2 not run (no GPU).
 - **F-f** Docker Hub 429 → mirror.gcr.io (digests verified).
-- **F-g** `processing-api` unhealthy due to the disk-low readiness gate (environmental).
+- **F-g — RESOLVED in Round 2.** `processing-api` unhealthy: disk-low readiness gate (environmental), later also a self-inflicted world-writable VCF root; both fixed (see Blocker 3).
 
 ## Remaining work
-1. Decide on F-a (bridge `##assembly=` header) and F-c (non-coding gene resolution), both of which need a clinical/engineering decision.
-2. Re-run the full `geper/` suite and CI after those changes (a push/CI run needs user authorisation).
+1. Review and approve the Round 2 changes; commit and push them (a push/CI run needs user authorisation; nothing from Round 2 is committed).
+2. Run CI on the pushed commit (the geper job in this sandbox still shows 11 environment-dependent failures that also fail on HEAD).
+2b. Decide whether to integrate a mitochondrial population/evidence source so GEPER's own ACMG points can reflect m.3243A>G.
 3. Update the register/tracker with CI #682 and recompute headline counts (stale docs from the earlier task).
 4. Run the E2E with GPU for the Evo2 path and on a paired-end real-size sample.
 

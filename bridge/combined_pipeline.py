@@ -41,6 +41,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from bridge.assembly_identity import (
+    AssemblyIdentityError,
+    declare_vcf_assembly,
+    resolve_assembly_identity,
+    write_identity_record,
+)
+
 
 def _abs(path: Optional[str]) -> Optional[str]:
     """Resolve a user-supplied path against the bridge's own invocation
@@ -122,6 +129,9 @@ class CombinedPipelineResult:
     kim_work_dir: str = ""
     kim_returncode: int = 0
     filtered_vcf_path: str = ""
+    # Kim's VCF plus a verified `##assembly=` header (the file GEPER and the clinical worker consume), and the build.
+    geper_input_vcf: str = ""
+    assembly: str = ""
 
     # Stage 2: GEPER (VCF -> Clinical Report)
     geper_output_dir: str = ""
@@ -138,6 +148,8 @@ class CombinedPipelineResult:
             "kim_work_dir": self.kim_work_dir,
             "kim_returncode": self.kim_returncode,
             "filtered_vcf_path": self.filtered_vcf_path,
+            "geper_input_vcf": self.geper_input_vcf,
+            "assembly": self.assembly,
             "geper_output_dir": self.geper_output_dir,
             "geper_returncode": self.geper_returncode,
             "geper_results_json": self.geper_results_json,
@@ -577,12 +589,30 @@ def run_combined(
         # what the VCF header itself declares as a hard error), so an
         # auto-detected value must never override it, only fill the gap
         # when nothing was said at all.
-        resolved_assembly = assembly
-        if not resolved_assembly:
-            resolved_assembly = _detected_assembly_from_kim_checkpoint(kim_output_dir, sample_id)
+        # Assembly identity: every source that can name a build is collected and cross-checked; a missing, unknown,
+        # conflicting or non-GRCh38 build is refused (see bridge/assembly_identity.py). `##assembly=` is then
+        # declared in a COPY of Kim's VCF, which is what GEPER and the clinical worker consume.
+        try:
+            identity = resolve_assembly_identity(
+                declared=assembly,
+                kim_detected=_detected_assembly_from_kim_checkpoint(kim_output_dir, sample_id),
+                reference_fasta=_abs(reference_fasta),
+                vcf_path=filtered_vcf,
+            )
+            geper_vcf = declare_vcf_assembly(
+                filtered_vcf,
+                identity,
+                str(Path(filtered_vcf).with_name("filtered_variants.assembly.vcf")),
+            )
+            write_identity_record(identity, geper_vcf, str(Path(result.kim_work_dir) / "assembly_identity.json"))
+        except AssemblyIdentityError as exc:
+            raise BridgeError("assembly", str(exc)) from exc
+        result.geper_input_vcf = geper_vcf
+        result.assembly = identity.build
+        resolved_assembly = identity.build
 
         geper_out = run_geper_vcf_to_report(
-            vcf_path=filtered_vcf,
+            vcf_path=geper_vcf,
             output_dir=geper_output_dir,
             geper_root=geper_root,
             geper_python=geper_python,

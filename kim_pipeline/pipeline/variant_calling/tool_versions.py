@@ -41,7 +41,13 @@ _ALIGNERS = ("bwa", "bwa-mem2", "minimap2")
 
 
 def _run(argv: List[str], timeout: float = 30.0) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    # errors="replace": Debian's samtools prints its build flags with Latin-1 guillemets (`-ffile-prefix-map=\xabBUILDPATH\xbb=.`) in
+    # `--version`, which is not valid UTF-8. With strict decoding `subprocess.run(text=True)` raised UnicodeDecodeError, the stage logged
+    # "tool-version stamp not written", and every VCF Kim produced in the shipped image went out WITHOUT its ##samtoolsVersion and
+    # ##alignerVersion lines. Only the first two lines of that output are read, and both are ASCII.
+    return subprocess.run(
+        argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout
+    )
 
 
 def read_samtools_version(samtools: Optional[str]) -> str:

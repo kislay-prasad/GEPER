@@ -202,3 +202,27 @@ def test_the_stage_wires_the_stamp_after_the_pass_filter():
         if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "stamp_tool_versions"
     )
     assert [ast.unparse(a) for a in call.args] == ["filtered_vcf_path", "bam_path"]
+
+
+def test_a_non_utf8_byte_in_the_samtools_version_banner_does_not_stop_the_stamp(tmp_path):
+    """Debian's samtools --version carries `-ffile-prefix-map=\xabBUILDPATH\xbb=.` (Latin-1, not UTF-8). Strict decoding lost the stamp."""
+    if sys.platform.startswith("win"):
+        pytest.skip("shell stub")
+    path = os.path.join(str(tmp_path), "samtools")
+    with open(path, "wb") as fh:
+        fh.write(
+            b"#!/bin/sh\n"
+            b'if [ "$1" = "--version" ]; then\n'
+            b"printf 'samtools 1.16.1\\nUsing htslib 1.16\\nCopyright (C) 2022\\n    CFLAGS: -ffile-prefix-map=\\253BUILDPATH\\273=.\\n'\n"
+            b"exit 0\nfi\n"
+            b'if [ "$1" = "view" ] && [ "$2" = "-H" ]; then\n'
+            b"printf '@HD\\tVN:1.6\\n@PG\\tID:bwa\\tPN:bwa\\tVN:0.7.17-r1188\\tCL:bwa mem\\n'\nexit 0\nfi\nexit 2\n"
+        )
+    os.chmod(path, 0o755)
+    raw = subprocess.run([path, "--version"], capture_output=True).stdout
+    assert b"\xab" in raw  # the stub really emits the invalid byte
+    vcf = _write_vcf(tmp_path)
+    tv.stamp_tool_versions(vcf, str(tmp_path / "x.bam"), samtools=path)
+    hdr = _header(vcf)
+    assert "##samtoolsVersion=1.16.1+htslib-1.16" in hdr
+    assert "##alignerVersion=bwa 0.7.17-r1188" in hdr

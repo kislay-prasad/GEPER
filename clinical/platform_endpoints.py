@@ -350,6 +350,21 @@ class AuditPage(BaseModel):
     next_before_log_id: Optional[int] = None
 
 
+class InitialAdminAcceptanceRow(BaseModel):
+    """ONB-51, data-minimised: NO user_id, NO ip_address, NO details. `log_id` lets the hospital's auditor find the full row."""
+
+    log_id: int
+    org_id: uuid.UUID
+    timestamp: _dt.datetime
+    invitation_id: uuid.UUID
+    outcome: Optional[str] = None
+
+
+class InitialAdminAcceptancePage(BaseModel):
+    items: List[InitialAdminAcceptanceRow]
+    next_before_log_id: Optional[int] = None
+
+
 # ─── plumbing ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -1014,3 +1029,21 @@ def read_audit(
         rows = access.read_audit(op, action=action, org_id=org_id, before_log_id=before_log_id, limit=limit)
     items = [AuditRow(**{**row, "details": row.get("details") or {}}) for row in rows]
     return AuditPage(items=items, next_before_log_id=items[-1].log_id if len(items) == limit else None)
+
+
+@router.get(
+    "/audit/initial-administrator-acceptances",
+    response_model=InitialAdminAcceptancePage,
+    summary="Acceptances of initial-administrator invitations (newest first); no user or address of the accepter",
+    responses={401: {"description": "Authentication failed"}},
+)
+def read_initial_admin_acceptances(
+    token: Optional[str] = Depends(_cookie),
+    org_id: Optional[uuid.UUID] = Query(default=None),
+    before_log_id: Optional[int] = Query(default=None, ge=1),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> InitialAdminAcceptancePage:
+    with _operator(token) as (access, op):
+        rows = access.read_initial_admin_acceptances(op, org_id=org_id, before_log_id=before_log_id, limit=limit)
+    items = [InitialAdminAcceptanceRow(**row) for row in rows]
+    return InitialAdminAcceptancePage(items=items, next_before_log_id=items[-1].log_id if len(items) == limit else None)

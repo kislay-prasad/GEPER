@@ -46,6 +46,7 @@ PLATFORM_FUNCTIONS = {
     "platform_cred_spend_totp_step(uuid,bigint)",
     "platform_cred_consume_backup_code(uuid,text)",
     "platform_cred_mark_verified(uuid)",
+    "platform_initial_admin_acceptances(uuid,bigint,integer)",  # ONB-51 (0025): data-minimised read of one hospital event
     "platform_operator_is_bound()",  # WP1b: the predicate of the platform read policies (migration 0024 amended); EXECUTE for clinical_platform only
     "platform_bind_session(bytea)",
     "platform_session_touch(bytea)",
@@ -520,7 +521,7 @@ class TestTheNewFunctionsHaveExactlyTheDesignedExecuteGrants:
         new = created_here - existing_before_0024
         assert new == NEW_FUNCTIONS, new ^ NEW_FUNCTIONS
         assert (
-            len(PLATFORM_FUNCTIONS) == 30  # 21 + the WP1b read-policy predicate + the 8 ONB-41 credential functions (0025)
+            len(PLATFORM_FUNCTIONS) == 31  # 21 + the WP1b read-policy predicate + the 8 ONB-41 credential functions + the ONB-51 read (0025)
             and len(TENANT_FUNCTIONS) == 5
             and len(AUTH_FUNCTIONS) == 3
             and len(INTERNAL_FUNCTIONS) == 12

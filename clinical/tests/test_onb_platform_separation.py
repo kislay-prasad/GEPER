@@ -183,6 +183,7 @@ class TestTheCensusOfBothApps:
             ("/healthz", ("GET",)),
             ("/readyz", ("GET",)),
             ("/platform/audit", ("GET",)),
+            ("/platform/audit/initial-administrator-acceptances", ("GET",)),
             ("/platform/auth/activate/begin", ("POST",)),
             ("/platform/auth/activate/complete", ("POST",)),
             ("/platform/auth/login", ("POST",)),

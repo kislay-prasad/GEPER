@@ -632,6 +632,20 @@ class PlatformAccess:
 
     # ── login ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+    def _refuse_if_parameters_would_be_logged(self) -> None:
+        """ONB-41: a candidate secret is a bind parameter of a database function call; refuse BEFORE sending it when the settings in force for this
+        connection would write parameters to the server log (clinical/parameter_logging_guard.py). Logs setting NAMES only."""
+        from clinical import parameter_logging_guard as _guard
+
+        exposed = _guard.require_safe(self._conn)
+        if exposed:
+            _LOG.critical(
+                "platform credential check refused: the database would log bind parameters (%s). Pin log_parameter_max_length=0 for the platform role "
+                "(docs/onboarding/ONB41_PARAMETER_LOGGING_VERIFICATION.md) or set CLINICAL_PLATFORM_ALLOW_PARAMETER_LOGGING=1 for development only.",
+                ", ".join(exposed),
+            )
+            raise PlatformUnavailableError()
+
     def login(
         self,
         email: str,
@@ -649,6 +663,7 @@ class PlatformAccess:
         that is committed BEFORE the refusal is raised.
         """
         self._conn.rollback()
+        self._refuse_if_parameters_would_be_logged()
         try:
             # ONB-41 (migration 0025): the database verifies the password (one bcrypt comparison on every path) and hands back facts, never a hash;
             # the ENCRYPTED authenticator secret is released only for a verified password on an active, unlocked operator
@@ -730,6 +745,7 @@ class PlatformAccess:
         """Step 1: the activation code and the CHOSEN password are checked (password policy of AUTH-14), then the authenticator secret and backup
         codes are generated and returned ONCE with a sealed ticket. NOTHING is written (an abandoned activation leaves the operator as it was)."""
         self._conn.rollback()
+        self._refuse_if_parameters_would_be_logged()
         try:
             row = self._activation_candidate(email, activation_code, ip)
             self._check_new_password(password, row["email"])
@@ -770,6 +786,7 @@ class PlatformAccess:
         """Step 2: the code, the password, the ticket AND the FIRST authenticator code. Only then, in one transaction, the password hash, the encrypted
         secret and the hashed backup codes are stored (`platform_operator_activate`, which also consumes the activation code) and a session opens."""
         self._conn.rollback()
+        self._refuse_if_parameters_would_be_logged()
         try:
             row = self._activation_candidate(email, activation_code, ip)
             operator_id = row["operator_id"]
@@ -879,6 +896,7 @@ class PlatformAccess:
         """The operator's own new password (AUTH-14 policy). Every OTHER session of theirs ends; this one continues. A wrong current password is
         counted toward the lockout. Returns how many sessions ended."""
         self._bound(op)
+        self._refuse_if_parameters_would_be_logged()
         row = self._one("SELECT email FROM platform_operators WHERE operator_id = %s", (op.operator_id,))
         if row is None:
             raise PlatformAuthenticationError()
@@ -1190,6 +1208,17 @@ class PlatformAccess:
             if isinstance(row.get("details"), str):
                 row["details"] = json.loads(row["details"])
         return rows
+
+    def read_initial_admin_acceptances(
+        self, op: PlatformSession, *, org_id: Optional[uuid.UUID] = None, before_log_id: Optional[int] = None, limit: int = 100
+    ) -> List[Dict[str, Any]]:
+        """ONB-51: acceptances of INITIAL-ADMINISTRATOR invitations only, columns (log_id, org_id, timestamp, invitation_id, outcome). The accepter's
+        `user_id` and `ip_address` are deliberately not returned by the database function (data minimisation)."""
+        self._bound(op)
+        return self._dicts(
+            'SELECT log_id, org_id, "timestamp", invitation_id, outcome FROM platform_initial_admin_acceptances(%s::uuid, %s::bigint, %s::integer)',
+            (org_id, before_log_id, max(1, min(limit, 500))),
+        )
 
     # ── readiness of the schema (the platform's own view) ───────────────────────────────────────────────────────────────────────
 

@@ -1,7 +1,7 @@
 """
 Migration 0025 (ONB-51 and ONB-41, founder decisions of 2026-12-02), exercised as REAL `clinical_platform` logins on scratch PostgreSQL.
 
-PART A, ONB-51: the platform audit route reads EXACTLY ONE hospital-side event.
+PART A, ONB-51: the platform reads EXACTLY ONE hospital-side event, through a DATA-MINIMISED function (no user_id, no ip_address, no details).
   * `invitation_accepted` of an INITIAL-ADMINISTRATOR invitation (actor role NULL, resource_type `staff_invitation`, resource_id naming an invitation of
     the same organisation) is visible to a bound operator, and to nobody else;
   * every neighbour is invisible: the same action for a staff-member or password-reset invitation, another action (`user_activated`,
@@ -76,6 +76,12 @@ def _check(email, password, now=None):
 
 
 def _visible_log_ids(token, ids):
+    """The rows of the DATA-MINIMISED function, restricted to `ids`."""
+    with platform_conn(token) as c:
+        return {r[0] for r in c.execute("SELECT log_id FROM public.platform_initial_admin_acceptances(NULL, NULL, 500) WHERE log_id = ANY(%s)", (list(ids),)).fetchall()}
+
+
+def _table_visible_log_ids(token, ids):
     with platform_conn(token) as c:
         return {r[0] for r in c.execute("SELECT log_id FROM audit_log WHERE log_id = ANY(%s)", (list(ids),)).fetchall()}
 
@@ -121,14 +127,39 @@ class TestOnb51TheOneHospitalEventTheOperatorMaySee:
         return type("Scene", (), dict(conn=conn, token=token, org=org, other_org=other_org, invitation=staticmethod(invitation),
                                      invitation_staff=staticmethod(invitation_staff), audit=staticmethod(audit)))
 
-    def test_the_accepted_row_of_an_initial_administrator_invitation_is_visible_to_a_bound_operator_only(self, scene):
+    def test_the_accepted_row_of_an_initial_administrator_invitation_is_returned_to_a_bound_operator_only(self, scene):
         inv = scene.invitation(scene.org, "initial_administrator")
         row = scene.audit(scene.org, "invitation_accepted", inv)
         assert _visible_log_ids(scene.token, [row]) == {row}
         with platform_conn() as unbound:  # no binding: zero rows, never an error
-            assert unbound.execute("SELECT count(*) FROM audit_log WHERE log_id = %s", (row,)).fetchone()[0] == 0
+            assert unbound.execute("SELECT count(*) FROM public.platform_initial_admin_acceptances(NULL, NULL, 500)").fetchone()[0] == 0
 
-    def test_every_neighbour_of_that_row_stays_invisible(self, scene):
+    def test_data_minimisation_only_five_columns_and_no_user_or_address(self, scene):
+        inv = scene.invitation(scene.org, "initial_administrator")
+        user = scene.conn.execute(
+            "INSERT INTO users (org_id, email, password_hash, password_changed_at, created_at, updated_at) VALUES (%s, %s, 'x', now(), now(), now()) RETURNING user_id",
+            (scene.org, f"a-{uuid.uuid4().hex[:6]}@h.test"),
+        ).fetchone()[0]
+        row = scene.conn.execute(
+            'INSERT INTO audit_log (org_id, user_id, "timestamp", action, resource_type, resource_id, outcome, details, ip_address) '
+            "VALUES (%s, %s, now(), 'invitation_accepted', 'staff_invitation', %s, 'success', '{\"secret\": \"nope\"}'::jsonb, '203.0.113.9') RETURNING log_id",
+            (scene.org, user, str(inv)),
+        ).fetchone()[0]
+        with platform_conn(scene.token) as c:
+            cur = c.execute("SELECT * FROM public.platform_initial_admin_acceptances(%s, NULL, 10)", (scene.org,))
+            names = [d.name for d in cur.description]
+            rows = cur.fetchall()
+        assert names == ["log_id", "org_id", "timestamp", "invitation_id", "outcome"]
+        assert [r[0] for r in rows] == [row] and str(user) not in repr(rows) and "203.0.113.9" not in repr(rows) and "nope" not in repr(rows)
+
+    def test_the_table_itself_still_shows_the_operator_no_hospital_row_and_the_policy_is_unchanged_from_0024(self, scene, world):
+        inv = scene.invitation(scene.org, "initial_administrator")
+        row = scene.audit(scene.org, "invitation_accepted", inv)
+        assert _table_visible_log_ids(scene.token, [row]) == set()      # user_id / ip_address of that row are NOT reachable through the table
+        policy = world.conn.execute("SELECT qual FROM pg_policies WHERE tablename = 'audit_log' AND policyname = 'platform_read'").fetchone()[0]
+        assert "invitation_accepted" not in policy and "PlatformOperator" in policy and "platform_operator_is_bound" in policy
+
+    def test_every_neighbour_of_that_row_is_not_returned(self, scene):
         inv = scene.invitation(scene.org, "initial_administrator")
         staff = scene.invitation_staff(scene.org)
         foreign = scene.invitation(scene.other_org, "initial_administrator")
@@ -144,18 +175,54 @@ class TestOnb51TheOneHospitalEventTheOperatorMaySee:
             "invitation of another organisation": scene.audit(scene.org, "invitation_accepted", foreign),
             "no organisation": scene.audit(None, "invitation_accepted", inv),
         }
-        assert _visible_log_ids(scene.token, hidden.values()) == set(), {k for k, v in hidden.items() if v in _visible_log_ids(scene.token, hidden.values())}
+        got = _visible_log_ids(scene.token, hidden.values())
+        assert got == set(), {k for k, v in hidden.items() if v in got}
 
-    def test_the_operator_origin_rows_stay_visible_exactly_as_before(self, scene):
+    def test_organisation_isolation_the_filter_and_the_invitation_must_agree(self, scene):
+        inv_a = scene.invitation(scene.org, "initial_administrator")
+        inv_b = scene.invitation(scene.other_org, "initial_administrator")
+        row_a = scene.audit(scene.org, "invitation_accepted", inv_a)
+        row_b = scene.audit(scene.other_org, "invitation_accepted", inv_b)
+        with platform_conn(scene.token) as c:
+            only_a = {r[0] for r in c.execute("SELECT log_id FROM public.platform_initial_admin_acceptances(%s, NULL, 500)", (scene.org,)).fetchall()}
+            only_b = {r[0] for r in c.execute("SELECT log_id FROM public.platform_initial_admin_acceptances(%s, NULL, 500)", (scene.other_org,)).fetchall()}
+            nobody = {r[0] for r in c.execute("SELECT log_id FROM public.platform_initial_admin_acceptances(%s, NULL, 500)", (uuid.uuid4(),)).fetchall()}
+        assert row_a in only_a and row_b not in only_a and row_b in only_b and row_a not in only_b and nobody == set()
+
+    def test_paging_and_limit_are_bounded(self, scene):
+        ids = [scene.audit(scene.org, "invitation_accepted", scene.invitation(scene.org, "initial_administrator")) for _ in range(3)]
+        with platform_conn(scene.token) as c:
+            page = [r[0] for r in c.execute("SELECT log_id FROM public.platform_initial_admin_acceptances(%s, NULL, 2)", (scene.org,)).fetchall()]
+            older = [r[0] for r in c.execute("SELECT log_id FROM public.platform_initial_admin_acceptances(%s, %s, 2)", (scene.org, page[-1])).fetchall()]
+            zero = c.execute("SELECT count(*) FROM public.platform_initial_admin_acceptances(%s, NULL, 0)", (scene.org,)).fetchone()[0]
+        assert page == sorted(ids, reverse=True)[:2] and older == [min(ids)] and zero == 1   # a limit below 1 is raised to 1
+
+    def test_a_disabled_operator_cannot_bind_and_other_roles_cannot_execute(self, scene):
+        inv = scene.invitation(scene.org, "initial_administrator")
+        scene.audit(scene.org, "invitation_accepted", inv)
+        scene.conn.execute(
+            "UPDATE platform_operators SET status = 'disabled', disabled_at = now(), disabled_by = operator_id "
+            "WHERE operator_id = (SELECT operator_id FROM platform_sessions ORDER BY created_at DESC LIMIT 1)"
+        )
+        import psycopg
+
+        with pytest.raises(psycopg.errors.InvalidAuthorizationSpecification):   # a disabled operator cannot bind, so the function is out of reach
+            with platform_conn(scene.token):
+                pass
+        for role in ("clinical_app", "clinical_retention", "PUBLIC"):
+            if role == "PUBLIC" or scene.conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone():
+                holds = scene.conn.execute(
+                    "SELECT has_function_privilege(%s, 'public.platform_initial_admin_acceptances(uuid,bigint,integer)', 'EXECUTE')", (role,)
+                ).fetchone()[0] if role != "PUBLIC" else scene.conn.execute(
+                    "SELECT EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a WHERE p.proname = 'platform_initial_admin_acceptances' AND a.grantee = 0)"
+                ).fetchone()[0]
+                assert holds is False, role
+
+    def test_operator_origin_rows_stay_visible_through_the_table_exactly_as_before(self, scene):
         a = scene.audit(None, "platform_session_minted", uuid.uuid4(), actor_role="PlatformOperator", resource_type="platform_session")
         b = scene.audit(None, "platform_bootstrap_code_reissued", uuid.uuid4(), actor_role="PlatformBootstrap", resource_type="platform_operator")
         c = scene.audit(scene.org, "something_tenant", uuid.uuid4(), actor_role="Interpreter", resource_type="report")
-        assert _visible_log_ids(scene.token, [a, b, c]) == {a, b}
-
-    def test_the_policy_is_the_one_in_the_migration(self, world):
-        policy = world.conn.execute("SELECT qual FROM pg_policies WHERE tablename = 'audit_log' AND policyname = 'platform_read'").fetchone()[0]
-        for needle in ("invitation_accepted", "staff_invitation", "initial_administrator", "PlatformOperator", "PlatformBootstrap", "platform_operator_is_bound"):
-            assert needle in policy, needle
+        assert _table_visible_log_ids(scene.token, [a, b, c]) == {a, b}
 
 
 # ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════

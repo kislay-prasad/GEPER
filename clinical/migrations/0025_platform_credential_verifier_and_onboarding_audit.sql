@@ -5,7 +5,8 @@
 -- INDEPENDENTLY ASSESSED. NOTHING HERE IS APPROVED OR ASSESSED, and no database but scratch ones has run it. Part A and part B are independent of each other
 -- (neither reads what the other writes); they ship together because the founder decided one migration, and they are separated below so each is traceable.
 --
---   PART A: ONB-51  the platform audit route may read EXACTLY ONE hospital-side event: `invitation_accepted` of an INITIAL-ADMINISTRATOR invitation.
+--   PART A: ONB-51  the platform may read EXACTLY ONE hospital-side event, `invitation_accepted` of an INITIAL-ADMINISTRATOR invitation, through a
+--                   data-minimised function (no user_id, no ip_address); the audit_log row policy is unchanged.
 --   PART B: ONB-41  Option B. The platform service no longer reads or writes credential material. Password, backup-code and activation-code
 --                   verification, the failed-attempt counters and the single-use marks move into SECURITY DEFINER functions; `clinical_platform` loses
 --                   SELECT on `password_hash`, `totp_secret`, `activation_code_hash` and on the backup-code table, and UPDATE on the counters.
@@ -37,6 +38,8 @@
 -- MIGRATION-ASSERT: to_regprocedure('platform_cred_spend_totp_step(uuid,bigint)') IS NOT NULL
 -- MIGRATION-ASSERT: to_regprocedure('platform_cred_consume_backup_code(uuid,text)') IS NOT NULL
 -- MIGRATION-ASSERT: to_regprocedure('platform_cred_mark_verified(uuid)') IS NOT NULL
+-- MIGRATION-ASSERT: to_regprocedure('platform_initial_admin_acceptances(uuid,bigint,integer)') IS NOT NULL
+-- MIGRATION-ASSERT: has_function_privilege('clinical_platform', 'platform_initial_admin_acceptances(uuid,bigint,integer)', 'EXECUTE')
 -- MIGRATION-ASSERT: has_function_privilege('clinical_platform', 'platform_cred_password_check(text,text,timestamptz)', 'EXECUTE')
 -- MIGRATION-ASSERT: has_function_privilege('clinical_platform', 'platform_cred_consume_backup_code(uuid,text)', 'EXECUTE')
 -- MIGRATION-ASSERT: NOT has_column_privilege('clinical_platform', 'platform_operators', 'password_hash', 'SELECT')
@@ -46,35 +49,31 @@
 -- MIGRATION-ASSERT: NOT has_column_privilege('clinical_platform', 'platform_operators', 'failed_login_attempts', 'UPDATE')
 -- MIGRATION-ASSERT: has_column_privilege('clinical_platform', 'platform_operators', 'email', 'SELECT')
 
--- ══ PART A — ONB-51 ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
--- `platform_read` on audit_log admitted only rows whose actor_role is an operator-origin role. The hospital-side `invitation_accepted` row (written by
--- `auth_invitation_activate`, actor_role NULL, in the hospital's organisation) was therefore invisible to the operator who issued the invitation. It
--- becomes visible when, and only when, ALL of these hold: the platform request is bound to an active operator (as before); action = 'invitation_accepted';
--- resource_type = 'staff_invitation'; actor_role IS NULL (the shape `auth_invitation_activate` writes); and the row's resource_id names a staff_invitations
--- row of the SAME organisation whose purpose is 'initial_administrator'. Staff-member invitations (created by a hospital Administrator), every other hospital
--- event (`user_activated`, `second_factor_enrolled`, `role_assigned`, every clinical row) and rows whose resource_id names no such invitation stay invisible.
--- The existence test runs under the invoking role's own row policy on staff_invitations (`platform_initial_administrator`), so it can never reach more than
--- the platform role could already read. RESIDUAL (documented, not hidden): the audit_log column grant is table-wide, so the row's `user_id` (the new
--- administrator) and `ip_address` are readable on the admitted rows.
-DROP POLICY platform_read ON audit_log;
-CREATE POLICY platform_read ON audit_log FOR SELECT TO clinical_platform
-    USING (
-        (SELECT public.platform_operator_is_bound())
-        AND (
-            actor_role IN ('PlatformOperator', 'PlatformBootstrap')
-            OR (
-                actor_role IS NULL
-                AND action = 'invitation_accepted'
-                AND resource_type = 'staff_invitation'
-                AND EXISTS (
-                    SELECT 1 FROM public.staff_invitations i
-                     WHERE i.invitation_id::text = audit_log.resource_id
-                       AND i.org_id = audit_log.org_id
-                       AND i.purpose = 'initial_administrator'
-                )
-            )
-        )
-    );
+-- ══ PART A — ONB-51 (DATA-MINIMISED: a function, NOT a wider row policy) ═══════════════════════════════════════════════════════════════════════════
+-- The hospital-side `invitation_accepted` row (written by `auth_invitation_activate`, actor_role NULL, in the hospital's organisation) was invisible to the
+-- operator who issued the invitation. A row policy cannot restrict COLUMNS, and `audit_log` is column-granted table-wide, so widening `platform_read` would
+-- have exposed the row's `user_id` and `ip_address` (the new administrator's identifiers) as well. The workflow ("did the hospital's first administrator accept?")
+-- needs neither, so the `platform_read` policy is LEFT EXACTLY AS 0024 MADE IT and the one event is served by a definer function that returns ONLY
+-- (log_id, org_id, timestamp, invitation_id, outcome): `log_id` lets the hospital's own DBA / auditor find the full row. Rows qualify only when
+-- action = 'invitation_accepted', resource_type = 'staff_invitation', actor_role IS NULL and resource_id names a staff_invitations row of the SAME
+-- organisation whose purpose is 'initial_administrator'. Outside a transaction bound to an active operator it returns NO rows. EXECUTE: clinical_platform.
+CREATE FUNCTION public.platform_initial_admin_acceptances(p_org_id UUID DEFAULT NULL, p_before_log_id BIGINT DEFAULT NULL, p_limit INTEGER DEFAULT 100)
+RETURNS TABLE (log_id BIGINT, org_id UUID, "timestamp" TIMESTAMPTZ, invitation_id UUID, outcome TEXT)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT a.log_id, a.org_id, a."timestamp", i.invitation_id, a.outcome
+      FROM public.audit_log a
+      JOIN public.staff_invitations i ON i.invitation_id::text = a.resource_id AND i.org_id = a.org_id AND i.purpose = 'initial_administrator'
+     WHERE public.platform_operator_is_bound()
+       AND a.actor_role IS NULL AND a.action = 'invitation_accepted' AND a.resource_type = 'staff_invitation'
+       AND (p_org_id IS NULL OR a.org_id = p_org_id)
+       AND (p_before_log_id IS NULL OR a.log_id < p_before_log_id)
+     ORDER BY a.log_id DESC
+     LIMIT CASE WHEN COALESCE(p_limit, 100) < 1 THEN 1 WHEN p_limit > 500 THEN 500 ELSE COALESCE(p_limit, 100) END
+$$;
+REVOKE ALL ON FUNCTION public.platform_initial_admin_acceptances(UUID, BIGINT, INTEGER) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.platform_initial_admin_acceptances(UUID, BIGINT, INTEGER) TO clinical_platform;
 
 -- ══ PART B — ONB-41 (Option B) ════════════════════════════════════════════════════════════════════════════════════════════════════════════
 CREATE EXTENSION IF NOT EXISTS pgcrypto;

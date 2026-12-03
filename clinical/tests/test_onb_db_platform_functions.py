@@ -67,6 +67,7 @@ UNBOUND_BY_DESIGN = {
     "platform_cred_spend_totp_step",
     "platform_cred_consume_backup_code",
     "platform_cred_mark_verified",
+    "platform_initial_admin_acceptances",  # ONB-51: an unbound caller gets ZERO rows (the predicate is in the body), never data
     "platform_bind_session",  # it IS the binder
     "platform_session_touch",  # by token hash: the caller has no operator yet when it refreshes
     "platform_session_end",  # by token hash (logout)

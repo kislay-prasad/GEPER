@@ -10,9 +10,9 @@
 |---|---|
 | File | `docs/review/ENGINEERING_HANDOFF_PACKAGE_v1.sha256` (sha256sum format, deterministic, grouped by part) |
 | Version | `ENGINEERING-HANDOFF-2026-11-29-v1` |
-| Files listed | 247 |
-| `MANIFEST-BODY-SHA256` | `951582b74ef4f6c7248f2d55da0a1b35a9325d2380a2eb6186a64c3b3fde1ba4` |
-| sha256 of the manifest file | `4cfae048a7988a02ad8cb424a4bd6576503df9582cc4b325febb700b68f41199` |
+| Files listed | 253 |
+| `MANIFEST-BODY-SHA256` | `dbef420e38be3ee1c71b036a177ffadcb44743ed7fc0bb913e9df1de5e18f39e` |
+| sha256 of the manifest file | `dfc77b5243bbecc0f91577c34d2535cfa93357791c6b8f3ced27bde9b714c7c1` |
 | Generator | `scripts/build_handoff_manifest.py` (standard library only; parts I and J were added at the final freeze for the onboarding backend, the replacement harness and the protected C3 files) |
 
 Verify (read-only):
@@ -43,7 +43,7 @@ The manifest covers the review package (migrations, security sources, onboarding
 
 ## The deployment package hash list
 
-`docs/review/DEPLOYMENT_PACKAGE_SHA256.txt`: 158 files, manifest body sha256 `6c132dd248bb0ca630cbd658f1b8c22c839368f1b22e7c2de8632d8bd3db9e39`; verify with `python3 scripts/deployment_package_manifest.py verify --manifest docs/review/DEPLOYMENT_PACKAGE_SHA256.txt`.
+`docs/review/DEPLOYMENT_PACKAGE_SHA256.txt`: 159 files, manifest body sha256 `d5a5deb19135ea6ac81150d1cc275cf62a8ca5f8cc89d7a7d0dcb13ee88c99b3`; verify with `python3 scripts/deployment_package_manifest.py verify --manifest docs/review/DEPLOYMENT_PACKAGE_SHA256.txt`.
 
 ## Read in this order
 

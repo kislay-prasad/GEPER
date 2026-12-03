@@ -499,6 +499,7 @@ def build_variant_result(
     interpretation_result: Dict[str, Any] = None,
     ai_splicing_ensemble_result: Dict[str, Any] = None,
     ai_model_status: Dict[str, Dict[str, str]] = None,
+    mtdna_result: Dict[str, Any] = None,
 ) -> Dict[str, Any]:
     """Assemble a single variant's full multi-stage result into one record."""
     resolved_interpretation_result = (
@@ -687,6 +688,8 @@ def build_variant_result(
         # comment covers only this one instance; the mutation-vs-
         # assignment class as a whole has no census.
         "normalization": normalization_result if normalization_result is not None else {"skipped": True},
+        # Additive key, present only for a mitochondrial variant: gnomAD-mt population evidence and the sample's heteroplasmy context.
+        **({"mtdna": mtdna_result} if mtdna_result is not None else {}),
         # New, additive keys (standalone SpliceFormer/SpliceBERT
         # splice-prediction plugins for BP7 -- see pipeline/acmg_rules.py::
         # ACMGRuleEngine._bp7 and pipeline/orchestrator.py::

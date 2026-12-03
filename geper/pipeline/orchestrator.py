@@ -1754,7 +1754,9 @@ class GeperPipeline:
         # `_MTDNA_STRUCTURALLY_INAPPLICABLE_REASONS` for the full
         # per-criterion rationale this mirrors.
         is_mtdna_variant = is_mitochondrial_chrom(variant.chrom)
+        mtdna_result: Optional[Dict[str, Any]] = None
         if is_mtdna_variant:
+            mtdna_result = self._run_mtdna_stage(variant)
             # `pipeline/acmg_rules.py`'s `mtdna_*_skip_result` functions
             # are small and standalone specifically so they (and their
             # exact reason text) can be unit-tested without importing
@@ -1869,6 +1871,7 @@ class GeperPipeline:
             ensemble_result=ensemble_result,
             spliceformer_result=spliceformer_result,
             splicebert_result=splicebert_result,
+            mtdna_population_result=(mtdna_result or {}).get("population"),
         )
 
         self._capture_stage_provenance(
@@ -1913,7 +1916,14 @@ class GeperPipeline:
             errors=errors,
             ai_splicing_ensemble_result=ensemble_result,
             ai_model_status=ai_model_status,
+            mtdna_result=mtdna_result,
         )
+
+    def _run_mtdna_stage(self, variant: Variant) -> Dict[str, Any]:
+        """Mitochondrial evidence stage; logic lives in `pipeline/mtdna/population.py::run_mtdna_stage` (kept apart from the nuclear gnomAD stage)."""
+        from pipeline.mtdna.population import run_mtdna_stage
+
+        return run_mtdna_stage(variant, timer=self._timer)
 
     def _capture_gnomad_provenance(self, gnomad_result: Dict[str, Any]) -> None:
         """

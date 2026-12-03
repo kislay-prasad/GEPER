@@ -53,6 +53,7 @@ from config import CONFIG
 from utils.clinvar_records import conflict_clause, context_clause, lookup_failure_detail
 from pipeline.gnomad.models import POPULATION_LABELS
 from pipeline.hgvs_utils import is_mitochondrial_chrom
+from pipeline.mtdna.population import BA1_MIN_AF_EXCLUSIVE, BS1_MIN_AF, PM2_SUPPORTING_MAX_AF, UNRELIABLE_FILTERS
 from pipeline.interpretation_outcome import determine_interpretation_outcome, determine_review_required_reasons
 from pipeline.ps1_pm5.decision import PS1PM5Evaluator, PS1PM5Thresholds
 from pipeline.ps1_pm5.models import PS1PM5Evaluation
@@ -831,6 +832,7 @@ class ACMGRuleEngine:
         hpo_result: Optional[Dict[str, Any]] = None,
         phenotype_result: Optional[Dict[str, Any]] = None,
         functional_evidence_result: Optional[Dict[str, Any]] = None,
+        mtdna_population_result: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         criteria: Dict[str, CriterionResult] = {}
 
@@ -898,7 +900,10 @@ class ACMGRuleEngine:
         criteria["PM1"] = _mtdna_protein_dependent_gate("PM1") or self._pm1(
             interpro_result, is_synonymous=is_synonymous
         )
-        criteria["PM2"] = _mtdna_gate("PM2") or self._pm2(gnomad_result)
+        mt_pm2, mt_ba1, mt_bs1 = (
+            self._mtdna_population_criteria(mtdna_population_result) if is_mtdna else (None, None, None)
+        )
+        criteria["PM2"] = mt_pm2 or _mtdna_gate("PM2") or self._pm2(gnomad_result)
         criteria["PM4"] = _mtdna_protein_dependent_gate("PM4") or self._pm4(
             variant_dict=variant_dict,
             transcript_result=transcript_result,
@@ -919,7 +924,7 @@ class ACMGRuleEngine:
                 null_variant_type=pvs1_null_variant_type,
                 variant_dict=variant_dict,
             )
-        ba1, bs1 = _mtdna_gate("BA1"), _mtdna_gate("BS1")
+        ba1, bs1 = mt_ba1 or _mtdna_gate("BA1"), mt_bs1 or _mtdna_gate("BS1")
         if ba1 is not None and bs1 is not None:
             criteria["BA1"], criteria["BS1"] = ba1, bs1
         else:
@@ -1590,6 +1595,84 @@ class ACMGRuleEngine:
             "label": POPULATION_LABELS.get(priority, priority.upper()),
             "af": entry.get("af"),
         }
+
+    @staticmethod
+    def _mtdna_population_criteria(
+        mt: Optional[Dict[str, Any]],
+    ) -> Tuple[Optional[CriterionResult], Optional[CriterionResult], Optional[CriterionResult]]:
+        """PM2_Supporting / BA1 / BS1 for a mitochondrial variant, from the gnomAD v3.1 chrM callset (McCormick et al. 2020).
+
+        Returns (None, None, None) when no mitochondrial population result was supplied at all -- the caller then keeps the existing
+        compartment-gate `not_evaluated`. An UNAVAILABLE source (no snapshot) is reported as not_evaluated with its own reason; it is never read
+        as 'absent'. Thresholds and frequency basis: see `pipeline/mtdna/population.py`."""
+        if mt is None:
+            return None, None, None
+        if not mt.get("available"):
+            reason = mt.get("reason") or "mitochondrial population source unavailable."
+            return (
+                _not_evaluated("PM2", reason),
+                _not_evaluated("BA1", reason),
+                _not_evaluated("BS1", reason),
+            )
+        src = mt.get("source") or "gnomAD mitochondrial callset"
+        prov = f"{src}, {mt.get('release')}, snapshot {str(mt.get('snapshot_body_sha256') or '')[:12]}"
+        found = bool(mt.get("found"))
+        filters = [f for f in (mt.get("filters") or []) if f]
+        unreliable = [f for f in filters if f in UNRELIABLE_FILTERS]
+        details: Dict[str, Any] = {
+            k: mt.get(k)
+            for k in ("found", "filters", "an", "ac_hom", "ac_het", "af_hom", "af_het", "af_total", "max_hl", "hap_defining_variant")
+        }
+        if unreliable:
+            why = f"the callset marks this site {', '.join(unreliable)} (population counts there are unreliable); {prov}"
+            return (_not_evaluated("PM2", why), _not_evaluated("BA1", why), _not_evaluated("BS1", why))
+        af_hom = mt.get("af_hom") or 0.0
+        af_total = (mt.get("af_total") or 0.0) if found else 0.0
+        hap = bool(mt.get("hap_defining_variant"))
+        hap_note = (
+            " The callset flags this as a haplogroup-defining variant (PhyloTree 17); GEPER does not determine the individual's haplogroup, so this"
+            " is context only and BA1/BS1 rest on frequency alone."
+            if hap
+            else ""
+        )
+        pd, ps = _STRENGTH["PM2"]
+        if af_total < PM2_SUPPORTING_MAX_AF:
+            npg = " (site flagged npg: observed in raw calls but with no passing genotype)" if "npg" in filters else ""
+            pm2 = CriterionResult(
+                "PM2", pd, "supporting", "triggered",
+                f"mtDNA frequency {af_total:.2e} is below the McCormick 2020 PM2_Supporting cut-off ({PM2_SUPPORTING_MAX_AF:.0e}); "
+                f"{'not listed in' if not found else 'listed in'} the gnomAD v3.1 chrM callset{npg}.",
+                supporting_evidence=[f"gnomAD-mt total carrier frequency {af_total:.2e} (AN={mt.get('an')}); {prov}."],
+                evidence_sources=["gnomAD v3.1 chrM"], confidence="Moderate", details=details,
+            )
+        else:
+            pm2 = CriterionResult(
+                "PM2", pd, "supporting", "not_triggered",
+                f"mtDNA total carrier frequency {af_total:.2e} is not below the PM2_Supporting cut-off ({PM2_SUPPORTING_MAX_AF:.0e}).",
+                evidence_sources=["gnomAD v3.1 chrM"], confidence="Moderate", details=details,
+            )
+        bd, _ = _STRENGTH["BA1"]
+        if af_hom > BA1_MIN_AF_EXCLUSIVE:
+            ba1 = CriterionResult(
+                "BA1", bd, "stand_alone", "triggered",
+                f"Homoplasmic allele frequency {af_hom:.4f} exceeds {BA1_MIN_AF_EXCLUSIVE:.2f} (McCormick 2020 BA1; stand-alone benign unless "
+                f"conflicting evidence for pathogenicity exists).{hap_note}",
+                supporting_evidence=[f"gnomAD-mt AF_hom={af_hom:.4f} (AC_hom={mt.get('ac_hom')}, AN={mt.get('an')}); {prov}."],
+                evidence_sources=["gnomAD v3.1 chrM"], confidence="High", details=details,
+            )
+            bs1 = CriterionResult("BS1", bd, "strong", "not_triggered", "BA1 applies; BS1 is not stacked on it.", details=details)
+        elif af_hom >= BS1_MIN_AF:
+            ba1 = CriterionResult("BA1", bd, "stand_alone", "not_triggered", f"Homoplasmic allele frequency {af_hom:.4f} does not exceed {BA1_MIN_AF_EXCLUSIVE:.2f}.", details=details)
+            bs1 = CriterionResult(
+                "BS1", bd, "strong", "triggered",
+                f"Homoplasmic allele frequency {af_hom:.4f} is within 0.005-0.0099 (McCormick 2020 BS1, strong benign).{hap_note}",
+                supporting_evidence=[f"gnomAD-mt AF_hom={af_hom:.4f}; {prov}."],
+                evidence_sources=["gnomAD v3.1 chrM"], confidence="Moderate", details=details,
+            )
+        else:
+            ba1 = CriterionResult("BA1", bd, "stand_alone", "not_triggered", f"Homoplasmic allele frequency {af_hom:.2e} is below the BA1 threshold.{hap_note}", details=details)
+            bs1 = CriterionResult("BS1", bd, "strong", "not_triggered", f"Homoplasmic allele frequency {af_hom:.2e} is below the BS1 threshold.{hap_note}", details=details)
+        return pm2, ba1, bs1
 
     @staticmethod
     def _pm2(gnomad_result: Optional[Dict[str, Any]]) -> CriterionResult:

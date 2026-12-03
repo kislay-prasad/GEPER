@@ -104,6 +104,18 @@ EXPECTED_EXECUTE = {
     "auth_invitation_lookup(bytea)": {AUTH},
     "auth_invitation_activate(bytea,text,text,bigint,text[],text,inet)": {AUTH},
     "auth_password_reset_complete(bytea,text,inet)": {AUTH},
+    # 0025 (ONB-41 + ONB-51): the database-side credential verifier and the data-minimised audit read: EXECUTE for clinical_platform ONLY
+    "platform_cred_password_check(text,text,timestamp with time zone)": {PLATFORM},
+    "platform_cred_activation_check(text,text,timestamp with time zone)": {PLATFORM},
+    "platform_cred_current_password_ok(text)": {PLATFORM},
+    "platform_cred_step_up_secret(timestamp with time zone)": {PLATFORM},
+    "platform_cred_bump_failure(uuid,integer,timestamp with time zone)": {PLATFORM},
+    "platform_cred_spend_totp_step(uuid,bigint)": {PLATFORM},
+    "platform_cred_consume_backup_code(uuid,text)": {PLATFORM},
+    "platform_cred_mark_verified(uuid)": {PLATFORM},
+    "platform_initial_admin_acceptances(uuid,bigint,integer)": {PLATFORM},
+    "_platform_bcrypt_matches(text,text)": set(),
+    "_platform_equalise(text)": set(),
     # nobody: 0024's internal helpers, the operator-binding purge and the session trigger function (the other two 0024 trigger functions are not definer)
     "_operator_bind(uuid,uuid)": set(),
     "_platform_operator()": set(),
@@ -182,12 +194,12 @@ def _dummy(argtype: str, w):
 
 
 class TestTheExecuteMatrixIsExact:
-    def test_there_are_exactly_these_definer_functions_and_the_count_is_69(self, world):
+    def test_there_are_exactly_these_definer_functions_and_the_count_is_80(self, world):
         found = {_signature(k) for k in definer_functions(world.conn)}
         assert found == set(EXPECTED_EXECUTE), found ^ set(EXPECTED_EXECUTE)
         assert (
-            len(found) == 69
-        )  # 12 from 0022, 18 from 0023 (the 16th, provisioning_may_insert, is the R-7 fix; the 17th and 18th, auth_role_assignments and auth_recovery_request_details, are VF-14), 1 earlier trigger function = 31; + 38 from 0024 (22 platform [21 + the WP1b read-policy predicate], 5 tenant, 3 authenticator, 8 internal) = 69
+            len(found) == 80
+        )  # 12 from 0022, 18 from 0023 (the 16th, provisioning_may_insert, is the R-7 fix; the 17th and 18th, auth_role_assignments and auth_recovery_request_details, are VF-14), 1 earlier trigger function = 31; + 38 from 0024 (22 platform [21 + the WP1b read-policy predicate], 5 tenant, 3 authenticator, 8 internal) = 69; + 11 from 0025 (9 platform, 2 internal) = 80
 
     def test_the_catalogue_grants_each_role_exactly_the_expected_set_and_public_holds_none(self, world):
         conn = world.conn
@@ -225,8 +237,8 @@ class TestTheExecuteMatrixIsExact:
             finally:
                 c.close()
         trigger_functions = 2  # call_sets_require_redaction_audit (earlier) and 0024's sessions_require_active_organisation: a trigger function cannot be called directly
-        # six roles (0024 added clinical_platform) x 69 functions (WP1b: one more); every (role, function) pair that is not a grant, minus the trigger functions, is called and refused
-        assert refused == called == 6 * 69 - sum(len(v) for v in EXPECTED_EXECUTE.values()) - 6 * trigger_functions
+        # six roles (0024 added clinical_platform) x 80 functions (WP1b: one more; 0025: eleven more); every (role, function) pair that is not a grant, minus the trigger functions, is called and refused
+        assert refused == called == 6 * 80 - sum(len(v) for v in EXPECTED_EXECUTE.values()) - 6 * trigger_functions
 
 
 class TestTheDefinerFunctionsAreHardened:

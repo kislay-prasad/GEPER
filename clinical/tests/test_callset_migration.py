@@ -170,6 +170,8 @@ class TestOwnershipAndPrivileges:
                     "_operator_bind",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
                     "_organisation_apply_patch",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
                     "_platform_audit",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
+                    "_platform_bcrypt_matches",  # 0025 (ONB-41 + ONB-51); EXECUTE pinned in test_onb_db_privileges.py
+                    "_platform_equalise",  # 0025 (ONB-41 + ONB-51); EXECUTE pinned in test_onb_db_privileges.py
                     "_platform_operator",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
                     "_platform_operator_admin",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
                     "_tenant_admin",
@@ -193,6 +195,15 @@ class TestOwnershipAndPrivileges:
                     "platform_audit_login_failure",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
                     "platform_bind_session",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
                     "platform_bootstrap_create_operator",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_cred_activation_check",  # 0025 (ONB-41 + ONB-51); EXECUTE pinned in test_onb_db_privileges.py
+                    "platform_cred_bump_failure",  # 0025 (ONB-41 + ONB-51); EXECUTE pinned in test_onb_db_privileges.py
+                    "platform_cred_consume_backup_code",  # 0025 (ONB-41 + ONB-51); EXECUTE pinned in test_onb_db_privileges.py
+                    "platform_cred_current_password_ok",  # 0025 (ONB-41 + ONB-51); EXECUTE pinned in test_onb_db_privileges.py
+                    "platform_cred_mark_verified",  # 0025 (ONB-41 + ONB-51); EXECUTE pinned in test_onb_db_privileges.py
+                    "platform_cred_password_check",  # 0025 (ONB-41 + ONB-51); EXECUTE pinned in test_onb_db_privileges.py
+                    "platform_cred_spend_totp_step",  # 0025 (ONB-41 + ONB-51); EXECUTE pinned in test_onb_db_privileges.py
+                    "platform_cred_step_up_secret",  # 0025 (ONB-41 + ONB-51); EXECUTE pinned in test_onb_db_privileges.py
+                    "platform_initial_admin_acceptances",  # 0025 (ONB-41 + ONB-51); EXECUTE pinned in test_onb_db_privileges.py
                     "platform_invite_initial_administrator",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
                     "platform_mint_session",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
                     "platform_operator_activate",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py

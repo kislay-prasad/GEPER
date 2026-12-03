@@ -175,6 +175,95 @@ def _verify_input_binding(
         )
 
 
+def _file_size(path: str | None) -> int | None:
+    if not path:
+        return None
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return None
+
+
+def _config_fingerprint(cfg: dict) -> str:
+    """SHA-256 of the canonical (sorted-key JSON) configuration the run executes with. Any thresholds, tool parameters or
+    database paths in `cfg` change the output, so any change to it makes a checkpoint non-resumable."""
+    canonical = json.dumps(cfg, sort_keys=True, default=str, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _build_input_manifest(
+    fastq_r1: str,
+    fastq_r2: str | None,
+    reference_fasta: str,
+    cfg: dict,
+    mode: str,
+    input_hashes: dict[str, str | None] | None = None,
+) -> dict[str, Any]:
+    """Everything a resume must find unchanged: SHA-256 and size of R1/R2/reference, pipeline version, config fingerprint.
+
+    `mode` is recorded for the audit trail but is NOT compared on resume: continuing a `vcf_only` run as `full` is the
+    intended use of the checkpoint and reuses only stages whose inputs are verified identical.
+    """
+    from pipeline.reporting.component_identity import PIPELINE_VERSION, VERSION
+
+    hashes = input_hashes if input_hashes is not None else _hash_inputs(fastq_r1, fastq_r2)
+    return {
+        "schema": 1,
+        "fastq_r1_sha256": hashes["fastq_r1_sha256"],
+        "fastq_r1_size": _file_size(fastq_r1),
+        "fastq_r2_sha256": hashes["fastq_r2_sha256"],
+        "fastq_r2_size": _file_size(fastq_r2),
+        "reference_sha256": _sha256_of_file(reference_fasta),
+        "reference_size": _file_size(reference_fasta),
+        "pipeline_version": f"{PIPELINE_VERSION} ({VERSION})",
+        "config_sha256": _config_fingerprint(cfg),
+        "mode": mode,
+    }
+
+
+_MANIFEST_COMPARED = (
+    "fastq_r1_sha256",
+    "fastq_r1_size",
+    "fastq_r2_sha256",
+    "fastq_r2_size",
+    "reference_sha256",
+    "reference_size",
+    "pipeline_version",
+    "config_sha256",
+)
+
+
+def _verify_input_manifest(
+    checkpoint: dict[str, Any],
+    current: dict[str, Any],
+    completed_stages: set[str],
+    resume: bool,
+    sample_id: str,
+) -> None:
+    """Refuse to reuse completed stages unless reads, reference, configuration and pipeline version are all unchanged.
+
+    A checkpoint written before manifests existed (no `input_manifest`, even if it has FASTQ `input_hashes`) cannot show its
+    reference, configuration or pipeline version, so it is REFUSED, never trusted: restart without --resume. There is
+    deliberately no override flag.
+    """
+    if not (resume and completed_stages):
+        return
+    saved = checkpoint.get("input_manifest")
+    if not saved:
+        raise RuntimeError(
+            f"[{sample_id}] Cannot resume: this checkpoint has completed stages but no input manifest (SHA-256 and size of "
+            "R1/R2/reference, pipeline version, configuration fingerprint); it was written by an older version and its "
+            "inputs cannot be verified. Restart without --resume (the stale intermediates are not reused)."
+        )
+    changed = sorted(k for k in _MANIFEST_COMPARED if saved.get(k) != current.get(k))
+    if changed:
+        raise RuntimeError(
+            f"[{sample_id}] Cannot resume: inputs or configuration changed since this checkpoint was made "
+            f"({', '.join(changed)}). A checkpoint belongs to its exact reads, reference, configuration and pipeline "
+            "version. Restart without --resume or restore the original inputs."
+        )
+
+
 def _ensure_analysis_started_at(checkpoint: dict[str, Any]) -> str:
     """Set `checkpoint["analysis_started_at"]` once, on the FIRST run of
     this sample, and return it. A resume must keep the ORIGINAL start
@@ -502,7 +591,14 @@ class PipelineRunner:
         _verify_input_binding(
             checkpoint, _current_inputs, completed_stages, self._resume, sample_id
         )
+        _current_manifest = _build_input_manifest(
+            fastq_r1, fastq_r2, reference_fasta, self._cfg, mode, _current_inputs
+        )
+        _verify_input_manifest(
+            checkpoint, _current_manifest, completed_stages, self._resume, sample_id
+        )
         checkpoint["input_hashes"] = _current_inputs
+        checkpoint["input_manifest"] = _current_manifest
         _save_checkpoint(work_dir, checkpoint)
 
         try:

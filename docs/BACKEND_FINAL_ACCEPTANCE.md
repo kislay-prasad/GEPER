@@ -108,6 +108,12 @@ above exercised the claim-side fail-closed path, not a counted-exception retry.
   run (the script reads a fixed `/pe/PE_MELAS_R1.fastq`), so that run was effectively an identical-input resume and proves nothing about read-change
   detection. What the checkpoint records beyond sample id and reference was not inspected, so I make no claim either way about replaced reads.
   If detection of replaced reads under the same sample id is a requirement, it needs its own test and probably a read-fingerprint in the checkpoint.
+* **Follow-up (checkpoint input integrity):** `checkpoint.json` now carries an `input_manifest` (SHA-256 and size of R1, R2 and the reference, pipeline
+  version, SHA-256 of the canonical configuration, mode). A resume that would reuse completed stages is refused with `Cannot resume: inputs or configuration
+  changed ... (<fields>)` (CLI exit 1, no stage runs, nothing reused) if any of those differ; `mode` is recorded but not compared, so a `vcf_only` run can
+  be continued as `full`. A legacy checkpoint with completed stages and no manifest is refused ("no input manifest"): restart without `--resume`; there is
+  deliberately no override flag. Paired validation now checks every read name (not the first 1,000) and rejects swapped R1/R2 (declared mate numbers).
+  Tests: `kim_pipeline/tests/test_checkpoint_input_integrity.py`. The reference is hashed on each run (streaming), which costs one sequential read of the FASTA.
 * Bridge stage timeouts (`GEPER_BRIDGE_STAGE_TIMEOUT_SECONDS`) are covered by `bridge/tests/test_stab_job15_timeouts_and_missing_results.py`, which
   ran in the suite below. I did not provoke a live timeout in the container.
 

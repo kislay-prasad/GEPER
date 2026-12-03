@@ -44,6 +44,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import socket
 import subprocess
@@ -315,27 +316,15 @@ def _hpo_terms_to_cli_arg(hpo_terms) -> str:
 
 def _qc_metrics_validated(qc_metrics) -> dict:
     """
-    Converts the platform's `qc_metrics` JSON -- a flat
-    {metric_name: number} dict, e.g. {"mean_coverage_depth": 45.2} --
-    into the `{"status": "found", "value": float, "reason": None}`-per-
-    metric shape `report/clinical_report_builder.py::_parse_qc_metrics`
-    requires. Raises ValueError, naming exactly what's wrong, on
-    anything that isn't a dict of real numbers keyed by one of
-    `_QC_METRIC_ORDER` -- same "convert, and if conversion fails, RAISE
-    rather than proceed" pattern `_hpo_terms_to_cli_arg` above already
-    applies (2026-09-08 ruling).
+    Validate and normalize clinical submission QC into the report's
+    three-state {status, value, reason} contract.
 
-    2026-09-11 ruling (PHASE8-bij-interpret, option A): the platform's
-    own tests (geper/api/tests/test_interpretations_api.py:78,
-    test_submission_worker.py:247) use {"depth": 50} as "a normal
-    qc_metrics submission". Written through unconverted, that shape
-    reached `_parse_qc_metrics` as a `.get()` miss on every recognized
-    key and rendered "Not reported by the upstream sequencing/alignment
-    pipeline for this run" about a value that WAS reported -- a FALSE
-    SENTENCE in a clinical report. Option C (aliasing an unrecognized
-    key like "depth" onto "mean_coverage_depth") is deliberately NOT
-    done here: guessing clinical meaning from a key name is how a wrong
-    mapping becomes invisible.
+    Accepts the bridge's canonical rich entries (found/not_run/error)
+    and the legacy platform {metric_name: number} shape. Legacy numbers
+    are treated as found measurements for backwards compatibility.
+    Non-found states never retain a numeric value, so they cannot pass a
+    threshold comparison. Unknown metric names and malformed entries
+    fail closed; metric names are never guessed or aliased.
     """
     if not isinstance(qc_metrics, dict):
         raise ValueError(f"qc_metrics must be a JSON object keyed by metric name, got {qc_metrics!r}.")
@@ -347,11 +336,41 @@ def _qc_metrics_validated(qc_metrics) -> dict:
             f"recognized metric names are {list(_QC_METRIC_ORDER)!r}."
         )
 
+    valid_statuses = {"found", "not_run", "error"}
     converted = {}
-    for key, value in qc_metrics.items():
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
-            raise ValueError(f"qc_metrics[{key!r}] must be a real number, got {value!r}.")
-        converted[key] = {"status": "found", "value": float(value), "reason": None}
+    for key, entry in qc_metrics.items():
+        # Backwards-compatible flat numeric submission.
+        if isinstance(entry, (int, float)) and not isinstance(entry, bool) and math.isfinite(entry):
+            converted[key] = {"status": "found", "value": float(entry), "reason": None}
+            continue
+
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"qc_metrics[{key!r}] must be a finite real number or a status/value/reason object, got {entry!r}."
+            )
+        if isinstance(entry, (int, float)) and not isinstance(entry, bool):
+            raise ValueError(f"qc_metrics[{key!r}] must be finite.")
+        extra = set(entry) - {"status", "value", "reason"}
+        if extra:
+            raise ValueError(f"qc_metrics[{key!r}] contains unsupported field(s): {sorted(extra)!r}.")
+        status = entry.get("status")
+        if status not in valid_statuses:
+            raise ValueError(
+                f"qc_metrics[{key!r}].status must be one of {sorted(valid_statuses)!r}, got {status!r}."
+            )
+        reason = entry.get("reason")
+        if reason is not None and not isinstance(reason, str):
+            raise ValueError(f"qc_metrics[{key!r}].reason must be a string or null.")
+        if status == "found":
+            value = entry.get("value")
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                raise ValueError(f"qc_metrics[{key!r}].value must be a real number when status is 'found'.")
+            converted[key] = {"status": "found", "value": float(value), "reason": reason}
+        else:
+            # Only FOUND measurements may reach QC threshold comparisons.
+            if entry.get("value") is not None:
+                raise ValueError(f"qc_metrics[{key!r}].value must be null when status is {status!r}.")
+            converted[key] = {"status": status, "value": None, "reason": reason}
     return converted
 
 

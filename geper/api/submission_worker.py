@@ -44,6 +44,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import socket
 import subprocess
@@ -339,14 +340,16 @@ def _qc_metrics_validated(qc_metrics) -> dict:
     converted = {}
     for key, entry in qc_metrics.items():
         # Backwards-compatible flat numeric submission.
-        if isinstance(entry, (int, float)) and not isinstance(entry, bool):
+        if isinstance(entry, (int, float)) and not isinstance(entry, bool) and math.isfinite(entry):
             converted[key] = {"status": "found", "value": float(entry), "reason": None}
             continue
 
         if not isinstance(entry, dict):
             raise ValueError(
-                f"qc_metrics[{key!r}] must be a real number or a status/value/reason object, got {entry!r}."
+                f"qc_metrics[{key!r}] must be a finite real number or a status/value/reason object, got {entry!r}."
             )
+        if isinstance(entry, (int, float)) and not isinstance(entry, bool):
+            raise ValueError(f"qc_metrics[{key!r}] must be finite.")
         extra = set(entry) - {"status", "value", "reason"}
         if extra:
             raise ValueError(f"qc_metrics[{key!r}] contains unsupported field(s): {sorted(extra)!r}.")

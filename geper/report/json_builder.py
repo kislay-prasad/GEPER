@@ -132,6 +132,8 @@ class JSONResultBuilder:
         # `pipeline/run_status.py`). Set by the orchestrator before the final write; None on a checkpoint and on any
         # document from before this key, which a consumer must read as "not stated", never as "complete".
         self.run_status: Optional[Dict[str, Any]] = None
+        # Negative-result block (report/negative_result.py); None (default) = key omitted, so existing documents are unchanged.
+        self.negative_result: Optional[Dict[str, Any]] = None
         # DPDP Act 2023 consent metadata (minimal, capture-only -- see
         # report/summary.py::_parse_consent's docstring for exactly
         # what this is and, more importantly, is NOT: no storage
@@ -260,6 +262,12 @@ class JSONResultBuilder:
         return document
 
     def _build_document(self) -> Dict[str, Any]:
+        document = self._build_base_document()
+        if self.negative_result is not None:
+            document["negative_result"] = self.negative_result
+        return document
+
+    def _build_base_document(self) -> Dict[str, Any]:
         return {
             "geper_version": "1.0.0",
             "generated_at": datetime.now(timezone.utc).isoformat(),

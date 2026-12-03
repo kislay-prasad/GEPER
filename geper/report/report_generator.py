@@ -323,6 +323,15 @@ class ReportGenerator:
         lines.append("---")
         lines.append("")
 
+        neg = json_document.get("negative_result")
+        if isinstance(neg, dict) and neg.get("headline"):
+            lines.append(f"## {neg['headline']}")
+            lines.append("")
+            lines.append(f"*{neg.get('clearance_statement', '')}*")
+            lines.append("")
+            lines.append("---")
+            lines.append("")
+
         lines.extend(self._render_reviewer_attention(json_document))
         lines.append("---")
         lines.append("")

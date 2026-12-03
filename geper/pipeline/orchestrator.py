@@ -26,6 +26,7 @@ is nothing to process without it.
 
 import itertools
 import dataclasses
+import json
 import os
 from contextlib import nullcontext
 from typing import Any, Dict, List, Optional, Tuple
@@ -122,6 +123,7 @@ from pipeline.router import HYENADNA, SequenceRouter
 from pipeline.sequence_context import SequenceContextGenerator
 from pipeline.uniprot.lookup import UniProtLookup
 from pipeline.vcf_parser import Variant, VCFParser
+from report import negative_result
 from report.json_builder import JSONResultBuilder, build_variant_result
 from report.summary import _parse_patient_meta, _parse_qc_metrics, generate_pdf
 from report.summary_short import generate_short_pdf
@@ -259,6 +261,8 @@ class GeperPipeline:
         patient_meta_path: Optional[str] = None,
         qc_metrics_path: Optional[str] = None,
         phenotype_result: Optional[Dict[str, Any]] = None,
+        negative_result_report: bool = False,
+        variant_caller_completed: Optional[bool] = None,
     ):
         log_environment_versions()
 
@@ -410,6 +414,12 @@ class GeperPipeline:
         # `bridge/combined_pipeline.py`'s FASTQ->Report workflow (which
         # actually ran kim_pipeline's alignment/QC stages) supplies this.
         self.qc_metrics_path = qc_metrics_path
+        # Opt-in negative-result pathway (report/negative_result.py, docs/NEGATIVE_RESULT_REPORTS.md). False (default) keeps the
+        # historical fail-closed behaviour: a VCF with no records aborts with PipelineError. When True, a well-formed zero-record
+        # VCF yields a distinct negative-result document instead; `variant_caller_completed` is the caller's attestation that the
+        # upstream variant caller finished (a plain VCF cannot prove it) -- None/False never yields a clean negative.
+        self.negative_result_report = bool(negative_result_report)
+        self.variant_caller_completed = variant_caller_completed
 
         # Patient-observed HPO phenotype terms (see pipeline/hpo/utils.py::
         # build_phenotype_result), the input ACMG's PP4 rule
@@ -864,7 +874,9 @@ class GeperPipeline:
         self._capture_tool_provenance(parser.header_lines)
 
         if not variants:
-            raise PipelineError(f"'{vcf_path}' contained no usable variant records.")
+            if not self.negative_result_report:
+                raise PipelineError(f"'{vcf_path}' contained no usable variant records.")
+            return self._write_negative_result(vcf_path, parser, json_path, report_path)
 
         # --- Assembly preflight (issue #5) ---------------------------------
         # Runs before any variant is processed / any reference sequence
@@ -1105,6 +1117,12 @@ class GeperPipeline:
 
         json_document = result_builder.build()
 
+        if self.negative_result_report and max_variants is None and negative_result.reportable_variant_count(json_document.get("variants", [])) == 0:
+            # Records were analysed but none is reportable: attach the distinct negative-result block (additive key).
+            neg_doc = self._negative_document(vcf_path, parser, json_document.get("variants", []), len(variants))
+            json_document["negative_result"] = neg_doc["negative_result"]
+            result_builder.negative_result = neg_doc["negative_result"]
+
         # Phase 4: batch-relative priority ranking. `priority_score` is
         # per-variant (computed in `_process_variant` via
         # `InterpretationEngine.interpret`), but `priority_rank` is only
@@ -1215,6 +1233,34 @@ class GeperPipeline:
             self._write_benchmark_report()
 
         return json_document
+
+    def _negative_document(self, vcf_path: str, parser: Any, variants: List[Dict[str, Any]], record_count: int):
+        return negative_result.build_negative_result_document(
+            input_vcf=vcf_path,
+            assembly=self.sequence_context_gen.assembly,
+            assembly_note=None,
+            vcf_samples=parser.samples,
+            vcf_record_count=record_count,
+            qc_metrics=_parse_qc_metrics(self.qc_metrics_path) if self.qc_metrics_path else None,
+            variant_caller_completed=self.variant_caller_completed,
+            pipeline_version=self.geper_code_version,
+            run_status=None,
+            records_not_analysed=parser.unanalysed_summary(),
+            variants=variants,
+            provenance=self.provenance.to_list() if self.provenance is not None else [],
+        )
+
+    def _write_negative_result(self, vcf_path: str, parser: Any, json_path: str, report_path: str) -> Dict[str, Any]:
+        document = self._negative_document(vcf_path, parser, [], 0)
+        with open(json_path, "w", encoding="utf-8") as fh:
+            json.dump(document, fh, indent=2, default=str)
+        with open(report_path, "w", encoding="utf-8") as fh:
+            fh.write(negative_result.render_markdown(document))
+        logger.warning(
+            f"{SHORT_NAME}: no variant records in '{vcf_path}'; negative-result report "
+            f"({document['negative_result']['outcome']}) written to '{json_path}'."
+        )
+        return document
 
     # ------------------------------------------------------------------
     # Performance profiling / benchmark report

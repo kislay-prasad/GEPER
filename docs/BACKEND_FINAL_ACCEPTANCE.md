@@ -26,7 +26,7 @@ this repository or sandbox), **LIMITATION** (a deliberate, documented absence; n
 | WP4 | External database integrations (ClinGen ERepo, ClinVar, Ensembl, MaveDB, dbSNP, remote BLAST) | PASS (live, from the sandbox) |
 | WP4 | GPU-only models (Evo2, SpliceBERT, Enformer, Borzoi, SpliceFormer) | LIMITATION: not executed |
 | WP4 | Mitochondrial population / evidence source (MITOMAP, HelixMTdb, ...) | LIMITATION: absent; ACMG stays VUS |
-| CI | Full relevant CI on the branch | see section 8 |
+| CI | Full relevant CI on the branch | PASS (9/9 jobs, section 8) |
 
 ## 2. Fixes made in this sprint (genuine blockers)
 
@@ -221,8 +221,8 @@ shown as a cross-reference only, and the Critical conflict flag is preserved.
 
 ## 8. CI
 
-CI run on the pushed branch (GitHub Actions workflow `pytest`, head `abc8b1e`). Final job conclusions are recorded in the pull request; at the time this
-document was committed, results were:
+CI run on the pushed branch (GitHub Actions workflow `pytest`, PR head `d3d304b`, which differs from `abc8b1e` only by adding this document). All nine
+jobs completed with success:
 
 | Job | Result |
 |---|---|
@@ -232,9 +232,9 @@ document was committed, results were:
 | secret scan (gitleaks) | success |
 | dependency audit (pip-audit) | success |
 | deployment files (Compose validation, slim image build) | success |
-| geper/ pytest | **pending at commit time, see PR** |
-| clinical/ pytest (PostgreSQL) | **pending at commit time, see PR** |
-| kim_pipeline/ pytest | **pending at commit time, see PR** |
+| geper/ pytest | success |
+| clinical/ pytest (PostgreSQL) | success |
+| kim_pipeline/ pytest | success |
 
 Local runs on the same code: Kim + bridge suites, `1492 passed, 9 skipped, 399 subtests passed`; `ruff check` clean on the changed files;
 Dockerfile-related static tests 30 passed, 1 failed on the host only because numpy is not installed there (that test runs in CI's full environment).

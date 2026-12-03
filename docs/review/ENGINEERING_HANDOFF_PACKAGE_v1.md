@@ -11,8 +11,8 @@
 | File | `docs/review/ENGINEERING_HANDOFF_PACKAGE_v1.sha256` (sha256sum format, deterministic, grouped by part) |
 | Version | `ENGINEERING-HANDOFF-2026-11-29-v1` |
 | Files listed | 253 |
-| `MANIFEST-BODY-SHA256` | `9c2fe7b169c9a0973f274b755dddfa1547baca7cca4229264e06d52ad208722c` |
-| sha256 of the manifest file | `50e6464642a2ccd1a0c2a2ce34e72b0f9982a26cf4ead024e73ee45fa4493221` |
+| `MANIFEST-BODY-SHA256` | `4da451167919176231885439cda378691277a08610eea1dc6c09ac104171c6a2` |
+| sha256 of the manifest file | `c2b8fb6359a8c2cbf047f4f5164e2b8e068a96258045093015422f191831a574` |
 | Generator | `scripts/build_handoff_manifest.py` (standard library only; parts I and J were added at the final freeze for the onboarding backend, the replacement harness and the protected C3 files) |
 
 Verify (read-only):

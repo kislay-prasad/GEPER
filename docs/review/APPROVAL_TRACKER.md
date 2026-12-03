@@ -347,3 +347,6 @@ Read: the results files FIN_E, FIN_G and FIN_H (`verify2/`, outside the reposito
 | FIN_H: evidence recheck at d8589b5 (851-test group, geper 442, shared 43, emulated S3/DR 91 + 70, loops 60/60 and 30/30) | none | register ONB-86 |
 
 Counts after this reconciliation are in section 11 (160 rows).
+
+
+**UPDATE 2026-12-03:** the founder-approved additional run executed as run 679 (id 47046401487, ce2b206, c3-ps1-assembly-identity): 9 of 9 jobs green (clinical `6634 passed, 1 skipped`). Register ONB-77 is FIXED AND VERIFIED. No pull request was opened and no further run was started.

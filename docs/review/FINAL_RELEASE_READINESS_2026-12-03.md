@@ -21,7 +21,13 @@ Branch `c3-ps1-assembly-identity`, head `8ea7c27`, run number 678, id 4700193436
 4. ONB-64: nginx `$host` drops the port and breaks browser writes on non-default ports; documented (`$http_host`).
 
 ## Register items
-VF-25 (not reproduced, cause unproven; three more clean bound+MFA runs on each of PG15/16/17 add no explanation): OPEN. ONB-53, ONB-72, VF-26: founder decisions, protected files untouched. ONB-55: FIXED AND VERIFIED (application rule; residual stated). ONB-57, ONB-59: NOT VERIFIED (no 0023-level image can be built; Docker scope of ONB-59 not run): unchanged, blockers precisely recorded in their rows. VF-06, ONB-79, ONB-90: FIXED AND VERIFIED on run 678 (gitleaks clean, geper job green). VF-06 (reviewer line blank) and ONB-77 (clinical job red until the local fix is confirmed by a further run): FIXED BUT NOT VERIFIED. ONB-41, ONB-51, ONB-64: stay OPEN.
+VF-25 (not reproduced, cause unproven; three more clean bound+MFA runs on each of PG15/16/17 add no explanation): OPEN. ONB-53, ONB-72, VF-26: founder decisions, protected files untouched. ONB-55: FIXED AND VERIFIED (application rule; residual stated). ONB-57, ONB-59: NOT VERIFIED (no 0023-level image can be built; Docker scope of ONB-59 not run): unchanged, blockers precisely recorded in their rows. VF-06, ONB-79, ONB-90: FIXED AND VERIFIED on run 678 (gitleaks clean, geper job green). ONB-77: FIXED AND VERIFIED on run 679 (all 9 jobs green, clinical 6634 passed). VF-06 (reviewer line blank, a founder entry): FIXED BUT NOT VERIFIED. ONB-41, ONB-51, ONB-64: stay OPEN.
 
 ## External-only blockers
 Independent assessment of 0024 then 0025; hospital DBA review and execution; DBA logging pin; maintenance window and rollout; staging on the hospital PostgreSQL version; the hospital's proxy and SSO; founder decisions (ONB-53, ONB-72, VF-26, reviewer line of `.gitleaksignore`).
+
+
+## GitHub Actions run 679 (2026-12-03)
+
+Run 679, id 47046401487, push of ce2b206 to c3-ps1-assembly-identity, 9 of 9 jobs SUCCESS (clinical/ pytest PostgreSQL `6634 passed, 1 skipped` in 45:53; geper/ `6208 passed, 26 skipped, 50 deselected`; kim_pipeline/ `1450 passed, 4 skipped`; shared/ `39 passed, 4 skipped`; ruff, mypy, gitleaks, pip-audit, deployment files green). Local pre-push evidence: clean PG15/16/17 clusters, 6633 passed 2 skipped each (root-only server-log skips), no fixture errors.
+No pull request was opened and no further run was started. This is an engineering CI result, not an approval or a hospital-readiness statement.

@@ -259,6 +259,15 @@ RUN pip install --no-cache-dir --retries 10 --timeout 3600 --resume-retries 50 -
     --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
     -r /tmp/geper-model-stack.lock
 
+# Test-only packages are NOT shipped. geper/requirements.txt and kim_pipeline/requirements.txt list the test runner and its plugins, and
+# the lock therefore carries them, but nothing the service runs imports them (checked with `grep` over geper/, kim_pipeline/, bridge/,
+# shared/ and clinical/ outside tests/: pypdf is read-back-only in tests, pytest is imported only by `kim_pipeline/main.py test`, which
+# already prints "pytest not installed" and returns 1). CI installs its own dev lock and does not use this image's venv. Tests that need
+# these tools run in a throw-away layer on top of this image, never in the image the services run. The final `python -c` fails the build
+# if one of them is still importable.
+RUN pip uninstall -y pytest pytest-cov pytest-anyio coverage pypdf \
+    && python -c "import importlib.util as u, sys; left = [m for m in ('pytest', 'pytest_cov', 'pytest_anyio', 'coverage', 'pypdf') if u.find_spec(m)]; sys.exit('test-only packages still installed: %s' % left if left else 0)"
+
 # -----------------------------------------------------------------------
 # Enformer / Borzoi (CONFIG.splicing.ENABLE_ENFORMER / ENABLE_BORZOI both
 # default true -- geper/config.py) -- pre-installed here (rather than left

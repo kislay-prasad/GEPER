@@ -1,0 +1,259 @@
+# GEPER backend — final acceptance (closure sprint)
+
+Date of execution: 2026-12-03. Branch `backend-closure-final`, based on `master` `1acfaa0`. Source verified: commit `abc8b1e` and the image built from it.
+Scope: backend only. No UI, no clinical-rule change, no production or hospital deployment. Everything below was executed in a disposable
+sandbox; each line says what was run and what was observed. Nothing here is a mock presented as an integration result.
+
+Status words: **PASS** (executed, observed), **PASS (limited)** (executed, with a stated limit on what it proves), **BLOCKED** (needs something outside
+this repository or sandbox), **LIMITATION** (a deliberate, documented absence; never filled with invented evidence).
+
+## 1. Result at a glance
+
+| # | Requirement | Status |
+|---|---|---|
+| WP1 | Clean Docker rebuild from committed source, test-only packages removed | PASS |
+| WP1 | Compose bring-up, migrations 1-25 from an empty database, API readiness, worker connectivity | PASS |
+| WP1 | Storage and restart behaviour (container restart, DB outage, full `down`/`up` without `-v`) | PASS |
+| WP2 | Paired-end FASTQ -> Kim -> VCF -> GEPER -> clinical database (3 samples through the full bridge, 1 more Kim-only, all persisted) | PASS |
+| WP2 | Report generation and output artefacts | PASS |
+| WP2 | Retry / outage recovery | PASS |
+| WP2 | Checkpoint / resume | PASS (limited, see 4.4) |
+| WP2 | Failure handling (malformed input, empty VCF, bad QC contract) | PASS |
+| WP3 | Authentication, session handling, origin guard | PASS |
+| WP3 | Organisation / tenant isolation (API and database level) | PASS (one over-strict script assertion explained, see 5.3) |
+| WP3 | Patient / sample / order relationships, audit logging, retention, authorisation boundaries | PASS |
+| WP4 | Configured model loading and inference (CPU models) | PASS |
+| WP4 | External database integrations (ClinGen ERepo, ClinVar, Ensembl, MaveDB, dbSNP, remote BLAST) | PASS (live, from the sandbox) |
+| WP4 | GPU-only models (Evo2, SpliceBERT, Enformer, Borzoi, SpliceFormer) | LIMITATION: not executed |
+| WP4 | Mitochondrial population / evidence source (MITOMAP, HelixMTdb, ...) | LIMITATION: absent; ACMG stays VUS |
+| CI | Full relevant CI on the branch | PASS (9/9 jobs, section 8) |
+
+## 2. Fixes made in this sprint (genuine blockers)
+
+1. **Service image shipped test-only packages** (`pytest`, `pytest-cov`, `pytest-anyio`, `coverage`, `pypdf`). `Dockerfile` now uninstalls them after the
+   model-stack lock install and fails the build if any is still importable. Verified in the rebuilt image: `pytest`, `pytest_cov`, `coverage`, `pypdf`
+   are all absent; `torch`, `transformers`, `fastapi` present. CI installs its own dev lock, so no test depends on the image carrying them.
+2. **Kim stopped at the tool-version stamp on a real Debian image.** `samtools --version` prints a Latin-1 «BUILDPATH» banner; `subprocess.run(..., text=True)`
+   decoded it as UTF-8 and raised, so the stage failed on every paired-end run in the container. `kim_pipeline/pipeline/variant_calling/tool_versions.py`
+   now decodes with `errors="replace"`. Regression test added
+   (`test_a_non_utf8_byte_in_the_samtools_version_banner_does_not_stop_the_stamp`, a shell stub that prints `\xabBUILDPATH\xbb`).
+3. **No paired-end test input existed.** `test_data/generate_paired_dataset.py` (deterministic, seeded from the sample name) writes simulated 2 x 150 bp
+   R1/R2 from the delivered rCRS reference with a chosen variant. These are simulated reads, not sequencing data; they are evidence of plumbing, not of
+   clinical performance.
+
+No other defect required a code change. Items that are observations rather than blockers are in section 6.
+
+## 3. WP1 — production image, compose, migrations, restart
+
+* **Clean rebuild.** Build context is `git archive HEAD` (committed source only; the untracked `logs/` is not in it). Built with `--network host` and the
+  sandbox proxy as build args; the base is the pinned Python image plus the sandbox proxy CA. Images `geper:rebuilt` (`sha256:f1a66cc8...`) and
+  `geper-clinical:rebuilt`. The `/app` Kim fix is present in the image (checked by grep).
+* **Runtime hardening observed** on running containers: read-only root filesystem, non-root user (worker 10002, clinical API 10001), `cap_drop ALL`,
+  `no-new-privileges`, tmpfs `/tmp`.
+* **Migrations.** `clinical-init` bootstrap + migrate + verify against an empty PostgreSQL 16 volume: `schema_migrations` = 25 rows, init exits 0.
+* **Readiness.** Processing API `/readyz` 200 and clinical API `/readyz` 200 (both before and after the restart test); containers report `healthy`.
+* **Worker connectivity.** Worker and retry-worker reach the clinical DB over the `geper-clinical_db` network and process jobs end to end.
+* **Restart behaviour.**
+  * DB outage: see 4.3.
+  * Full `docker compose down` (no `-v`) of both stacks, then `up -d`: clinical DB volume survived (2 interpretations before and after at that point,
+    25 migrations), init re-ran idempotently, both APIs healthy within seconds.
+  * Model caches and state live in named volumes (`proc_geper_hf_cache`, `proc_geper_model_cache`, `proc_geper_state`, `proc_geper_output`, `proc_geper_logs`).
+    Wiping the HF cache volume earlier forced a clean re-download of RNA-FM and HyenaDNA, which succeeded.
+* **Sandbox-specific, not product defects:** the sandbox needs an outbound-proxy forwarder and a CA in the base image. A normal host does not.
+
+## 4. WP2 — paired-end end-to-end
+
+### 4.1 Samples
+
+Simulated paired-end reads (2 x 150 bp, 1,808 pairs each) from the rCRS, one known mitochondrial variant per sample, run through
+`bridge/run_combined.py --r1 --r2` inside `geper:rebuilt` (CPU, models loaded, live remote services), then submitted to the processing API with the
+organisation's own API key.
+
+| Sample | Variant (GRCh38 chrM) | Org | Bridge exit | Worker job | Persisted |
+|---|---|---|---|---|---|
+| PE_MELAS | m.3243A>G | org 1 | 0 | complete | interpretation + vcf + sequencing_run |
+| PE_NARP | m.8993T>G | org 1 | 0 | complete | same |
+| PE_LHON | m.11778G>A | org 1 | 0 | complete | same |
+| PE_ORG2 | (Kim stage + bridge assembly-identity step only) | org 2 | n/a | complete | interpretation + vcf + sequencing_run in org 2 |
+| NEGATIVE | no variant | org 1 | GEPER stage exit 1 (see 4.5) | failed cleanly | exception row, no interpretation |
+
+PE_ORG2 did not run the GEPER stage inside the bridge (it was created to prove a second organisation's worker path), so it is not counted as a full
+bridge run. The VCF was produced by Kim from the reads and declared GRCh38 by `bridge.assembly_identity`, then the worker ran GEPER on it.
+
+### 4.2 Persistence (verified in the database, not from the API's own reply)
+
+After all submissions: `interpretations` 4 (org 1: 3, org 2: 1), `vcfs` 4, `sequencing_runs` 4, `reports` 4, `interpretations.retention_days` = 1825.
+Every interpretation row carries `org_id`, the sample's `submission_key`, and a link to its VCF. Re-submitting identical content (PE_NARP, new
+submission key) **deduplicated onto the existing interpretation** (no duplicate row), i.e. the worker is idempotent on content.
+`python -m clinical.maintenance verify-reports` -> `RESULT: CONSISTENT` (4 reports, 0 inconsistent, 0 sealed-but-mismatching).
+`maintenance status` -> binding rows 153, worker jobs 18.
+
+### 4.3 Retry and outage recovery
+
+Stopped the clinical DB, submitted a job, observed:
+* the job stayed `queued` (accepted by the API, not lost);
+* the worker logged `Clinical database unreachable (n/3); not claiming work`, then exited fail-closed after 3; the retry-worker refused to start
+  (`failed to resolve host 'clinical-db'`); the restart policy kept both cycling without claiming anything;
+* the DB was started again; about 50 seconds later the job went `complete` and the interpretation was written once.
+
+Backoff for counted exception retries (30/60/120/240/480/900/900 s, up to 6 attempts) is the configured behaviour of the retry-worker; the outage test
+above exercised the claim-side fail-closed path, not a counted-exception retry.
+
+### 4.4 Checkpoint / resume
+
+* Identical inputs, same mount paths, re-run: `resume=True completed=['alignment','fastq_validation','qc','variant_calling']`, every stage logged
+  `SKIPPED (checkpoint)`, run finished in 0.0 s and returned the same VCF path.
+* A changed reference on resume is refused: `Reference version mismatch on resume`.
+* **Limit:** an attempt to prove that *changed reads* are detected did not do so. The harness substitution of the R1 file was not applied to the resumed
+  run (the script reads a fixed `/pe/PE_MELAS_R1.fastq`), so that run was effectively an identical-input resume and proves nothing about read-change
+  detection. What the checkpoint records beyond sample id and reference was not inspected, so I make no claim either way about replaced reads.
+  If detection of replaced reads under the same sample id is a requirement, it needs its own test and probably a read-fingerprint in the checkpoint.
+* Bridge stage timeouts (`GEPER_BRIDGE_STAGE_TIMEOUT_SECONDS`) are covered by `bridge/tests/test_stab_job15_timeouts_and_missing_results.py`, which
+  ran in the suite below. I did not provoke a live timeout in the container.
+
+### 4.5 Failure handling (all fail closed; no report, no interpretation, no fabricated result)
+
+| Case | Observed |
+|---|---|
+| R2 shorter than R1 | `FastqValidationError: Paired-end record count mismatch: R1 1,808 vs R2 1,000`; bridge exit 1 |
+| Not a FASTQ | `Header line does not start with '@'`; exit 1 |
+| Quality length != sequence length | `Quality length (140) != sequence length (150)`; exit 1 |
+| Too few reads | QC failure, exit 1 |
+| Zero-variant VCF through the bridge | `GEPER pipeline aborted: ... contained no usable variant records.`; exit 1 |
+| Zero-variant VCF through the API | job `failed`, exception `validation_failure / vcf_no_variants`, no interpretation |
+| Wrong `qc_metrics` shape through the API | worker refused (`qc_metrics['mean_coverage_depth'] must be a real number`), exception recorded |
+
+**Note on the empty VCF:** a sample with no variants cannot produce a "negative" report today; it is rejected with an explicit exception. That is the
+safe behaviour, but whether a negative-result report is a product requirement is a clinical-product decision, not something I invented a path for.
+
+**Note on QC shape:** the bridge's `qc_metrics.json` sidecar is the rich `{status,value,reason}` form; the API contract is a flat `{metric: number}`.
+An integrator posting the sidecar verbatim is rejected (correctly). The bridge/API contract is not documented in one place; this is a documentation
+gap, not a bug.
+
+## 5. WP3 — clinical backend: authentication, tenants, relationships, audit, retention
+
+Run against the live clinical API (100 routes from `app.openapi()`), two freshly provisioned organisations per run, real enrolment, passwords and TOTP.
+
+### 5.1 Unauthenticated route census
+98 non-public operations answered 401, 8 returned 422 and 2 returned 200 (the public routes); **0 unexpected**.
+
+### 5.2 Authentication
+Uniform 401 for wrong password and for unknown user (same body); forged and tampered session tokens 401; credentials from one organisation against
+another organisation's id 401; logout revokes the session server-side (cookie then 401); cross-site state-changing request refused by the origin guard
+(`403 forbidden_origin`).
+
+### 5.3 Tenant isolation
+49 of 50 live checks PASS: cross-tenant GET of patient, order, consent, sample, user profile and patient consents all refused (404) in both directions;
+cross-tenant QC write, order cancellation, administrator disable, order for another tenant's patient and an order using another tenant's test
+definition all refused; list endpoints hold only the caller's rows; the audit view of the first tenant contains none of the other's identifiers.
+
+The one FAIL, "beta audit view holds none of alpha's identifiers", was investigated and is **an over-strict script assertion, not a leak.** The two rows
+in beta's own audit log that mention an alpha identifier are beta's own refused requests: `staff_user_read` on a user id beta supplied, and
+`user_disabled` (outcome `error`) with `target_user_id` beta supplied. They are stored under beta's `org_id`, contain no alpha data, and are visible
+only to beta. A cross-tenant leak would show alpha *data*, which was not found.
+
+Database level: RLS is enabled on the tenant tables; the application roles (`clinical_web`, `clinical_worker`, `clinical_auth`) are not table owners,
+not superusers and not `BYPASSRLS`; with no tenant bound, `clinical_web` sees **zero** tenant rows (fail-closed); `audit_log` is append-only
+(an `UPDATE` as `clinical_web` is refused). RLS is *enabled* but not `FORCE`d, which is safe here because the application roles do not own the tables.
+
+### 5.4 Relationships, audit, retention
+* Orphan checks: every sample's order exists in the same organisation; every order's patient, consent and test are in the same organisation.
+* `audit_log` holds events for both tenants, each under its own `org_id` (33 and 30 rows in that run), and neither contains the other's patient name or
+  indication text.
+* Interpretation retention: `retention_days = 1825` on every persisted interpretation; `maintenance verify-reports` consistent (4.2).
+
+## 6. Observations to carry forward (none blocks acceptance)
+
+1. **Audit semantics.** A refused cross-tenant lookup (404) is recorded as `staff_patient_read` / `staff_order_read` / `staff_consent_list` /
+   `staff_user_read` with **outcome `success`**, under the caller's own organisation. No data is exposed, but a compliance reviewer reading the audit
+   log will see successful reads for records the caller never received. Recording the real outcome is a small change in the audit decorator, but it
+   alters audit semantics, so I did not make it without a decision.
+2. **Bridge/API QC shape mismatch** (4.5).
+3. **HyenaDNA loading** needs `git` + `git-lfs` and a **writable `HOME`** (`git lfs install`). The service containers set `HOME=/tmp` (tmpfs). A custom
+   driver that does not will see HyenaDNA reported unavailable. That was my own harness fault during this sprint, not an image defect.
+4. **Resume is not read-aware** (4.4), unverified rather than known-broken.
+5. The `geper/` suite has pre-existing environment-dependent failures when run outside the CI container (host without numpy / git-lfs / a clinical DSN);
+   they are not caused by this sprint and are covered by the CI job in section 8, which runs in the intended environment.
+
+## 7. WP4 — AI / evidence
+
+### 7.1 Model loading and inference (clean image, CPU, from the real runs)
+
+| Component | Status in `geper_results.json` -> `model_checkpoints` |
+|---|---|
+| HyenaDNA `hyenadna-medium-450k-seqlen` (pinned revision `820fe013...`) | **used**, returned a result (3/3 samples) |
+| RNA-FM `rna_fm_t12` | **used** (3/3) |
+| ESM2 | skipped (no trusted transcript for an mtDNA variant) |
+| MMSplice, AlphaMissense, SpliceFormer, SpliceBERT, gnomAD (nuclear) | skipped for mtDNA by the compartment gate, reason recorded per variant |
+| Evo2 | disabled (GPU / unsupported here) |
+| Enformer, Borzoi | skipped: no result produced (GPU-scale) |
+
+HyenaDNA is fetched by pinned-revision `git lfs` clone then integrity-verified before load; RNA-FM from the mirror. Both loaded cold (cache volume
+wiped) and warm.
+
+### 7.2 External database integrations (live from the sandbox, per-run `service_health`)
+
+| Service | PE_MELAS | PE_NARP | PE_LHON |
+|---|---|---|---|
+| ClinGen ERepo | Healthy (ok 1 / fail 0) | Healthy (1/0) | Healthy (1/0) |
+| ClinVar | Healthy (3/0) | Healthy (3/0) | Healthy (3/0) |
+| Ensembl | Healthy (6/0) | Healthy (3/0) | Healthy (3/0) |
+| MaveDB | Healthy (0/0) | Healthy (1/0) | Healthy (1/0) |
+| dbSNP | Healthy (3/0) | Healthy (3/0) | Healthy (3/0) |
+| NCBI remote BLAST | completed (NARP ~minutes; LHON ~16 min in NCBI's queue) | | |
+
+Remote BLAST latency is NCBI's queue, not GEPER. Bridge stage timeouts must be set above that for production use.
+The sandbox has no GPU, no internal reference database and no clinician sign-off, so none of these results is a clinical validation.
+
+### 7.3 ACMG behaviour
+
+All three mitochondrial samples classify **Uncertain Significance**. Nothing is forced to Pathogenic from ClinVar or from a model score. ClinVar is
+shown as a cross-reference only, and the Critical conflict flag is preserved.
+
+### 7.4 Limitations (explicit; not worked around)
+
+* **GPU-only models were not executed** (Evo2, SpliceBERT, Enformer, Borzoi, SpliceFormer). Their outputs are absent from every result and are marked
+  disabled or skipped; no placeholder values were written.
+* **No mitochondrial evidence source is integrated.** MITOMAP, HelixMTdb, gnomAD-mt and the mtDNA-specific ClinGen/ACMG rules are not queried. The
+  compartment gate correctly skips nuclear-only predictors for mtDNA, but nothing replaces them, so m.3243A>G, m.8993T>G and m.11778G>A remain VUS in
+  GEPER even though they are well-known pathogenic variants in the literature. This is the intended fail-safe, and it is also the single biggest gap
+  for mitochondrial clinical use. It needs a licensed/available data source and a clinical-rules review; it is BLOCKED on that, not on engineering.
+
+## 8. CI
+
+CI run on the pushed branch (GitHub Actions workflow `pytest`, PR head `d3d304b`, which differs from `abc8b1e` only by adding this document). All nine
+jobs completed with success:
+
+| Job | Result |
+|---|---|
+| ruff (whole repository) | success |
+| mypy (ACMG interpretation path) | success |
+| shared/ pytest (process control) | success |
+| secret scan (gitleaks) | success |
+| dependency audit (pip-audit) | success |
+| deployment files (Compose validation, slim image build) | success |
+| geper/ pytest | success |
+| clinical/ pytest (PostgreSQL) | success |
+| kim_pipeline/ pytest | success |
+
+Local runs on the same code: Kim + bridge suites, `1492 passed, 9 skipped, 399 subtests passed`; `ruff check` clean on the changed files;
+Dockerfile-related static tests 30 passed, 1 failed on the host only because numpy is not installed there (that test runs in CI's full environment).
+
+## 9. Blockers that remain (all external)
+
+| Item | Why it is not closable here |
+|---|---|
+| Mitochondrial evidence source (MITOMAP / HelixMTdb / mt-specific rules) | needs a data licence/source decision and clinical review |
+| GPU-only models | no GPU in this environment |
+| Negative-result (no-variant) report | product/clinical decision, not an engineering fault |
+| Audit outcome for refused lookups | audit-semantics decision (6.1) |
+| Production / hospital deployment | explicitly not performed; needs approval |
+
+## 10. Reproduction notes
+
+* Build: `docker build --network host --build-arg HTTPS_PROXY=... --build-arg PYTHON_IMAGE=<pinned base> <git archive HEAD context>`.
+* Paired-end input: `python3 test_data/generate_paired_dataset.py OUT_DIR NAME POS:REF>ALT`.
+* Bridge: `bridge/run_combined.py --r1 R1.fastq --r2 R2.fastq ...` with a writable `HOME` and network on.
+* Worker path: `POST /interpretations` on the processing API with `submission_key`, `vcf_path`, `assembly`, `sample_ref`, `consent_ref`, `order_id`,
+  `sample_id` and a **flat** `qc_metrics`.
+* Scratch scripts, keys, logs and generated data used for these runs are intentionally **not** committed.

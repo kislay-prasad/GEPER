@@ -49,6 +49,27 @@ No test is skipped in this suite. With `CLINICAL_REQUIRE_DB` set, a missing data
 | Audit log | **REAL** | `clinical/data_access.py::auditable`, outcome semantics `success` / `denied` |
 | Artifact object store (immutable signed artefacts) | **SIMULATED** | in-memory test double, as in the rest of the suite; not exercised by these tests (no sign-off) |
 
+### 2a. Real-component tests (added in the fast-track closure)
+
+Two further modules replace stand-ins by real components wherever this sandbox can run them. They skip, with an explicit reason, on a host without
+torch, minimap2 and samtools.
+
+| Link | `bridge/tests/test_e2e_real_components.py` | `geper/tests/test_negative_result_subprocess.py` |
+|---|---|---|
+| Alignment | **REAL**: minimap2 + samtools (OS packages) through Kim's `AlignmentStage`; asserts 800/800-class mapping from the BAM and a coverage measured from it | n/a (VCF input) |
+| Variant caller | **SIMULATED**: freebayes is not installed (see below); zero records emitted | n/a (VCF input) |
+| Kim QC, checkpoint, bridge | **REAL** | n/a |
+| GEPER engine | **REAL** `geper/main.py` subprocess (`GeperPipeline`, VCF parser, negative-result builder, writers); the zero-record input needs no network and no model weights (all evidence sources and models disabled by environment flags) | **REAL** `geper/main.py` subprocess, no mocks |
+| Outcomes asserted | engine exit 4, `analysis_incomplete`, the ONLY reason `qc_not_assessed:bases_at_20x`, attestation derived from Kim's real checkpoint; default mode stays fail-closed | exit 0 scoped negative; failed QC (4); unresolved QC (no QC, missing metric, `not_run`, non-finite) (4); thresholds not configured (4); not attested (4); default mode (1); malformed VCF (garbage, no `#CHROM`, bad gzip magic, empty, truncated gzip) never a negative |
+
+The slim clinical image was built and exercised (`scripts/verify_slim_image.sh`): imports, `final_render_cli` rendering signed JSON + full + short
+PDFs offline from a REAL engine negative document (both PDFs contain the "not evidence that the person has no genetic condition" statement),
+`qc_gate` inside the image, bootstrap + migrations 1-25 + verify, `/healthz` and `/readyz` 200.
+
+**Cannot run here:** freebayes. It is not an OS package; a static binary exists as a GitHub release, but running a downloaded, unverified binary
+was blocked by this environment's policy and was not worked around. Variant calling therefore remains a labelled stand-in in every integration
+test, so no test says anything about variant-calling accuracy. Also absent: blastn, a LIMS, live evidence databases, model weights, a GPU.
+
 ## 3. Scenario coverage
 
 | # | Scenario | Automated check | Where |

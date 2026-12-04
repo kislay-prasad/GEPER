@@ -274,6 +274,36 @@ def qc_metrics_from_kim_checkpoint(checkpoint: Dict[str, Any]) -> Dict[str, Dict
     return metrics
 
 
+def variant_caller_completed_from_kim_checkpoint(checkpoint: Dict[str, Any]) -> bool:
+    """The ATTESTATION that Kim's variant caller ran to completion for this sample, derived from Kim's own checkpoint and
+    nothing else: True only when `variant_calling` is in `completed_stages` AND the checkpoint records a non-empty
+    `variant_calling.filtered_vcf_path`. Anything else -- a missing/garbled checkpoint, a stage that did not complete, a
+    resumed run with no recorded output -- is False (not attested; fail closed). Pure function, no I/O.
+
+    This attests that the caller finished and produced its output file. It says nothing about callability of any region;
+    that limitation is stated on every negative-result report (docs/NEGATIVE_RESULT_REPORTS.md)."""
+    if not isinstance(checkpoint, dict):
+        return False
+    completed = checkpoint.get("completed_stages")
+    if not isinstance(completed, (list, tuple, set)) or "variant_calling" not in completed:
+        return False
+    vc = checkpoint.get("variant_calling")
+    path = vc.get("filtered_vcf_path") if isinstance(vc, dict) else None
+    return isinstance(path, str) and bool(path.strip())
+
+
+def _read_kim_checkpoint(kim_output_dir: str, sample_id: str) -> Dict[str, Any]:
+    """Kim's `checkpoint.json` for one sample, or {} when it is absent or unreadable (never raises)."""
+    kim_dir_abs = _abs(kim_output_dir)
+    if kim_dir_abs is None:
+        return {}
+    try:
+        data = json.loads((Path(kim_dir_abs) / sample_id / "checkpoint.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def write_qc_metrics_sidecar(checkpoint: Dict[str, Any], output_path: str) -> str:
     """Writes `qc_metrics_from_kim_checkpoint(checkpoint)` as JSON to
     `output_path` and returns that path. `output_path`'s parent
@@ -447,6 +477,8 @@ def run_geper_vcf_to_report(
     phenotype_file: Optional[str] = None,
     qc_metrics_json: Optional[str] = None,
     extra_args: Optional[List[str]] = None,
+    negative_result_report: bool = False,
+    variant_caller_completed: bool = False,
 ) -> Dict[str, str]:
     """Run GEPER's own `main.py --vcf ...` entry point in a subprocess.
 
@@ -503,6 +535,12 @@ def run_geper_vcf_to_report(
         cmd += ["--phenotype-file", phenotype_file]
     if qc_metrics_json:
         cmd += ["--qc-metrics-json", qc_metrics_json]
+    if negative_result_report:
+        # Opt-in negative-result pathway (docs/NEGATIVE_RESULT_REPORTS.md). The completion attestation is passed only when the
+        # caller derived it (variant_caller_completed_from_kim_checkpoint); absence = not attested = fail closed.
+        cmd += ["--negative-result-report"]
+        if variant_caller_completed:
+            cmd += ["--variant-caller-completed"]
     if extra_args:
         cmd += list(extra_args)
 
@@ -547,6 +585,7 @@ def run_combined(
     max_variants: Optional[int] = None,
     hpo_terms: Optional[str] = None,
     phenotype_file: Optional[str] = None,
+    negative_result_report: bool = False,
 ) -> CombinedPipelineResult:
     """Run the complete FASTQ -> Clinical Report workflow:
 
@@ -627,6 +666,12 @@ def run_combined(
             hpo_terms=hpo_terms,
             phenotype_file=phenotype_file,
             qc_metrics_json=qc_metrics_json,
+            negative_result_report=negative_result_report,
+            # Derived from Kim's own checkpoint; only consulted when the negative-result pathway is requested.
+            variant_caller_completed=(
+                negative_result_report
+                and variant_caller_completed_from_kim_checkpoint(_read_kim_checkpoint(kim_output_dir, sample_id))
+            ),
         )
         result.geper_results_json = geper_out["geper_results_json"]
         result.geper_report_md = geper_out["geper_report_md"]

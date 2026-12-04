@@ -42,3 +42,8 @@ The API continues accepting the legacy flat numeric form, for example `{"mean_co
 The normalization/validation boundary is `geper/api/submission_worker.py::_qc_metrics_validated`. The request model already accepts structured JSON, so no API schema widening is needed. Contract tests live in `geper/api/tests/test_qc_metrics_contract.py`.
 
 This closes the shape mismatch between the bridge's rich sidecar and the clinical worker's submission payload. It does not change Kim's QC calculations or the clinical pass thresholds.
+
+**Gating uses explicitly configured thresholds only.** A threshold counts only when its `GEPER_QC_*_PASS_MIN` variable is set; the
+built-in numbers are unapproved placeholders for display. A metric with no configured threshold is unresolved, never passed or failed
+(`report/negative_result.py::evaluate_qc` / `qc_gate`; table of required approvals in `docs/NEGATIVE_RESULT_REPORTS.md`). Kim never
+computes `bases_at_20x`, so a Kim-only run cannot satisfy a configured `bases_at_20x` threshold.

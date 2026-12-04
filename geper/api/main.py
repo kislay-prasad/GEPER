@@ -72,7 +72,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path as PathParam, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from component_identity import COMPONENT_NAME, SHORT_NAME
 from pipeline.alphafold.lookup import AlphaFoldLookup
@@ -357,6 +357,10 @@ class InterpretationSubmissionRequest(BaseModel):
     sample_id: uuid.UUID
     hpo_terms: Optional[Dict[str, Any]] = None
     qc_metrics: Optional[Dict[str, Any]] = None
+    # ATTESTATION (optional, additive) that the upstream variant caller ran to completion for this VCF. Absent/null/false = NOT
+    # attested (fail closed). Only a literal `true` lets a well-formed ZERO-record VCF with resolved QC reach the negative-result
+    # pathway; it has no effect on a VCF that carries variants. strict bool: "true"/1 are rejected, never coerced.
+    variant_caller_completed: Optional[StrictBool] = None
 
     @field_validator("submission_key", "vcf_path", "sample_ref", "consent_ref")
     @classmethod
@@ -650,6 +654,7 @@ def post_interpretation(
             consent_ref=req.consent_ref,
             hpo_terms=req.hpo_terms,
             qc_metrics=req.qc_metrics,
+            variant_caller_completed=req.variant_caller_completed,
         )
     except SubmissionKeyConflictError as exc:
         # JOB-05: a key replayed with DIFFERENT work is a client error, not an idempotent replay.

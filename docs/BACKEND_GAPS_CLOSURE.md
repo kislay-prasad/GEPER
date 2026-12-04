@@ -37,7 +37,7 @@ Artefacts seen and resolved, stated for honesty: (a) the first full clinical run
 
 1. Is gnomAD-mt alone an acceptable "reliable mitochondrial database"? MITOMAP (Cloudflare-blocked) and HelixMTdb (404) could not be integrated; pathogenic mtDNA variants stay VUS (no segregation/functional/phenotype evidence path).
 2. Reportable classes for negative reports; QC thresholds are still placeholders; Kim never computes `bases_at_20x`, so Kim-produced runs can only reach `analysis_incomplete`, never a clean negative.
-3. Route zero-variant orders to the negative-result report instead of the `vcf_no_variants` exception?
+3. ~~Route zero-variant orders to the negative-result report instead of the `vcf_no_variants` exception?~~ **Decided and implemented** (owner decision): yes, when QC and completion are established; see `docs/NEGATIVE_RESULT_REPORTS.md`.
 4. Should a platform gate on submitted run-level QC values when LIMS QC says passed (currently carried as a WARNING for the reviewer)?
 5. Report reads (`report_read`, `report_status_read`) are not audited, so a cross-tenant probe of a report id leaves no `denied` row. Auditing them is a policy/volume decision.
 6. CPU-opt-in change for Enformer/Borzoi (`GEPER_ALLOW_CPU_LARGE_MODELS=1`) alters previous behaviour (tried CPU whenever installed).

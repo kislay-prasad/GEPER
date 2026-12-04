@@ -223,26 +223,307 @@ def test_valid_paired_fastq_to_a_persisted_draft_report_retrievable_over_http(
 
 
 # ═══ (2) negative sample on the platform path ═══
+#
+# OWNER DECISION (supersedes the earlier pinned behaviour "a zero-variant order is refused with `vcf_no_variants`"): a VALID
+# zero-variant sample is routed to the negative-result pathway and persisted as a DRAFT report awaiting human sign-off --
+# but only when QC and analysis completeness are ESTABLISHED. Established means: the VCF is intact, well formed and has zero
+# records; the LIMS QC status is `passed`; all three run-level QC metrics are FOUND and meet EXPLICITLY configured thresholds
+# (GEPER_QC_*_PASS_MIN); and the submitter attested that the variant caller completed. Everything else keeps the exception
+# (`vcf_no_variants`, or the existing QC / VCF reason) and records nothing.
+
+# TEST-ONLY threshold configuration: NOT approved clinical values (placeholders chosen so the gate can be exercised).
+THRESHOLDS = {
+    "GEPER_QC_MEAN_COVERAGE_DEPTH_PASS_MIN": "30",
+    "GEPER_QC_BASES_AT_20X_PASS_MIN": "90",
+    "GEPER_QC_Q30_SCORE_PASS_MIN": "85",
+}
+# All three metrics measured (legacy flat shape, kept compatible). Kim itself can never supply bases_at_20x.
+GOOD_QC = {"mean_coverage_depth": 40.0, "bases_at_20x": 95.0, "q30_score": 90.0}
 
 
-def test_a_zero_variant_sample_is_refused_by_the_platform_preflight_and_records_nothing(
-    api, worker, store, dao, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch
-):
-    """Current, documented behaviour (BACKEND_FINAL_ACCEPTANCE 4.5, NEGATIVE_RESULT_REPORTS 'Decisions' item 3): the clinical
-    platform does not route zero-variant orders to the negative-result report; it raises `vcf_no_variants` before the engine
-    runs. REAL: Kim chain up to the zero-record VCF, preflight, exception recording. The negative-result document for the same
-    VCF is asserted in bridge/tests/test_e2e_fastq_to_vcf_bridge.py (direct call; GeperPipeline cannot be imported here)."""
-    kim = kim_run(tmp_path / "run", org_a["sample_id"], monkeypatch, positions=())
-    assert kim.error is not None and kim.error.stage == "geper"  # the default engine abort, after Kim finished
-    vcf = put_vcf(vcf_root, org_a, kim.vcf)
+@pytest.fixture
+def configured_thresholds(monkeypatch):
+    for name, value in THRESHOLDS.items():
+        monkeypatch.setenv(name, value)
+
+
+@pytest.fixture
+def unconfigured_thresholds(monkeypatch):
+    for name in THRESHOLDS:
+        monkeypatch.delenv(name, raising=False)
+
+
+def zero_vcf(vcf_root, org, tmp_path, monkeypatch, name="kim.vcf"):
+    """Kim chain up to a REAL zero-record VCF (the default engine aborts after Kim finished); returns (kim, vcf path)."""
+    kim = kim_run(tmp_path / "run", org["sample_id"], monkeypatch, positions=())
+    assert kim.error is not None and kim.error.stage == "geper"
+    vcf = put_vcf(vcf_root, org, kim.vcf, name=name)
     assert "#CHROM" in Path(vcf).read_text() and not [
         line for line in Path(vcf).read_text().splitlines() if line and not line.startswith("#")
     ]
+    return kim, vcf
 
-    done = process(worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=kim.sidecar))
-    assert done.status == "failed" and done.interpretation_id is None
-    assert exception_codes(clinical_conn, org_a["order_id"]) == ["vcf_no_variants"]
+
+def test_a_valid_zero_variant_sample_is_persisted_as_a_negative_draft_awaiting_sign_off(
+    api, worker, store, dao, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch, configured_thresholds, service
+):
+    kim, vcf = zero_vcf(vcf_root, org_a, tmp_path, monkeypatch)
+    sid = submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=GOOD_QC, variant_caller_completed=True)
+    done = process(worker, store, sid)
+    assert done.status == "complete" and done.interpretation_id, done.error_message
+    ((report_id, state, interpretation_id, document, recorded_path, recorded_hash),) = persisted(
+        clinical_conn, org_a["org_id"]
+    )
+    document = json.loads(document) if isinstance(document, str) else document
+    assert state == "draft" and recorded_path == vcf and recorded_hash == sha256(vcf)
+    assert validate_engine_output(document, vcf) == []
+    neg = document["negative_result"]
+    assert neg["outcome"] == "no_variants_in_validated_scope" and neg["reasons"] == []
+    assert neg["analysis"]["variant_caller_completion_attested"] is True and neg["analysis"]["vcf_records_read"] == 0
+    assert neg["qc"]["overall"] == "pass"
+    assert "not evidence that the person has no genetic condition" in neg["clearance_statement"]
+    assert document["run_complete"] is True and document["variant_count"] == 0 and document["variants"] == []
+    assert document["review_status"] == "draft" and document["reviewed_by"] is None and document["reviewed_at"] is None
+    assert clinical_counts(clinical_conn, org_a["org_id"]) == {k: 1 for k in NOTHING_RECORDED}
+    assert exception_codes(clinical_conn, org_a["order_id"]) == []
+
+    # retrievable by a reviewer of the same organisation, and NOT signed: waiting for a human
+    grant_interpreter(clinical_conn, org_a)
+    cookie = login_cookie(service, org_a, "a")
+    status = service.get(f"/review/reports/{report_id}", cookies=cookie)
+    assert status.status_code == 200 and status.json()["state"] == "draft"
+    signoff = service.get(f"/review/reports/{report_id}/signoff-state", cookies=cookie)
+    assert signoff.status_code == 200 and signoff.json()["claims"] == []
+
+    # the final (signed) rendering of the stored document works and states the negative's limits in both PDFs
+    from pypdf import PdfReader
+    from report import final_render_cli
+
+    out = tmp_path / "final"
+    meta = final_render_cli.render(
+        {
+            "document": document,
+            "overrides": [],
+            "signer": {"full_name": "Dr Test", "registration_number": "R-1", "hospital": "Hospital"},
+            "reviewed_at": "2026-01-01T00:00:00+00:00",
+            "revision": {},
+        },
+        str(out),
+    )
+    assert len(meta["content_hash"]) == 64
+    for pdf in ("full.pdf", "short.pdf"):
+        text = " ".join(page.extract_text() or "" for page in PdfReader(str(out / pdf)).pages).replace("\n", " ")
+        assert "No variants were detected within the analysed scope" in text, pdf
+        assert "not evidence that the person has no genetic condition" in text, pdf
+
+
+def test_the_negative_pathway_flags_are_passed_to_the_engine_only_for_the_proven_case(
+    api, worker, store, org_a, vcf_root, tmp_path, monkeypatch, configured_thresholds
+):
+    kim, vcf = zero_vcf(vcf_root, org_a, tmp_path, monkeypatch)
+    seen = []
+    real_spawn = submission_worker.spawn_tracked
+
+    def spy(cmd, **kw):
+        seen.append(list(cmd))
+        return real_spawn(cmd, **kw)
+
+    monkeypatch.setattr(submission_worker, "spawn_tracked", spy)
+    process(worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=GOOD_QC, variant_caller_completed=True))
+    assert len(seen) == 1 and "--negative-result-report" in seen[0] and "--variant-caller-completed" in seen[0]
+
+
+@pytest.mark.parametrize(
+    "extra, why",
+    [
+        ({"qc_metrics": GOOD_QC}, "completion not attested (field absent)"),
+        ({"qc_metrics": GOOD_QC, "variant_caller_completed": False}, "completion explicitly not attested"),
+        ({"variant_caller_completed": True}, "no QC measurements at all"),
+        ({"qc_metrics": {"mean_coverage_depth": 40.0}, "variant_caller_completed": True}, "two metrics missing"),
+        (
+            {
+                "qc_metrics": dict(GOOD_QC, bases_at_20x={"status": "not_run", "value": None, "reason": "never computed"}),
+                "variant_caller_completed": True,
+            },
+            "a metric not run",
+        ),
+        (
+            {
+                "qc_metrics": dict(GOOD_QC, q30_score={"status": "error", "value": None, "reason": "stage failed"}),
+                "variant_caller_completed": True,
+            },
+            "a metric errored",
+        ),
+    ],
+)
+def test_qc_unresolved_or_completion_not_attested_keeps_the_exception_and_records_nothing(
+    api, worker, store, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch, output_root, configured_thresholds, extra, why
+):
+    kim, vcf = zero_vcf(vcf_root, org_a, tmp_path, monkeypatch)
+    done = process(worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, **extra))
+    assert done.status == "failed" and done.interpretation_id is None, why
+    assert exception_codes(clinical_conn, org_a["order_id"]) == ["vcf_no_variants"], why
     assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED
+    assert not (output_root / done.id / "geper_results.json").exists(), "the engine must not have run"
+
+
+def test_kims_own_qc_sidecar_can_never_establish_a_negative_because_bases_at_20x_is_never_computed(
+    api, worker, store, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch, configured_thresholds
+):
+    kim, vcf = zero_vcf(vcf_root, org_a, tmp_path, monkeypatch)
+    assert kim.sidecar["bases_at_20x"]["status"] == "not_run"
+    done = process(
+        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=kim.sidecar, variant_caller_completed=True)
+    )
+    assert done.status == "failed" and exception_codes(clinical_conn, org_a["order_id"]) == ["vcf_no_variants"]
+    assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED
+
+
+def test_with_no_explicitly_configured_threshold_no_negative_is_ever_produced(
+    api, worker, store, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch, unconfigured_thresholds
+):
+    """All three metrics measured and excellent, completion attested, LIMS passed -- but nothing says what 'good enough' is,
+    and a placeholder default is never used to decide that. UNRESOLVED."""
+    kim, vcf = zero_vcf(vcf_root, org_a, tmp_path, monkeypatch)
+    done = process(
+        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=GOOD_QC, variant_caller_completed=True)
+    )
+    assert done.status == "failed" and exception_codes(clinical_conn, org_a["order_id"]) == ["vcf_no_variants"]
+    assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED
+
+
+@pytest.mark.parametrize("bad", ["q30_score", "mean_coverage_depth", "bases_at_20x"])
+def test_a_measurement_below_a_configured_threshold_contradicts_lims_passed_and_blocks_with_qc_failed(
+    api, worker, store, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch, configured_thresholds, output_root, bad
+):
+    kim, vcf = zero_vcf(vcf_root, org_a, tmp_path, monkeypatch)
+    done = process(
+        worker,
+        store,
+        submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=dict(GOOD_QC, **{bad: 1.0}), variant_caller_completed=True),
+    )
+    assert done.status == "failed" and exception_codes(clinical_conn, org_a["order_id"]) == ["qc_failed"]
+    assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED
+    assert not (output_root / done.id / "geper_results.json").exists()
+
+
+def test_a_contradicted_lims_pass_also_blocks_a_run_that_has_variants(
+    api, worker, store, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch, configured_thresholds, output_root
+):
+    """Conservative rule for the VARIANT pathway: LIMS says passed, a found measurement violates a configured threshold ->
+    the measurement wins, existing reason code `qc_failed`, no engine run, nothing recorded."""
+    kim = kim_run(tmp_path / "run", org_a["sample_id"], monkeypatch)
+    vcf = put_vcf(vcf_root, org_a, kim.vcf)
+    done = process(
+        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=dict(GOOD_QC, q30_score=10.0))
+    )
+    assert done.status == "failed" and exception_codes(clinical_conn, org_a["order_id"]) == ["qc_failed"]
+    assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED
+    assert not (output_root / done.id / "geper_results.json").exists()
+
+
+def test_the_lims_qc_status_failed_still_blocks_a_zero_variant_sample(
+    api, worker, store, dao, clinical_conn, vcf_root, tmp_path, monkeypatch, configured_thresholds
+):
+    org = make_org(dao, clinical_conn, "Org Zero QC Failed", qc="failed")
+    kim, vcf = zero_vcf(vcf_root, org, tmp_path, monkeypatch)
+    done = process(
+        worker, store, submit(api(org["org_id"], KEY_A), org, vcf, qc_metrics=GOOD_QC, variant_caller_completed=True)
+    )
+    assert done.status == "failed" and exception_codes(clinical_conn, org["order_id"]) == ["qc_failed"]
+    assert clinical_counts(clinical_conn, org["org_id"]) == NOTHING_RECORDED
+
+
+def test_a_headerless_zero_record_vcf_never_gets_a_negative_report(
+    api, worker, store, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch, configured_thresholds
+):
+    """No `#CHROM` line, with everything else established (QC resolved, completion attested)."""
+    kim, vcf = zero_vcf(vcf_root, org_a, tmp_path, monkeypatch)
+    text = Path(vcf).read_text()
+    no_header = "\n".join(line for line in text.splitlines() if not line.startswith("#CHROM")) + "\n"
+    bad = put_vcf(vcf_root, org_a, None, text=no_header, name="noheader.vcf")
+    done = process(
+        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, bad, qc_metrics=GOOD_QC, variant_caller_completed=True)
+    )
+    assert done.status == "failed" and done.interpretation_id is None
+    codes = exception_codes(clinical_conn, org_a["order_id"])
+    assert len(codes) == 1 and codes[0] != "vcf_no_variants"  # refused as a malformed VCF, not routed anywhere
+    assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED
+
+
+def test_a_truncated_gzip_zero_record_vcf_never_gets_a_negative_report(
+    api, worker, store, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch, configured_thresholds
+):
+    import gzip
+    import os
+
+    kim, vcf = zero_vcf(vcf_root, org_a, tmp_path, monkeypatch)
+    header = Path(vcf).read_text()
+    noise = "".join(f"##contig=<ID=c{n},length={n * 7919}>\n" for n in range(4000))  # incompressible-ish padding header lines
+    blob = gzip.compress((header.split("#CHROM")[0] + noise + "#CHROM" + header.split("#CHROM")[1]).encode())
+    target = Path(vcf).parent / "cut.vcf.gz"
+    target.write_bytes(blob[: int(len(blob) * 0.6)])
+    assert os.path.getsize(target) > 100
+    done = process(
+        worker,
+        store,
+        submit(api(org_a["org_id"], KEY_A), org_a, target, qc_metrics=GOOD_QC, variant_caller_completed=True),
+    )
+    assert done.status == "failed" and done.interpretation_id is None
+    assert exception_codes(clinical_conn, org_a["order_id"]) == ["vcf_unreadable"]
+    assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED
+
+
+def test_a_zero_record_vcf_for_another_sample_never_gets_a_negative_report(
+    api, worker, store, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch, configured_thresholds
+):
+    kim, vcf = zero_vcf(vcf_root, org_a, tmp_path, monkeypatch)
+    wrong = put_vcf(
+        vcf_root, org_a, None, text=Path(vcf).read_text().replace(str(org_a["sample_id"]), str(uuid.uuid4())), name="w.vcf"
+    )
+    done = process(
+        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, wrong, qc_metrics=GOOD_QC, variant_caller_completed=True)
+    )
+    assert done.status == "failed" and exception_codes(clinical_conn, org_a["order_id"]) == ["vcf_sample_mismatch"]
+    assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED
+
+
+def test_attesting_completion_changes_nothing_for_a_vcf_that_has_variants(
+    api, worker, store, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch, configured_thresholds
+):
+    """Unchanged behaviour: the attestation is irrelevant to a VCF with records. It runs the DEFAULT pathway (no negative
+    block in the document), and QC resolved is recorded for the reviewer."""
+    kim = kim_run(tmp_path / "run", org_a["sample_id"], monkeypatch)
+    vcf = put_vcf(vcf_root, org_a, kim.vcf)
+    done = process(
+        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=GOOD_QC, variant_caller_completed=True)
+    )
+    assert done.status == "complete"
+    ((_r, state, _i, document, _p, _h2),) = persisted(clinical_conn, org_a["org_id"])
+    document = json.loads(document) if isinstance(document, str) else document
+    assert state == "draft" and "negative_result" not in document and document["variant_count"] == 1
+    assert document["qc_assessment"]["overall"] == "pass"
+
+
+def test_the_worker_rejects_an_engine_document_that_does_not_establish_the_negative():
+    """Defence in depth: whatever the engine wrote, a negative-result block that is not an established negative is an audit
+    document, never a recordable interpretation."""
+    from report import negative_result as nr
+
+    qc_bad = {k: {"status": "found", "value": 1.0, "reason": None} for k in nr.QC_METRICS}
+    for qc in (None, qc_bad):
+        doc = nr.build_negative_result_document(
+            input_vcf="/v/in.vcf",
+            assembly="GRCh38",
+            assembly_note=None,
+            vcf_samples=["s"],
+            vcf_record_count=0,
+            qc_metrics=qc,
+            variant_caller_completed=True,
+            pipeline_version="t",
+        )
+        problems = validate_engine_output(doc, "/v/in.vcf")
+        assert "negative_result_not_established" in problems and "run_incomplete" in problems
 
 
 # ═══ (3) QC failure ═══
@@ -262,13 +543,14 @@ def test_a_sample_whose_lims_qc_failed_never_reaches_the_engine_or_the_record(
     assert not (output_root / done.id / "geper_results.json").exists()  # the engine never ran
 
 
-def test_below_threshold_run_metrics_are_carried_and_flagged_but_the_platform_does_not_gate_on_them(
-    api, worker, store, dao, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch
+def test_below_threshold_run_metrics_with_no_configured_threshold_are_unresolved_and_flagged_but_not_blocked(
+    api, worker, store, dao, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch, unconfigured_thresholds
 ):
-    """CHARACTERISATION of current behaviour, not an endorsement: with LIMS QC `passed`, a Kim sidecar saying 20x (< 30x) is
-    accepted as data and the draft carries it; the report's own QC rule marks that row WARNING (report/clinical_report_builder
-    `_qc_status`) and the draft still needs human sign-off. Nothing positive is asserted about the sample by the platform.
-    Whether run-level QC below threshold should block the platform path is a product decision (docs/E2E_VALIDATION.md)."""
+    """UPDATED to the owner-decided QC gating (this test used to pin 'the platform accepts QC when LIMS passed' and say
+    nothing more). With NO explicitly configured threshold, a Kim sidecar saying 20x is neither passed nor failed against a
+    placeholder: it is UNRESOLVED. The VARIANT pathway still proceeds (no hard block) but the document now carries an
+    explicit reviewer-visible `qc_assessment`; the PASS/WARNING row keeps its placeholder caveat and the draft needs human
+    sign-off."""
     from report.clinical_report_builder import _qc_status
 
     kim = kim_run(tmp_path / "run", org_a["sample_id"], monkeypatch, n_pairs=200)  # 200 pairs / 2 kb = 20x
@@ -280,6 +562,12 @@ def test_below_threshold_run_metrics_are_carried_and_flagged_but_the_platform_do
     document = json.loads(document) if isinstance(document, str) else document
     recorded = document["qc_metrics"]["mean_coverage_depth"]
     assert recorded["value"] == 20.0 and _qc_status("mean_coverage_depth", recorded["value"]) == "WARNING"
+    assessment = document["qc_assessment"]
+    assert assessment["overall"] == "not_assessed" and assessment["failed"] == []  # unresolved, NOT failed
+    assert assessment["metrics"]["mean_coverage_depth"]["threshold_configured"] is False
+    from report import negative_result as nr
+
+    assert nr.qc_unresolved_caveat_text(document).startswith("QC unresolved")
     assert state == "draft" and document["review_status"] == "draft" and document["reviewed_by"] is None
 
 

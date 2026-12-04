@@ -41,6 +41,15 @@ from report import negative_result as nr  # noqa: E402
 SAMPLE = "SIM-SAMPLE-01"
 
 
+# TEST-ONLY explicit QC thresholds (NOT approved clinical values). QC is judged only against EXPLICITLY configured thresholds
+# (GEPER_QC_*_PASS_MIN); without them every metric is unresolved. See docs/NEGATIVE_RESULT_REPORTS.md.
+@pytest.fixture(autouse=True)
+def _explicit_qc_thresholds(monkeypatch):
+    monkeypatch.setenv("GEPER_QC_MEAN_COVERAGE_DEPTH_PASS_MIN", "30")
+    monkeypatch.setenv("GEPER_QC_BASES_AT_20X_PASS_MIN", "90")
+    monkeypatch.setenv("GEPER_QC_Q30_SCORE_PASS_MIN", "85")
+
+
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     """Synthetic inputs, the two shim roots and a `run(...)` helper around the real run_combined."""
@@ -166,6 +175,36 @@ def _doc(world, vcf, qc, attested=True):
         pipeline_version="e2e-simulated",
         records_not_analysed=parser.unanalysed_summary(),
     )
+
+
+def test_opt_in_run_combined_derives_the_attestation_from_kims_checkpoint_and_stops_at_the_engines_exit_4(world, monkeypatch):
+    """`run_combined(negative_result_report=True)` passes `--negative-result-report` and, because Kim's checkpoint records the
+    variant_calling stage as completed with an output, `--variant-caller-completed`. Kim cannot supply bases_at_20x, so the
+    engine (stand-in shell around the REAL negative-result builder) writes an audit document and exits 4: the bridge fails
+    closed at stage `geper`, and the audit document says exactly why (QC, not attestation)."""
+    from bridge.combined_pipeline import variant_caller_completed_from_kim_checkpoint
+
+    _set_records(monkeypatch, [])
+    with pytest.raises(BridgeError) as exc:
+        world.run(negative_result_report=True)
+    assert exc.value.stage == "geper" and "exited with code 4" in str(exc.value)
+    assert variant_caller_completed_from_kim_checkpoint(world.checkpoint()) is True
+    audit = json.loads((Path(world.geper_out) / "geper_results.json").read_text())
+    neg = audit["negative_result"]
+    assert neg["outcome"] == nr.ANALYSIS_INCOMPLETE and audit["run_complete"] is False
+    assert neg["analysis"]["variant_caller_completion_attested"] is True  # derived from the checkpoint
+    assert neg["reasons"] == ["qc_not_assessed:bases_at_20x"]  # the ONLY blocker is the metric Kim never computes
+
+
+def test_without_explicit_thresholds_no_negative_is_possible_even_with_all_three_metrics(world, monkeypatch):
+    for name in ("GEPER_QC_MEAN_COVERAGE_DEPTH_PASS_MIN", "GEPER_QC_BASES_AT_20X_PASS_MIN", "GEPER_QC_Q30_SCORE_PASS_MIN"):
+        monkeypatch.delenv(name, raising=False)
+    vcf = _negative_inputs(world, monkeypatch)
+    qc = world.sidecar()
+    qc["bases_at_20x"] = {"status": "found", "value": 99.0, "reason": None}
+    neg = _doc(world, vcf, qc)["negative_result"]
+    assert neg["outcome"] == nr.ANALYSIS_INCOMPLETE
+    assert sorted(neg["reasons"]) == sorted(f"qc_not_assessed:{m}" for m in nr.QC_METRICS)
 
 
 def test_kim_produced_qc_can_never_give_a_clean_negative_while_bases_at_20x_is_not_computed(world, monkeypatch):

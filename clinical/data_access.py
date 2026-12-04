@@ -13160,6 +13160,42 @@ class DataAccess:
         except Exception:
             return "vcf_no_variants"
 
+    @auditable(
+        auditable=False,
+        action="validate_vcf",
+        resource_type="vcf",
+        requires_session=False,
+        reason="reads VCF files, not clinical data",
+    )
+    def validate_vcf_zero_records_wellformed(self, vcf_path: str) -> str:
+        """
+        Is this a WELL-FORMED VCF that genuinely contains zero variant records (the only input the negative-result pathway
+        may accept)? Stricter than `validate_vcf_variant_count`, which answers `vcf_no_variants` for ANY failure to read.
+
+        The file is read to its END: an intact gzip stream (a truncated or corrupt one raises while reading), a `#CHROM`
+        header line seen, no data line of any kind (a blank line counts as a data line, as in `validate_vcf_variant_count`).
+
+        Returns a reason string (enum):
+          - "zero_records_wellformed": readable to the end, `#CHROM` header present, no record lines
+          - "vcf_has_records": at least one non-header line (this is NOT a zero-variant VCF)
+          - "vcf_header_missing": readable, but no `#CHROM` header line
+          - "vcf_unreadable": the file cannot be read to its end (truncated/corrupt gzip, I/O or decoding error)
+        """
+        import gzip
+
+        try:
+            opener = gzip.open if vcf_path.endswith(".gz") else open
+            seen_header = False
+            with opener(Path(vcf_path), "rt", encoding="utf-8", errors="strict", newline=None) as f:
+                for line in f:
+                    if line.startswith("#CHROM"):
+                        seen_header = True
+                    elif not line.startswith("#"):
+                        return "vcf_has_records"
+            return "zero_records_wellformed" if seen_header else "vcf_header_missing"
+        except Exception:
+            return "vcf_unreadable"
+
     # ── Phase 5d: Orchestration layer (validates all 5a checks, wires exceptions) ──
 
     @auditable(action="validate_order_for_submission", resource_type="order")
@@ -13173,9 +13209,26 @@ class DataAccess:
         expected_assembly: str,
         consent_scope: str,
         actor: str,
+        qc_gate: Optional[dict[str, Any]] = None,
+        zero_variant_pathway_permitted: bool = False,
+        zero_variant_blocked_reasons: Optional[list[str]] = None,
     ) -> tuple[bool, Optional[uuid.UUID]]:
         """
         Orchestration layer: run all Phase 5a checks and wire exceptions on failure.
+
+        Optional QC / negative-result inputs (additive; defaults reproduce the earlier behaviour exactly):
+
+        * `qc_gate`: the result of `report.negative_result.qc_gate` (the caller's measurements judged against EXPLICITLY
+          configured thresholds). When its `state` is "blocked" -- a measured value violates a configured threshold, which
+          for a LIMS `passed` sample is a contradiction -- step 4 raises the existing `qc_failed` exception: a submitted
+          "passed" is never trusted over a measurement. "resolved"/"unresolved"/None never block here.
+        * `zero_variant_pathway_permitted`: the caller attests that QC is resolved AND the variant caller's completion is
+          attested. Only then, and only for a VCF that `validate_vcf_zero_records_wellformed` proves is intact and has zero
+          records, does step 9 let a zero-record VCF through (to the engine's negative-result pathway). In every other case
+          a zero-record or unreadable VCF still raises `vcf_no_variants`.
+        * `zero_variant_blocked_reasons`: why the pathway is NOT permitted (QC unresolved, completion not attested, ...);
+          only text added to the `vcf_no_variants` exception so the operator can see why a zero-variant sample was held.
+
 
         Runs checks in order:
         1. check_consent (precondition)
@@ -13294,6 +13347,22 @@ class DataAccess:
             )
             return False, exc_id
 
+        # 4b. A LIMS `passed` is never trusted over a measurement: a found metric below an explicitly configured threshold
+        # blocks the order on the existing `qc_failed` code, whichever pathway the VCF would take.
+        if isinstance(qc_gate, dict) and qc_gate.get("state") == "blocked":
+            reason_code = "qc_failed"
+            exc_id = self.create_or_reopen_exception(
+                session,
+                order_id,
+                REASON_CODE_TO_CATEGORY[reason_code].value,
+                reason_code,
+                "QC check failed: sample QC status is passed but the measurements do not support it "
+                f"({', '.join(qc_gate.get('reasons') or [])}).",
+                REASON_CODE_TO_OWNER[reason_code],
+                actor,
+            )
+            return False, exc_id
+
         # 5. Validate VCF file
         vcf_file_result = self.validate_vcf_file(vcf_path)
         if vcf_file_result != "vcf_file_ok":
@@ -13356,6 +13425,12 @@ class DataAccess:
 
         # 9. Validate VCF variant count
         variants_result = self.validate_vcf_variant_count(vcf_path)
+        if variants_result == "vcf_no_variants" and zero_variant_pathway_permitted:
+            # Owner decision: a VALID zero-variant sample goes to the negative-result pathway -- only for an intact, well-formed
+            # VCF with zero records (steps 5-8 above have already passed: header, build, sample column). Unreadable, truncated
+            # or headerless input never qualifies and keeps the exception.
+            if self.validate_vcf_zero_records_wellformed(vcf_path) == "zero_records_wellformed":
+                variants_result = "variants_ok"
         if variants_result != "variants_ok":
             reason_code = variants_result
             exc_id = self.create_or_reopen_exception(
@@ -13363,7 +13438,12 @@ class DataAccess:
                 order_id,
                 REASON_CODE_TO_CATEGORY[reason_code].value,
                 reason_code,
-                f"VCF variant count validation failed: {reason_code}",
+                f"VCF variant count validation failed: {reason_code}"
+                + (
+                    f" (negative-result pathway not permitted: {', '.join(zero_variant_blocked_reasons)})"
+                    if reason_code == "vcf_no_variants" and zero_variant_blocked_reasons
+                    else ""
+                ),
                 REASON_CODE_TO_OWNER[reason_code],
                 actor,
             )

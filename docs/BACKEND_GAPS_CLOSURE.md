@@ -13,31 +13,41 @@ Scope: the six remaining backend gaps after PR #53/#54. Backend only. No clinica
 
 Also fixed: the slim clinical image did not copy `geper/pipeline/mtdna/` (final-report renderer would fail to import); caught by `test_stab_slim_image_renderer.py`.
 
-## Results (final run on the merged tree, commit 944aee2 and ancestors; sandbox CPU only, no GPU, no Docker image build)
+## Results (final runs on the merged tree; sandbox CPU only, no GPU)
 
-Every suite ran alone against its own private PostgreSQL cluster (`scripts/private_test_pg.sh`), with no agent worktrees present. Environment: `docs/TEST_ENVIRONMENT.md`.
+Every suite ran alone against its own private PostgreSQL cluster (`scripts/private_test_pg.sh`), with no agent worktrees present. Environment:
+`docs/TEST_ENVIRONMENT.md`.
 
 | Suite | passed | failed | skipped | errors |
 |---|---|---|---|---|
-| GEPER CI-equivalent (`tests/ api/tests/ ../bridge/tests`, 18 pinned C3 `--deselect`s kept; full model stack, torch 2.7.1+cpu) | 6,524 | 0 | 11 | 0 |
-| Kim pipeline (`kim_pipeline/`, `PYTHONPATH=kim_pipeline:<repo root>`) | 1,464 | 0 | 8 | 0 |
-| Clinical (`clinical/tests`, PostgreSQL 16, `CLINICAL_REQUIRE_DB=1`) | 6,759 | 4 | 2 | 0 |
-| Clinical re-run of the 4 failures after the fix | 14 (whole file) | 0 | 0 | 0 |
-| ruff (whole repo, 0.17.6; CI pins 0.16.1) | clean | | | |
-| mypy (`mypy.ini`) | clean | | | |
+| GEPER CI-equivalent (`tests/ api/tests/ ../bridge/tests`, 18 pinned C3 `--deselect`s kept; full model stack, torch 2.7.1+cpu) | 6,541 | 0 | 11 | 0 |
+| Kim pipeline (`kim_pipeline/`, `PYTHONPATH=kim_pipeline:<repo root>`, minimap2/samtools installed) | 1,467 | 0 | 5 | 0 |
+| Clinical (`clinical/tests`, PostgreSQL 16, `CLINICAL_REQUIRE_DB=1`) | 6,763 | 0 | 2 | 0 |
+| ruff (whole repo, 0.17.6; CI pins 0.16.1) / mypy (`mypy.ini`) | clean / clean | | | |
+| bandit (changed source files, medium+) | 26 findings, none new: 24 are the existing `B608` pattern in `clinical/data_access.py` (also 24 on master), 1 in `submission_store.py`, 1 `B310` on a fixed https URL in the snapshot builder | | | |
+| pip-audit | `clinical/requirements.lock`: no known vulnerabilities. Resolved model-stack venv: `transformers 4.56.2` (pinned by the repository) has 13 advisories fixed only in 5.x; not changed by this work, owner decision | | | |
 
-Skips (all stated, none hidden): real-model CPU inference (opt-in `GEPER_RUN_REAL_MODEL_TESTS=1`), Evo2 (CUDA only), SpliceBERT disabled/not downloaded, mypy canary (mypy absent in that venv), Windows-only path tests, Kim: blastn / minimap2 / samtools / freebayes / `build` not installed, clinical: 2.
+Skips (all stated): real-model CPU inference (opt-in `GEPER_RUN_REAL_MODEL_TESTS=1`), Evo2 (CUDA only), SpliceBERT disabled / checkpoint not downloaded, mypy canary
+(mypy absent in that venv), Windows-only path tests; Kim: blastn and the freebayes tests, the `build` package; clinical: 2 (PostgreSQL refuses to run as root, the
+server-log test needs an unprivileged user).
 
-The 4 clinical failures were real and are fixed: the final-report renderer now imports `geper/report/negative_result.py` and the slim image did not copy it (`test_stab_slim_image_renderer.py`). `clinical/Dockerfile.slim` and its `.dockerignore` now list it; the guard passes. The clinical suite was not re-run end to end after this one-line packaging fix (80 minutes); the slim-image file and the image-pin tests were.
+Slim clinical Docker image: **built** from the real `clinical/Dockerfile.slim` (digest-pinned base, 427 MB, non-root uid 10001, no weights). Sandbox note: this
+environment's egress proxy re-signs TLS, so the build container needed the proxy CA for `pip`; this was injected into a COPY of the Dockerfile outside the repo
+(deps stage only), the repository Dockerfile is unchanged. Runtime checks (`scripts/verify_slim_image.sh`, all passed): imports, offline render of signed JSON + full +
+short PDFs from a real engine negative document (both PDFs state that a negative is not evidence of no genetic condition), `qc_gate` inside the image,
+bootstrap + migrations 1-25 + verify, `/healthz` 200 and `/readyz` 200 (database and schema ok).
 
-Defects found by running the suites and fixed (all mine, from this work): (1) `mtdna_population_result` was passed to `_build_ai_model_status` instead of `interpret()`: every variant would have raised `TypeError`, and chrM population evidence never reached the engine. Regression tests added (AST, mutation-checked). (2) stale line anchors in `ACMG_CRITERIA_COVERAGE.md`; (3) `mtdna_population` missing from `provider_roles.py`; (4) slim image packaging (above).
+Defects found by running the suites and fixed (all from this work): (1) `mtdna_population_result` was passed to `_build_ai_model_status` instead of `interpret()`
+(every variant would have raised `TypeError`; regression tests added, mutation-checked); (2) stale line anchors in `ACMG_CRITERIA_COVERAGE.md`; (3) `mtdna_population`
+missing from `provider_roles.py`; (4) slim image did not copy `geper/report/negative_result.py` (caught by the guard test, then by the real build).
 
-Earlier-run artefacts, stated for honesty: concurrent sessions on one test database (fixtures drop the schema) gave spurious errors; agent worktrees under `.claude/worktrees/` make source-scanning guard tests count duplicate files. Both are avoided by the isolation rules in `docs/TEST_ENVIRONMENT.md`.
+Earlier-run artefacts, stated for honesty: concurrent sessions on one test database gave spurious errors; agent worktrees make source-scanning guard tests count
+duplicate files; one clinical run aborted at start because its database did not answer under load and was simply rerun. Isolation rules: `docs/TEST_ENVIRONMENT.md`.
 
 ## Stand-ins and what is not verified here
 
-* The E2E tests (`geper/api/tests/test_e2e_fastq_to_report.py`, `bridge/tests/test_e2e_fastq_to_vcf_bridge.py`) use a **simulated aligner, simulated variant caller and an engine stand-in** (which uses the real `negative_result` builder and the real `main.py` flag parser). The negative path has never run inside the worker with the real `geper/main.py` as a subprocess; `GeperPipeline` and the CLI are covered in-process (`test_negative_result_orchestrator.py`, `test_negative_result_cli.py`).
-* No real aligner/caller (minimap2, samtools, freebayes absent), no real LIMS, no live external databases, no model weights, no GPU, no Docker image build.
+* The platform E2E tests (`geper/api/tests/test_e2e_fastq_to_report.py`, `bridge/tests/test_e2e_fastq_to_vcf_bridge.py`) still use a **simulated aligner, simulated variant caller and an engine stand-in** (which uses the real `negative_result` builder and the real `main.py` flag parser). The real `geper/main.py` subprocess is now exercised directly (`geper/tests/test_negative_result_subprocess.py`, 14 cases) and behind the bridge with a real minimap2/samtools alignment (`bridge/tests/test_e2e_real_components.py`, 3 cases); the platform worker still drives the engine stand-in (real negative-result builder and flag parser). See `docs/E2E_VALIDATION.md` section 2a.
+* No real variant caller (freebayes is not an OS package; running a downloaded binary was blocked by the environment policy), no LIMS, no live external databases, no model weights, no GPU.
 * Real Enformer/Borzoi CPU inference tests are opt-in and were not run in the final run.
 * Nothing here is clinical validation.
 

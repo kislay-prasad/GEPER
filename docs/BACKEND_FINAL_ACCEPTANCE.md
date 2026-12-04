@@ -265,3 +265,9 @@ Dockerfile-related static tests 30 passed, 1 failed on the host only because num
 * Worker path: `POST /interpretations` on the processing API with `submission_key`, `vcf_path`, `assembly`, `sample_ref`, `consent_ref`, `order_id`,
   `sample_id` and a **flat** `qc_metrics`.
 * Scratch scripts, keys, logs and generated data used for these runs are intentionally **not** committed.
+
+## 11. Fast-track closure (branch `backend-gaps-closure`, local, not pushed)
+
+Evidence is in `docs/BACKEND_GAPS_CLOSURE.md` (exact counts per suite, defects found and fixed, open owner decisions) and `docs/E2E_VALIDATION.md` section 2a (real
+versus simulated components). Summary: GEPER CI-equivalent 6,541 passed / 0 failed / 11 skipped / 0 errors; Kim 1,467 / 0 / 5 / 0; clinical (PostgreSQL 16)
+6,763 / 0 / 2 / 0; ruff and mypy clean; the slim clinical image builds and passes its runtime checks. These are software tests, not clinical validation.

@@ -82,7 +82,15 @@ class TestASuccessfulReadIsAudited:
             assert row[:3] == (action, "success", "report"), row
             assert row[3] == flow["report_id"] and row[5] == a["org_id"] and row[6] == a[f"{who}_id"], row
             assert row[4] in (None, "null", "{}"), row  # no details: the id and the actor are the whole record
-            assert row[7] == {"interpreter": "Interpreter", "approver": "Approver", "auditor": "Auditor", "admin": "Administrator"}[who]
+            assert (
+                row[7]
+                == {
+                    "interpreter": "Interpreter",
+                    "approver": "Approver",
+                    "auditor": "Auditor",
+                    "admin": "Administrator",
+                }[who]
+            )
 
     def test_the_final_report_record_read_is_audited_by_what_it_answered(self, client, world, reader, tmp_path):
         flow = approved(client, world, reader, tmp_path)
@@ -101,7 +109,9 @@ class TestASuccessfulReadIsAudited:
         for _ in range(5):
             assert _get(client, cookies, _url(flow["report_id"])).status_code == 200
         rows = _new(before)
-        assert len(rows) == 5 and {(r[0], r[1], r[3]) for r in rows} == {("report_status_read", "success", flow["report_id"])}
+        assert len(rows) == 5 and {(r[0], r[1], r[3]) for r in rows} == {
+            ("report_status_read", "success", flow["report_id"])
+        }
 
     def test_status_revision_and_signoff_reads_of_every_state_are_audited(self, client, world, reader, tmp_path):
         flow = draft_report(client, world, reader, tmp_path)
@@ -117,11 +127,12 @@ class TestASuccessfulReadIsAudited:
 
         sweep("draft")
         _w176.concur(client, world, flow, "a")
-        assert _post(client, _cookie(client, world, "interpreter"), _url(flow["report_id"], "/submission")).status_code == 204
-        sweep("under_review")
-        done = _post(
-            client, approver, _url(flow["report_id"], "/approval"), _w176.approval_body(flow["report_id"])
+        assert (
+            _post(client, _cookie(client, world, "interpreter"), _url(flow["report_id"], "/submission")).status_code
+            == 204
         )
+        sweep("under_review")
+        done = _post(client, approver, _url(flow["report_id"], "/approval"), _w176.approval_body(flow["report_id"]))
         assert done.status_code == 204, done.text
         sweep("approved")
         assert _post(client, approver, _url(flow["report_id"], "/release")).status_code == 201
@@ -176,7 +187,9 @@ class TestACrossTenantReadIsAuditedAsDenied:
         assert not [r for r in rows if r[5] == a["org_id"] and r[6] == b["auditor_id"]]  # B's probe is not in A's trail
         a_rows = [r for r in rows if r[5] == a["org_id"]]
         assert all(r[3] == flow["report_id"] and r[1] == "success" for r in a_rows)
-        interpretation = _rows("SELECT interpretation_id, content_hash FROM reports WHERE id = %s", (flow["report_id"],))[0]
+        interpretation = _rows(
+            "SELECT interpretation_id, content_hash FROM reports WHERE id = %s", (flow["report_id"],)
+        )[0]
         dump = json.dumps(rows, default=str)
         for secret in (str(interpretation[0]), str(interpretation[1] or "no-hash"), "SIMULATED"):
             assert secret not in dump, secret
@@ -210,10 +223,10 @@ class TestACrossTenantReadIsAuditedAsDenied:
         under_review(client, world, reader, tmp_path)
         cookies = _cookie(client, world, "auditor")
         reference = _get(client, cookies, _url(NOWHERE))
-        for junk in MALFORMED:
+        for junk in (MALFORMED, "123"):
             response = _get(client, cookies, _url(junk))
             assert response.status_code == 404 and response.content == reference.content, junk
-        assert MALFORMED[0] not in json.dumps(_audit(), default=str)  # the junk never became a stored resource id
+        assert MALFORMED not in json.dumps(_audit(), default=str)  # the junk never became a stored resource id
 
 
 class TestRefusalsAndMissingContext:
@@ -228,8 +241,12 @@ class TestRefusalsAndMissingContext:
                     response = _get(client, cookies, _url(target, suffix))
                     assert response.status_code == 403 and response.json()["detail"] == ADMIN_FORBIDDEN, (who, suffix)
                     (row,) = _new(before)
-                    assert row[:3] == (action, "denied", "report") and row[5] == a["org_id"] and row[6] == a[f"{who}_id"], row
-                    assert row[3] == "<denied>" and row[4] in (None, "null", "{}"), row  # nothing of the report in the refusal row
+                    assert (
+                        row[:3] == (action, "denied", "report") and row[5] == a["org_id"] and row[6] == a[f"{who}_id"]
+                    ), row
+                    assert row[3] == "<denied>" and row[4] in (None, "null", "{}"), (
+                        row
+                    )  # nothing of the report in the refusal row
 
     def test_no_session_or_a_forged_one_is_401_and_writes_no_row(self, client, world, reader, tmp_path):
         from clinical.tests.test_w174_human_tool_read_api import STAFF_COOKIE
@@ -241,7 +258,9 @@ class TestRefusalsAndMissingContext:
             for suffix, _ in READS:
                 response = _get(client, cookies, _url(flow["report_id"], suffix))
                 assert response.status_code == 401 and response.json() == baseline.json(), suffix
-        assert _new(before) == []  # with no tenant bound there is no organisation to file a row under, least of all `success`
+        assert (
+            _new(before) == []
+        )  # with no tenant bound there is no organisation to file a row under, least of all `success`
 
     def test_a_patient_session_is_refused_on_staff_routes_and_writes_no_row(self, client, world, reader, tmp_path):
         flow = under_review(client, world, reader, tmp_path)
@@ -260,7 +279,9 @@ class TestRefusalsAndMissingContext:
 
 
 class TestTheAuditWriteIsPartOfTheRead:
-    def test_a_failing_audit_write_fails_the_read_and_serves_nothing(self, world, reader, client, tmp_path, monkeypatch):
+    def test_a_failing_audit_write_fails_the_read_and_serves_nothing(
+        self, world, reader, client, tmp_path, monkeypatch
+    ):
         flow = under_review(client, world, reader, tmp_path)
         report, who = uuid.UUID(flow["report_id"]), world["a"]["auditor"]
         original = DataAccess._write_audit_entry
@@ -292,6 +313,10 @@ class TestPatientPortalIsUnchanged:
         own_unreleased = client.get(f"/portal/me/reports/{flow['report_id']}", cookies=patient)
         invented = client.get(f"/portal/me/reports/{NOWHERE}", cookies=patient)
         assert own_unreleased.status_code == invented.status_code == 401
-        assert own_unreleased.content == invented.content  # one refusal: an unreleased report is indistinguishable from nothing
-        assert _new(before) == []  # the portal is not a staff report read; its audit rules (withdrawn notices) are unchanged
+        assert (
+            own_unreleased.content == invented.content
+        )  # one refusal: an unreleased report is indistinguishable from nothing
+        assert (
+            _new(before) == []
+        )  # the portal is not a staff report read; its audit rules (withdrawn notices) are unchanged
         assert flow["report_id"] not in own_unreleased.text

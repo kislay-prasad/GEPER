@@ -45,3 +45,34 @@ Artefacts seen and resolved, stated for honesty: (a) the first full clinical run
 ## Migrations
 
 None added.
+
+## Report-read auditing
+
+Owner decision (binding): report reads are audited, both the successful ones and the denied cross-tenant attempts. This resolves open question 5 above ("report reads are not audited"; left as written in that list to keep this edit confined to this section) and the observation in `docs/BACKEND_FINAL_ACCEPTANCE.md` 5.3 / 6.1.
+
+**What is audited (`clinical/data_access.py`)**
+
+| Route (`/review/...`) | DAO method | action | own-org report | foreign / absent id |
+|---|---|---|---|---|
+| `GET /reports/{id}` | `read_report_status` | `report_status_read` | `success` | `denied` |
+| `GET /reports/{id}/revision` | `read_report_revision` | `report_revision_read` | `success` | `denied` |
+| `GET /reports/{id}/signoff-state` | `read_signoff_state` | `signoff_state_read` | `success` | `denied` |
+| `GET /reports/{id}/disagreements` | `list_open_disagreements` | `disagreements_listed` | `success` | `denied` |
+| `GET /reports/{id}/review-history` | `get_report_review_history` | `review_history_read` | `success` | `denied` |
+| `GET /reports/{id}/final-report-record` | `get_final_report_record` | `final_report_read` | `success` (record returned) | `denied` (nothing returned) |
+| `GET /reports/{id}/final-report/{kind}` | `get_final_report_artifact` | `final_report_downloaded` (already audited) | `success` | now `denied` (was `error` with id `<error>`) |
+| `GET /reports/{id}/retracted-final-report/{kind}` | `get_retracted_final_report_for_audit` | `retracted_final_report_audit_read` (already audited) | `success` | now `denied` |
+
+**Mechanism (reused, one small extension).** Methods that answer `None` use the WS5 `denied_when_none=True` option of `@auditable` (commit 6ea6176). The methods that raise `NotFoundError` for a foreign or unknown id use a new, additive `denied_on=(NotFoundError,)` option: it writes the same `denied` row (caller's org, caller-supplied id, no details) and re-raises unchanged, so the HTTP layer is untouched. It requires `resource_id_param`. `get_report` (`report_read`) stays unaudited on purpose: it is the internal helper that sign-off, approval and the revision-status adapter call many times per act; the audited HTTP-facing readers wrap it, so every external read is recorded exactly once and internal workflow calls do not multiply rows. No migration: `audit_log.outcome` is free text and the table, its indexes, triggers, grants and RLS are untouched (`INSERT`-only for the application role).
+
+**What a row carries.** actor (`user_id`, `actor_role`), `org_id` (always the caller's), action, resource type `report`, `resource_id` (the id the caller supplied; for a success it is the own-org report id), outcome, timestamp, and empty details. Never report JSON, patient identifiers, variants, VCF text, hashes or any field of the foreign row (the DAO never reads it). A refusal by role is the existing `denied` row with the placeholder id `<denied>` (the id is not recorded, so a role-refused probe does not even store what was asked). A malformed id is rejected as 404 before any DAO call and writes no row (nothing the caller typed is stored). No session (401) binds no tenant, so no row is written, as for the staff lookups.
+
+**HTTP behaviour is unchanged.** Foreign id, invented id: the same 404 with byte-identical bodies; wrong role: the unchanged 403; unauthenticated or patient session on the staff routes: the unchanged 401.
+
+**Failure semantics.** The success row is written inside the read's own transaction (the decorator's atomic default). If the audit insert fails, the read fails and nothing is returned: no report information is served unrecorded (fail closed, same as every other audited act). Tested.
+
+**Patient portal.** `GET /portal/me/reports[/{id}]` (own released reports) is a different principal and is unchanged: its existing `portal_withdrawn_report_read` rows stay, successful patient reads are still not audited. Auditing them is part of the open patient-access ruling that those methods already cite (see `get_my_patient_record`); not changed here, needs an owner decision.
+
+**Volume and performance.** Every poll writes one narrow row (no details, one INSERT, same transaction as the read). Batch status polling by the human tools (sign-off, revision refresh, LIMS export) therefore grows `audit_log` by one row per poll per report; at e.g. 100 reports polled every 10 s that is ~860,000 rows/day, ~300 bytes each including the four existing indexes' share, a few hundred MB/day. Rows are not de-duplicated or sampled (a compliance trail must not drop reads). Mitigations in place or available without a migration: the existing indexes `audit_org_timestamp (org_id, timestamp, log_id)` and `audit_action_timestamp` serve `read_audit` and per-action queries; pollers should poll on change (state transitions), not on a timer; if volume proves a problem the operator can range-partition `audit_log` by `timestamp` (a migration, not done here). Retention: `audit_log` is exempt from the retention purge (`clinical/retention.py`, D7) and append-only by grant (`REVOKE UPDATE, DELETE`), so there is no redaction or deletion route: this is why only the id and the actor may be written. Writes pass through `audit_details_for_write` (patient-identity keys dropped, bounded size); read rows write no details at all.
+
+**Tests.** `clinical/tests/test_report_read_auditing.py` (success rows per role and route, repeated reads, every report state, denied cross-tenant with identical 404 bodies and no foreign data, role refusal, 401, patient session, malformed id, no content in any row, audit-write failure fails the read, portal unchanged). Updated to the new behaviour: `geper/api/tests/test_e2e_fastq_to_report.py` (the E2E agent's tenant test asserted that a cross-tenant report probe leaves no audit row; it now asserts `denied` rows under the caller's org), `clinical/tests/test_w176_signoff_state.py` and `test_w174_human_tool_read_api.py` (they asserted "a read writes no audit row"; they now assert exactly the read's own row and no other write).

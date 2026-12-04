@@ -365,6 +365,8 @@ def _qc_metrics_validated(qc_metrics) -> dict:
             value = entry.get("value")
             if not isinstance(value, (int, float)) or isinstance(value, bool):
                 raise ValueError(f"qc_metrics[{key!r}].value must be a real number when status is 'found'.")
+            if not math.isfinite(value):
+                raise ValueError(f"qc_metrics[{key!r}].value must be finite when status is 'found'.")
             converted[key] = {"status": "found", "value": float(value), "reason": reason}
         else:
             # Only FOUND measurements may reach QC threshold comparisons.

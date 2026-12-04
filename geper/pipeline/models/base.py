@@ -23,6 +23,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
+from pipeline.models.capability import is_out_of_memory, oom_reason
 from utils.device_utils import get_device
 from utils.exceptions import ModelInferenceError, ModelLoadError
 from utils.logger import get_logger
@@ -101,6 +102,13 @@ class PluginModel(abc.ABC):
     def unavailability_reason(cls) -> str:
         return "plugin not yet enabled"
 
+    @classmethod
+    def resource_blocker(cls) -> Optional[str]:
+        """Hardware-driven reason this plugin must not run on THIS host (no GPU,
+        CPU inference not opted in, too little RAM), or None. Default: no
+        constraint. Heavy plugins override it via `pipeline.models.capability`."""
+        return None
+
     # ------------------------------------------------------------------
     @abc.abstractmethod
     def _load_impl(self) -> None:
@@ -130,6 +138,12 @@ class PluginModel(abc.ABC):
         try:
             result = self._infer_impl(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001
+            if is_out_of_memory(exc):
+                # A resource limit, not a defect: say so, free what we can, and let the caller isolate it.
+                self._release_after_oom()
+                raise ModelInferenceError(
+                    f"Inference not executed for plugin '{self.metadata().name}': {oom_reason(self.metadata().name, exc)}"
+                ) from exc
             raise ModelInferenceError(f"Inference failed for plugin '{self.metadata().name}': {exc}") from exc
         result.setdefault("meta", {})
         result["meta"].update(
@@ -141,6 +155,15 @@ class PluginModel(abc.ABC):
             }
         )
         return result
+
+    def _release_after_oom(self) -> None:
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:  # noqa: BLE001 - best effort only
+            pass
 
     def unload(self) -> None:
         self.model = None

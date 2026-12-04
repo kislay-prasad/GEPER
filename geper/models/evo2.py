@@ -137,7 +137,11 @@ class Evo2Model(BaseGenomicModel):
     @classmethod
     def unavailability_reason(cls) -> str:
         if not torch.cuda.is_available():
-            return "no CUDA GPU detected (Evo 2 has no practical CPU path)"
+            return (
+                "no CUDA GPU detected (torch.cuda.is_available() is False). Evo 2 has no CPU inference path: it needs an "
+                "NVIDIA GPU with compute capability >= 8.0 (Ampere or newer; FlashAttention-2), about 24 GB VRAM "
+                "(planning estimate; weights alone are 13 GB), and the 'evo2' package -- see MODEL_HARDWARE_REQUIREMENTS.md"
+            )
         gpu_reason = cls._unsupported_gpu_reason()
         if gpu_reason is not None:
             return gpu_reason

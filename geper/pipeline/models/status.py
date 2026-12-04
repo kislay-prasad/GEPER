@@ -322,11 +322,17 @@ def _dna_context_model_status(
     dna_model_results: Dict[str, Any],
     model_availability: Dict[str, bool],
     model_stage_errors: Dict[str, str],
+    unavailability_reasons: Optional[Dict[str, str]] = None,
 ) -> Dict[str, str]:
     """HyenaDNA / Evo2: routed per-variant by pipeline/router.py."""
     if key in dna_models_used and dna_model_results.get(key) is not None:
         return _entry(USED, "Routed to this variant and returned a result.")
     if not model_availability.get(key, True):
+        # The model class's own `unavailability_reason()` (no CUDA GPU / GPU below the kernel floor / package missing)
+        # when the orchestrator supplied it; the generic text only when the real cause is unknown.
+        specific = (unavailability_reasons or {}).get(key)
+        if specific:
+            return _entry(DISABLED, f"Not available in this environment: {specific}")
         return _entry(
             DISABLED,
             "Not available in this environment (missing optional dependency, or -- for Evo2 -- unsupported hardware).",
@@ -439,6 +445,7 @@ def _ensemble_model_status(
     plugin_availability: Dict[str, bool],
     plugin_failures: Dict[str, str],
     model_stage_errors: Dict[str, str],
+    unavailability_reasons: Optional[Dict[str, str]] = None,
 ) -> Dict[str, str]:
     """Enformer / Borzoi, via pipeline/models/ensemble.py::EnsembleManager.
 
@@ -474,16 +481,39 @@ def _ensemble_model_status(
     if key in plugin_failures:
         return _entry(FAILED, plugin_failures[key], calibration_status=NOT_EVALUATED)
     if not plugin_availability.get(key, False):
+        specific = (unavailability_reasons or {}).get(key)
+        if specific:
+            return _entry(DISABLED, f"Not available in this environment: {specific}", calibration_status=NOT_EVALUATED)
         return _entry(
             DISABLED,
             f"Disabled by default (CONFIG.splicing.ENABLE_{key.upper()}), "
             "or its optional pip package is not installed.",
             calibration_status=NOT_EVALUATED,
         )
-    # Available, no load/inference failure on record, and not used --
-    # e.g. the other model in the pair produced a result while this
-    # one's own predict() call simply returned no result.
-    return _entry(SKIPPED, "No result produced for this variant.", calibration_status=NOT_EVALUATED)
+    # Available, no load/inference failure on record, and not used. Say what the ensemble actually recorded for this
+    # variant instead of a generic "no result": the stage never ran (no sequence window), or it ran and the model
+    # produced nothing without recording an error.
+    basis = ensemble_result.get("basis")
+    if basis == "no_sequence_context":
+        return _entry(
+            SKIPPED,
+            "Not run: no reference/alternate sequence window could be built for this variant "
+            "(the model needs a genomic sequence context).",
+            calibration_status=NOT_EVALUATED,
+        )
+    if not ensemble_result:
+        return _entry(
+            SKIPPED,
+            "Not run: the AI splicing/regulatory ensemble stage did not execute for this variant "
+            "(the variant was not routed to it).",
+            calibration_status=NOT_EVALUATED,
+        )
+    return _entry(
+        SKIPPED,
+        "Ran no inference for this variant: the model is available but returned no prediction and "
+        "recorded no error (see the run log).",
+        calibration_status=NOT_EVALUATED,
+    )
 
 
 def _standalone_plugin_status(
@@ -492,6 +522,7 @@ def _standalone_plugin_status(
     plugin_availability: Dict[str, bool],
     plugin_failures: Dict[str, str],
     model_stage_errors: Dict[str, str],
+    unavailability_reasons: Optional[Dict[str, str]] = None,
 ) -> Dict[str, str]:
     """SpliceFormer / SpliceBERT, via `pipeline/orchestrator.py::
     _run_standalone_splice_plugin_stage` -> `self.model_manager.predict(key, ...)`
@@ -518,12 +549,13 @@ def _standalone_plugin_status(
         return _entry(
             DISABLED,
             plugin_result.get("skip_reason")
+            or (unavailability_reasons or {}).get(key)
             or f"Disabled by default (CONFIG.splicing.ENABLE_{key.upper()}), or its optional pip package is not installed.",
             calibration_status=NOT_EVALUATED,
         )
     return _entry(
         SKIPPED,
-        plugin_result.get("skip_reason") or "No result produced for this variant.",
+        plugin_result.get("skip_reason") or "The stage did not run for this variant (not routed to it).",
         calibration_status=NOT_EVALUATED,
     )
 
@@ -543,8 +575,14 @@ def build_ai_model_status(
     plugin_failures: Optional[Dict[str, str]] = None,
     spliceformer_result: Optional[Dict[str, Any]] = None,
     splicebert_result: Optional[Dict[str, Any]] = None,
+    unavailability_reasons: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Dict[str, str]]:
     """
+    `unavailability_reasons` (optional): model key -> the model class's own `unavailability_reason()`, so a DISABLED
+    entry names the real cause (no CUDA GPU, GPU below the kernel floor, CPU inference not opted in, too little RAM,
+    package missing) instead of a generic sentence. It only enriches the `reason` text of an entry whose STATUS was
+    already DISABLED; it never changes a status.
+
     Returns ``{model_key: {"status": ..., "reason": ...}}`` covering
     every model in `DISPLAY_ORDER` -- never a partial dict, so a
     caller (e.g. the report renderer) never has to guess whether a
@@ -555,7 +593,7 @@ def build_ai_model_status(
 
     for key in ("hyenadna", "evo2"):
         status[key] = _dna_context_model_status(
-            key, dna_models_used, dna_model_results, model_availability, model_stage_errors
+            key, dna_models_used, dna_model_results, model_availability, model_stage_errors, unavailability_reasons
         )
 
     status["rna_fm"] = _rna_fm_status(rna_result, model_availability, model_stage_errors)
@@ -563,15 +601,25 @@ def build_ai_model_status(
     status["alphamissense"] = _alphamissense_status(alphamissense_result, model_availability, model_stage_errors)
     status["mmsplice"] = _mmsplice_status(mmsplice_result, model_availability, model_stage_errors)
     status["spliceformer"] = _standalone_plugin_status(
-        "spliceformer", spliceformer_result, plugin_availability, plugin_failures, model_stage_errors
+        "spliceformer",
+        spliceformer_result,
+        plugin_availability,
+        plugin_failures,
+        model_stage_errors,
+        unavailability_reasons,
     )
     status["splicebert"] = _standalone_plugin_status(
-        "splicebert", splicebert_result, plugin_availability, plugin_failures, model_stage_errors
+        "splicebert",
+        splicebert_result,
+        plugin_availability,
+        plugin_failures,
+        model_stage_errors,
+        unavailability_reasons,
     )
 
     for key in ("enformer", "borzoi"):
         status[key] = _ensemble_model_status(
-            key, ensemble_result, plugin_availability, plugin_failures, model_stage_errors
+            key, ensemble_result, plugin_availability, plugin_failures, model_stage_errors, unavailability_reasons
         )
 
     return status

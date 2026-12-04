@@ -53,6 +53,7 @@ from huggingface_hub.errors import EntryNotFoundError, HfHubHTTPError
 from pipeline.provenance import capture_hf_cache_artifact
 
 from config import CONFIG
+from pipeline.models import capability as _capability
 from pipeline.models.base import ModelMetadata, PluginModel
 from pipeline.models import checkpoint_integrity as integrity
 from pipeline.models.cache import WeightCache
@@ -165,7 +166,14 @@ class BorzoiPlugin(PluginModel):
         # for the full rationale (mirrors RNAFMModel/HyenaDNAModel).
         if not CONFIG.splicing.ENABLE_BORZOI:
             return False
-        return ensure_pip_package_available("borzoi-pytorch", import_name="borzoi_pytorch")
+        if not ensure_pip_package_available("borzoi-pytorch", import_name="borzoi_pytorch"):
+            return False
+        # Hardware gate (pipeline/models/capability.py): no GPU and CPU inference not opted in, or too little RAM.
+        return cls.resource_blocker() is None
+
+    @classmethod
+    def resource_blocker(cls):
+        return _capability.resource_blocker("borzoi")
 
     @classmethod
     def unavailability_reason(cls) -> str:
@@ -174,6 +182,10 @@ class BorzoiPlugin(PluginModel):
         status = check_pip_package_availability("borzoi-pytorch", import_name="borzoi_pytorch")
         if status is PackageCheckStatus.NOT_CHECKED:
             return "'borzoi-pytorch' availability was not checked (auto-install is disabled under pytest)"
+        if status is PackageCheckStatus.PRESENT:
+            blocker = cls.resource_blocker()
+            if blocker is not None:
+                return blocker
         return "the 'borzoi-pytorch' package could not be installed automatically"
 
     def __init__(self):

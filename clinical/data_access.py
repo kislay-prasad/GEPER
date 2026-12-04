@@ -2212,6 +2212,7 @@ def auditable(
     skip_error_audit_for: tuple[type[BaseException], ...] = (),
     denied_when_none: bool = False,
     success_outcome: str = "success",
+    denied_on: tuple[type[BaseException], ...] = (),
 ):
     """
     Decorator that wraps a DataAccess method to capture audit outcomes.
@@ -2221,6 +2222,11 @@ def auditable(
         call returned NOTHING, so its row is `denied`, not `success`. Under the caller's own org_id, with the id the
         caller supplied (resource_id_param) and no details -- never anything about the foreign row, which the DAO
         never reads. The HTTP answer is untouched (the route still maps None to 404).
+
+    denied_on: RRA-01. Exception types that mean "nothing in the caller's organisation answered" for a by-id lookup that RAISES instead of
+        returning None (NotFoundError for an unknown, malformed or foreign report id: all one refusal, by design). The row is `denied`
+        (not `error`), under the caller's own org_id, with the id the caller supplied (resource_id_param) and no details -- the same shape
+        `denied_when_none` writes. The exception still propagates unchanged, so the HTTP answer is untouched. Needs resource_id_param.
 
     success_outcome: the outcome written when the method returns normally. `log_failed_login` records a FAILED
         authentication, so its row is `denied` rather than the `success` of having written the record.
@@ -2363,6 +2369,9 @@ def auditable(
             "@auditable: resource_id_param and resource_id_from_result both declared. "
             "An audit row has one subject; declare one source for it."
         )
+
+    if denied_on and resource_id_param is None:
+        raise ConfigurationError("@auditable: denied_on records the id the caller supplied, so it needs resource_id_param.")
 
     # DBP-01: the effective atomicity, fixed once per decoration. None means atomic; a denials-only wrapper never is.
     atomic_effective = (True if atomic is None else bool(atomic)) and not audit_denials_only
@@ -2618,6 +2627,22 @@ def auditable(
             except Exception as error:
                 if owns_tx:
                     self._DataAccess__connection.rollback()
+                if denied_on and isinstance(error, denied_on) and not audit_denials_only:
+                    # RRA-01: a by-id lookup that found nothing in the caller's organisation is a refusal, recorded like one.
+                    if _rebind_for_audit(self, args, kwargs):
+                        self._write_audit_entry(
+                            action if isinstance(action, str) else action.get("denied", next(iter(action.values()))),
+                            resource_type,
+                            resource_id=str(bound_params.get(resource_id_param) or "<denied>"),
+                            outcome="denied",
+                            org_id=principal_org_id,
+                            user_id=principal_user_id,
+                            actor_role=self._get_actor_role(session) if session else None,
+                            details=None,
+                            ip_address=bound_params.get("ip_address"),
+                        )
+                        self._DataAccess__connection.commit()
+                    raise
                 if audit_denials_only:
                     # The delegate has already recorded an ordinary error.
                     raise
@@ -12251,8 +12276,8 @@ class DataAccess:
         action="report_status_read",
         resource_type="report",
         requires_session=True,
-        auditable=False,
-        reason="read is not a resource action; the sign-off or export that uses it is itself audited",
+        resource_id_param="report_id",
+        denied_when_none=True,
     )
     @transactional
     def read_report_status(self, session: Session, report_id: uuid.UUID) -> Optional[dict[str, Any]]:
@@ -12265,8 +12290,8 @@ class DataAccess:
         action="report_revision_read",
         resource_type="report",
         requires_session=True,
-        auditable=False,
-        reason="read is not a resource action; the sign-off or export that uses it is itself audited",
+        resource_id_param="report_id",
+        denied_on=(NotFoundError,),
     )
     @transactional
     def read_report_revision(self, session: Session, report_id: uuid.UUID) -> dict[str, Any]:
@@ -12281,9 +12306,8 @@ class DataAccess:
         action="signoff_state_read",
         resource_type="report",
         requires_session=True,
-        auditable=False,
-        reason="read is not a resource action; it writes nothing, and recovery from an interrupted sign-off "
-        "is itself audited when it acts",
+        resource_id_param="report_id",
+        denied_when_none=True,
     )
     @transactional
     def read_signoff_state(self, session: Session, report_id: uuid.UUID) -> Optional[dict[str, Any]]:
@@ -16467,8 +16491,8 @@ class DataAccess:
         action="disagreements_listed",
         resource_type="report",
         requires_session=True,
-        auditable=False,
-        reason="read is not a resource action: reading the open disagreements of a report writes nothing",
+        resource_id_param="report_id",
+        denied_on=(NotFoundError,),
     )
     def list_open_disagreements(self, session: Session, report_id: uuid.UUID) -> list[dict[str, Any]]:
         """RPT-06: the disagreements still blocking approval of one report (no reason text), oldest first."""
@@ -16643,8 +16667,8 @@ class DataAccess:
         action="review_history_read",
         resource_type="report",
         requires_session=True,
-        auditable=False,
-        reason="read is not a resource action: reading the returns and resolutions of a report writes nothing",
+        resource_id_param="report_id",
+        denied_on=(NotFoundError,),
     )
     def get_report_review_history(self, session: Session, report_id: uuid.UUID) -> dict[str, list[dict[str, Any]]]:
         """RPT-21 / RPT-06: the whole review history of one report, oldest first: every return (who, when, why, what to
@@ -17349,8 +17373,7 @@ class DataAccess:
         resource_type="report",
         resource_id_param="report_id",
         requires_session=True,
-        auditable=False,
-        reason="read is not a resource action: reading the integrity record of a final report writes nothing",
+        denied_when_none=True,
     )
     def get_final_report_record(self, session: Session, report_id: uuid.UUID) -> Optional[dict[str, Any]]:
         """RPT-01: the hashes of the stored final artefacts and the canonical pre-sign-off document hash (no bytes), or None."""
@@ -17362,6 +17385,7 @@ class DataAccess:
         resource_type="report",
         resource_id_param="report_id",
         requires_session=True,
+        denied_on=(NotFoundError,),
         auditable=True,
         reason="RPT-01: a final signed artefact was served; what is served is exactly the stored bytes",
         details_builder=lambda params, result: {"report_id": str(params.get("report_id")), "kind": params.get("kind")},
@@ -17399,6 +17423,7 @@ class DataAccess:
         resource_type="report",
         resource_id_param="report_id",
         requires_session=True,
+        denied_on=(NotFoundError,),
         auditable=True,
         reason="RPT-13: the original signed bytes of a RETRACTED report were read for internal audit (never an export)",
         details_builder=lambda params, result: {"report_id": str(params.get("report_id")), "kind": params.get("kind")},

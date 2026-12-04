@@ -162,6 +162,8 @@ Database level: RLS is enabled on the tenant tables; the application roles (`cli
 not superusers and not `BYPASSRLS`; with no tenant bound, `clinical_web` sees **zero** tenant rows (fail-closed); `audit_log` is append-only
 (an `UPDATE` as `clinical_web` is refused). RLS is *enabled* but not `FORCE`d, which is safe here because the application roles do not own the tables.
 
+**Update (RRA-01, backend-gaps-closure):** report reads are now audited too: a staff read of an own-organisation report is `success`, a cross-tenant or unknown id is `denied` under the caller's organisation with the id the caller supplied (HTTP answer unchanged); see `docs/BACKEND_GAPS_CLOSURE.md`, 'Report-read auditing'.
+
 ### 5.4 Relationships, audit, retention
 * Orphan checks: every sample's order exists in the same organisation; every order's patient, consent and test are in the same organisation.
 * `audit_log` holds events for both tenants, each under its own `org_id` (33 and 30 rows in that run), and neither contains the other's patient name or

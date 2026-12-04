@@ -17,7 +17,7 @@ WHAT IS PINNED
   * claims are listed with id, type, actor and time ONLY -- never a reason, variant, classification or evidence,
     and the response carries no report content and no hash VALUE (only whether one exists);
   * it changes nothing: the report row, the claims and the approval facts are byte-for-byte what they were, and
-    it writes no audit row (in particular not `report_integrity_verified`, which `verify_report_integrity` would);
+    its only audit row is its own `signoff_state_read` (RRA-01), never `report_integrity_verified`, which `verify_report_integrity` would write;
   * the report, the claims and the retraction flag come from ONE SQL statement (one snapshot).
 """
 
@@ -79,7 +79,8 @@ def _state(client, world, flow, who="auditor", tag="a"):
 
 
 def _snapshot(report_id):
-    """Everything this route must leave alone: the report row, every claim, and the audit actions it could add."""
+    """Everything this route must leave alone: the report row, every claim, and the audit actions it must not add. Its OWN
+    `signoff_state_read` row is not in it: since RRA-01 every read is audited (see test_report_read_auditing.py)."""
     return (
         _rows("SELECT state, approver_id, approved_at, content_hash FROM reports WHERE id = %s", (report_id,)),
         _rows(
@@ -89,7 +90,7 @@ def _snapshot(report_id):
         ),
         _rows(
             "SELECT count(*) FROM audit_log WHERE action IN "
-            "('signoff_state_read', 'report_integrity_verified', 'record_sole_signatory', "
+            "('report_integrity_verified', 'record_sole_signatory', "
             "'report_submitted_for_review', 'report_approved', 'record_disagreement')"
         ),
     )
@@ -335,14 +336,18 @@ class TestItChangesNothing:
         assert _get(client, {}, _url(flow)).status_code == 401
         assert _snapshot(report) == before
 
-    def test_the_dao_method_is_a_read_that_writes_no_audit_row_of_its_own(self, client, world, reader, tmp_path):
+    def test_the_dao_method_writes_exactly_one_read_audit_row_per_call_and_nothing_else(
+        self, client, world, reader, tmp_path
+    ):
         flow = under_review(client, world, reader, tmp_path)
         report = uuid.UUID(flow["report_id"])
         before = _rows("SELECT count(*) FROM audit_log")[0][0]
         result = reader.read_signoff_state(world["a"]["auditor"], report)
         assert result["state"] == "under_review"
-        assert _rows("SELECT count(*) FROM audit_log")[0][0] == before
+        assert _rows("SELECT count(*) FROM audit_log")[0][0] == before + 1
+        assert _rows("SELECT action, outcome FROM audit_log ORDER BY log_id DESC LIMIT 1") == [("signoff_state_read", "success")]
         assert reader.read_signoff_state(world["a"]["auditor"], uuid.uuid4()) is None
+        assert _rows("SELECT action, outcome FROM audit_log ORDER BY log_id DESC LIMIT 1") == [("signoff_state_read", "denied")]
 
     def test_the_report_the_claims_and_the_retraction_flag_come_from_one_statement(self, world, reader, monkeypatch):
         """One SELECT is one snapshot under READ COMMITTED; two would each see their own."""

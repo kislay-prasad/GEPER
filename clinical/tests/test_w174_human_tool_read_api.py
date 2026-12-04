@@ -386,12 +386,15 @@ class TestCallerIdentity:
 
 
 class TestTheReadsWriteNothing:
-    def test_no_audit_row_and_no_state_change_come_from_a_read(self, client, world, reader, tmp_path):
+    def test_only_the_reads_own_audit_row_and_no_state_change_come_from_a_read(self, client, world, reader, tmp_path):
+        """RRA-01: a report read is itself audited (one row per read, test_report_read_auditing.py); it writes nothing ELSE."""
         flow = approved(client, world, reader, tmp_path)
-        before = _rows("SELECT count(*) FROM audit_log WHERE resource_id = %s", (flow["report_id"],))
+        sql = "SELECT action, outcome FROM audit_log WHERE resource_id = %s ORDER BY log_id"
+        before = _rows(sql, (flow["report_id"],))
         cookie = _cookie(client, world, "auditor")
         for path in ROUTES:
             assert _get(client, cookie, path.format(rid=flow["report_id"])).status_code == 200
-        after = _rows("SELECT count(*) FROM audit_log WHERE resource_id = %s", (flow["report_id"],))
-        assert before == after
+        after = _rows(sql, (flow["report_id"],))
+        assert after[: len(before)] == before
+        assert after[len(before) :] == [("report_status_read", "success"), ("report_revision_read", "success")]
         assert state_of(reader, world, flow) == "approved"

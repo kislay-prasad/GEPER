@@ -765,5 +765,18 @@ def test_audit_has_no_foreign_data_and_no_phi_and_pipeline_writes_are_recorded_a
     written = {r[0]: r for r in rows if r[0] in ("sequencing_run_created", "vcf_created", "interpretation_created")}
     assert set(written) == {"sequencing_run_created", "vcf_created", "interpretation_created"}
     assert {r[1] for r in written.values()} == {"success"} and {r[5] for r in written.values()} == {org_a["org_id"]}
-    # a report read is, by design, not an audited action (`auditable=False`): B's probe therefore leaves NO success row
-    assert not [r for r in rows if r[0] in ("report_status_read", "report_read") and r[5] == org_b["org_id"] and r[1] == "success"]
+    # RRA-01 (owner decision, replaces the former "a report read is not audited"): report reads ARE audited. B's cross-tenant probe of A's
+    # report leaves `denied` rows under B (the id B supplied, no details) and never a `success` row; A's own read is `success` under A.
+    before = len(audit_rows(clinical_conn))
+    for suffix in ("", "/revision", "/signoff-state"):
+        service.get(f"/review/reports/{t['report']}{suffix}", cookies=t["b"])  # B probes A's report
+        service.get(f"/review/reports/{t['report']}{suffix}", cookies=t["a"])  # A reads its own
+    actions = {"report_status_read", "report_revision_read", "signoff_state_read"}
+    new = [r for r in audit_rows(clinical_conn)[before:] if r[0] in actions]
+    by_org = {org["org_id"]: [r for r in new if r[5] == org["org_id"]] for org in (org_a, org_b)}
+    assert [r[1] for r in by_org[org_b["org_id"]]] == ["denied"] * 3
+    assert {r[3] for r in by_org[org_b["org_id"]]} == {t["report"]} and {r[4] for r in by_org[org_b["org_id"]]} == {"{}"}
+    assert [r[1] for r in by_org[org_a["org_id"]]] == ["success"] * 3
+    dump = json.dumps(new, default=str)
+    for secret in (t["interpretation"], "SIMULATED-ENGINE", "chr17", "Test Patient"):
+        assert secret not in dump, secret

@@ -200,7 +200,7 @@ def _build_input_manifest(
     mode: str,
     input_hashes: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
-    """Everything a resume must find unchanged: SHA-256 and size of R1/R2/reference, pipeline version, config fingerprint.
+    """Everything a resume must find unchanged: SHA-256 and size of R1/R2/reference, pipeline version, config fingerprint, tool versions.
 
     `mode` is recorded for the audit trail but is NOT compared on resume: continuing a `vcf_only` run as `full` is the
     intended use of the checkpoint and reuses only stages whose inputs are verified identical.
@@ -209,7 +209,8 @@ def _build_input_manifest(
 
     hashes = input_hashes if input_hashes is not None else _hash_inputs(fastq_r1, fastq_r2)
     return {
-        "schema": 1,
+        "schema": 2,
+        "tool_versions": _tool_versions(),
         "fastq_r1_sha256": hashes["fastq_r1_sha256"],
         "fastq_r1_size": _file_size(fastq_r1),
         "fastq_r2_sha256": hashes["fastq_r2_sha256"],
@@ -231,6 +232,7 @@ _MANIFEST_COMPARED = (
     "reference_size",
     "pipeline_version",
     "config_sha256",
+    "tool_versions",
 )
 
 
@@ -263,6 +265,52 @@ def _verify_input_manifest(
             f"({', '.join(changed)}). A checkpoint belongs to its exact reads, reference, configuration and pipeline "
             "version. Restart without --resume or restore the original inputs."
         )
+
+
+def _artifact_digest(path: str) -> dict[str, Any]:
+    """Path, size and SHA-256 of a stage output that a later resume may reuse."""
+    return {"path": str(path), "size": _file_size(path), "sha256": _sha256_of_file(path)}
+
+
+def _record_artifact_digest(checkpoint: dict[str, Any], stage: str, path: str) -> None:
+    checkpoint.setdefault("artifact_digests", {})[stage] = _artifact_digest(path)
+
+
+def _verify_artifact_digest(checkpoint: dict[str, Any], stage: str, path: str, sample_id: str) -> None:
+    """A reused BAM / VCF must be byte-identical to what the stage produced.
+
+    Existence alone is not integrity: a truncated, replaced or hand-edited intermediate would otherwise feed every later stage.
+    A completed stage with no recorded digest (a checkpoint written before this binding existed) is REFUSED, not trusted,
+    on the same rule as a checkpoint with no input manifest. There is no override.
+    """
+    recorded = (checkpoint.get("artifact_digests") or {}).get(stage)
+    if not recorded:
+        raise FastqPipelineError(
+            f"[{sample_id}] Cannot resume: the '{stage}' stage is marked complete but no digest of its output was recorded "
+            "(the checkpoint predates output binding), so the reused file cannot be verified. Restart without --resume.",
+            stage=stage,
+        )
+    current = _artifact_digest(path)
+    changed = sorted(k for k in ("path", "size", "sha256") if recorded.get(k) != current.get(k))
+    if changed:
+        raise FastqPipelineError(
+            f"[{sample_id}] Cannot resume: the output of the '{stage}' stage changed since it was checkpointed "
+            f"({', '.join(changed)}): {path}. Restart without --resume.",
+            stage=stage,
+        )
+
+
+def _tool_versions() -> dict[str, str]:
+    """Versions of the external tools whose output is reused across a resume (read, never assumed)."""
+    import shutil
+
+    from pipeline.variant_calling.freebayes_runner import installed_version
+    from pipeline.variant_calling.tool_versions import read_samtools_version
+
+    return {
+        "samtools": read_samtools_version(shutil.which("samtools")),
+        "freebayes": installed_version() or "NOT READ: freebayes not found or reported no version",
+    }
 
 
 def _ensure_analysis_started_at(checkpoint: dict[str, Any]) -> str:
@@ -697,6 +745,7 @@ class PipelineRunner:
                 completed_stages.add("alignment")
                 checkpoint["completed_stages"] = list(completed_stages)
                 checkpoint["alignment"] = result.alignment
+                _record_artifact_digest(checkpoint, "alignment", result.alignment["sorted_bam_path"])
                 _save_checkpoint(work_dir, checkpoint)
                 result.stages_completed.append("alignment")
                 logger.info(
@@ -713,6 +762,7 @@ class PipelineRunner:
                         f"{result.alignment['sorted_bam_path']} — delete checkpoint and re-run.",
                         stage="alignment",
                     )
+                _verify_artifact_digest(checkpoint, "alignment", result.alignment["sorted_bam_path"], sample_id)
                 result.stages_skipped.append("alignment")
 
             sorted_bam = result.alignment["sorted_bam_path"]  # type: ignore[index]
@@ -734,6 +784,7 @@ class PipelineRunner:
                 completed_stages.add("variant_calling")
                 checkpoint["completed_stages"] = list(completed_stages)
                 checkpoint["variant_calling"] = result.variant_calling
+                _record_artifact_digest(checkpoint, "variant_calling", result.variant_calling["filtered_vcf_path"])
                 _save_checkpoint(work_dir, checkpoint)
                 result.stages_completed.append("variant_calling")
                 logger.info(
@@ -750,6 +801,9 @@ class PipelineRunner:
                         f"{result.variant_calling['filtered_vcf_path']} — delete checkpoint and re-run.",
                         stage="variant_calling",
                     )
+                _verify_artifact_digest(
+                    checkpoint, "variant_calling", result.variant_calling["filtered_vcf_path"], sample_id
+                )
                 result.stages_skipped.append("variant_calling")
 
             filtered_vcf = result.variant_calling["filtered_vcf_path"]  # type: ignore[index]

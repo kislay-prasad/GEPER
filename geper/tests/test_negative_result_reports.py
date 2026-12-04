@@ -9,6 +9,21 @@ from pipeline.vcf_parser import VCFParser, VCFParsingError
 from report import negative_result as nr
 from report.report_generator import ReportGenerator
 
+# TEST-ONLY threshold configuration. These numbers are NOT approved clinical thresholds; they exist so the gating logic, which
+# only judges against EXPLICITLY configured thresholds, can be exercised. Without them every metric is unresolved.
+EXPLICIT_THRESHOLDS = {
+    "GEPER_QC_MEAN_COVERAGE_DEPTH_PASS_MIN": "30",
+    "GEPER_QC_BASES_AT_20X_PASS_MIN": "90",
+    "GEPER_QC_Q30_SCORE_PASS_MIN": "85",
+}
+
+
+@pytest.fixture(autouse=True)
+def _explicit_thresholds(monkeypatch):
+    for name, value in EXPLICIT_THRESHOLDS.items():
+        monkeypatch.setenv(name, value)
+
+
 GOOD_QC = {k: {"status": "found", "value": 1e9, "reason": None} for k in nr.QC_METRICS}
 HEADER = "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS1\n"
 

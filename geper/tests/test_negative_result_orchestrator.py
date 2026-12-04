@@ -25,6 +25,17 @@ class NegativeResultThroughRun(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
+        # TEST-ONLY explicit thresholds (not approved clinical values): QC is judged only against explicitly configured ones.
+        patcher = mock.patch.dict(
+            os.environ,
+            {
+                "GEPER_QC_MEAN_COVERAGE_DEPTH_PASS_MIN": "30",
+                "GEPER_QC_BASES_AT_20X_PASS_MIN": "90",
+                "GEPER_QC_Q30_SCORE_PASS_MIN": "85",
+            },
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _pipeline(self, **kw):
         with (

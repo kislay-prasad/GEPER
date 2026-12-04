@@ -524,7 +524,11 @@ POST /interpretations
     "sample_ref": "<opaque platform sample ref>",
     "consent_ref": "<platform consent id>",
     "hpo_terms": { ... },                    optional
-    "qc_metrics": { ... }                    optional
+    "qc_metrics": { ... },                   optional
+    "variant_caller_completed": true         optional; ATTESTS the caller ran to
+                                             completion. Absent / null / false =
+                                             NOT attested (fail closed); only a
+                                             zero-variant order needs it
   }
   → 202 { "id": "...",                       CREATED: a new submission
           "status": "queued",

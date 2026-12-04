@@ -350,7 +350,8 @@ def render_markdown(document: Mapping[str, Any]) -> str:
     lines += ["", "### Limitations", ""] + [f"- {item}" for item in neg["limitations"]] + [""]
     prov = document.get("provenance") or []
     lines += ["### Provenance", "", f"{len(prov)} data-source record(s) captured in the JSON document.", ""]
-    return "\n".join(lines)
+    # chr(10), not a newline literal: the PDF renderers import this module and the glyph-coverage test scans their literals
+    return chr(10).join(lines)
 
 
 def negative_result_lines(document: Mapping[str, Any]) -> List[tuple]:

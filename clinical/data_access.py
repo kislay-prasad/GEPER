@@ -2210,9 +2210,20 @@ def auditable(
     resource_id_transform: Any = None,
     atomic: bool | None = None,
     skip_error_audit_for: tuple[type[BaseException], ...] = (),
+    denied_when_none: bool = False,
+    success_outcome: str = "success",
 ):
     """
     Decorator that wraps a DataAccess method to capture audit outcomes.
+
+    denied_when_none: AUD-OUTCOME. For a by-id lookup that answers None when the row is not in the caller's organisation
+        (foreign, absent and malformed read the same, by design: the caller must not be able to tell them apart). The
+        call returned NOTHING, so its row is `denied`, not `success`. Under the caller's own org_id, with the id the
+        caller supplied (resource_id_param) and no details -- never anything about the foreign row, which the DAO
+        never reads. The HTTP answer is untouched (the route still maps None to 404).
+
+    success_outcome: the outcome written when the method returns normally. `log_failed_login` records a FAILED
+        authentication, so its row is `denied` rather than the `success` of having written the record.
 
     skip_error_audit_for: IDN-09. Exception types the METHOD ITSELF has already put on the record, so the generic
         `error` row is not written for them (it would duplicate the method's own row under the method's success
@@ -2559,7 +2570,7 @@ def auditable(
                     action_name,
                     resource_type,
                     resource_id=str(identifier) if identifier else "<none>",
-                    outcome="success",
+                    outcome="denied" if (denied_when_none and result is None) else success_outcome,
                     org_id=write_org_id,
                     user_id=write_user_id,
                     actor_role=self._get_actor_role(session) if session else None,
@@ -2929,6 +2940,7 @@ class DataAccess:
         action="login_failed",
         resource_type="session",
         requires_session=False,
+        success_outcome="denied",
         details_builder=lambda params, result: {
             # AUTH-06: whatever reaches this method, at most an address-sized string is stored in the append-only log.
             # DATA-14: a well-formed address is kept; anything else (a typed password, a sentence, a huge string) is written as
@@ -10771,7 +10783,11 @@ class DataAccess:
     # -- patients --------------------------------------------------------------------------------------
 
     @auditable(
-        action="staff_patient_read", resource_type="patient", requires_session=True, resource_id_param="patient_id"
+        action="staff_patient_read",
+        resource_type="patient",
+        requires_session=True,
+        resource_id_param="patient_id",
+        denied_when_none=True,
     )
     @transactional
     def read_patient(self, session: Session, patient_id: uuid.UUID) -> Optional[dict[str, Any]]:
@@ -10860,7 +10876,13 @@ class DataAccess:
     def _staff_holds(self, session: Session, roles: Sequence[str]) -> bool:
         return bool({a.role for a in self._user_roles_rows(session)}.intersection(roles))
 
-    @auditable(action="staff_order_read", resource_type="order", requires_session=True, resource_id_param="order_id")
+    @auditable(
+        action="staff_order_read",
+        resource_type="order",
+        requires_session=True,
+        resource_id_param="order_id",
+        denied_when_none=True,
+    )
     @transactional
     def read_order(self, session: Session, order_id: uuid.UUID) -> Optional[dict[str, Any]]:
         """One order of the caller's organisation, or None."""
@@ -10958,7 +10980,11 @@ class DataAccess:
         }
 
     @auditable(
-        action="staff_consent_read", resource_type="consent", requires_session=True, resource_id_param="consent_id"
+        action="staff_consent_read",
+        resource_type="consent",
+        requires_session=True,
+        resource_id_param="consent_id",
+        denied_when_none=True,
     )
     @transactional
     def read_consent(self, session: Session, consent_id: uuid.UUID) -> Optional[dict[str, Any]]:
@@ -10974,7 +11000,11 @@ class DataAccess:
     }
 
     @auditable(
-        action="staff_consent_list", resource_type="patient", requires_session=True, resource_id_param="patient_id"
+        action="staff_consent_list",
+        resource_type="patient",
+        requires_session=True,
+        resource_id_param="patient_id",
+        denied_when_none=True,
     )
     @transactional
     def list_patient_consents(
@@ -11039,7 +11069,13 @@ class DataAccess:
             "qc_reason": row.get("qc_reason") if reason else None,
         }
 
-    @auditable(action="staff_sample_read", resource_type="sample", requires_session=True, resource_id_param="sample_id")
+    @auditable(
+        action="staff_sample_read",
+        resource_type="sample",
+        requires_session=True,
+        resource_id_param="sample_id",
+        denied_when_none=True,
+    )
     @transactional
     def read_sample(self, session: Session, sample_id: uuid.UUID) -> Optional[dict[str, Any]]:
         """One sample of the caller's organisation, or None."""
@@ -11184,7 +11220,13 @@ class DataAccess:
         ]
         return {"items": items, "total": total, "limit": lim, "offset": off}
 
-    @auditable(action="staff_user_read", resource_type="user", requires_session=True, resource_id_param="user_id")
+    @auditable(
+        action="staff_user_read",
+        resource_type="user",
+        requires_session=True,
+        resource_id_param="user_id",
+        denied_when_none=True,
+    )
     @transactional
     def read_staff_user(self, session: Session, user_id: uuid.UUID) -> Optional[dict[str, Any]]:
         """One staff member of the caller's organisation with their CURRENT role assignments, or None (foreign,
@@ -14296,6 +14338,7 @@ class DataAccess:
         requires_session=True,
         auditable=True,
         reason="retrieve single exception with full event history",
+        denied_when_none=True,
     )
     def get_exception_by_id(self, session: Session, exception_id: uuid.UUID) -> Optional[ExceptionDTO]:
         """Get a single exception by ID with full event history (org-scoped)."""

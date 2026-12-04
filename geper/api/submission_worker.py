@@ -59,6 +59,7 @@ from typing import Any, Optional
 
 from component_identity import SHORT_NAME
 from pipeline.hpo.utils import is_well_formed_hpo_id
+from report import negative_result as _negative_result
 from report.clinical_report_builder import _QC_METRIC_ORDER
 from shared.process_control import spawn_tracked, kill_process_tree_now, request_termination_async
 
@@ -167,6 +168,10 @@ def validate_engine_output(document, vcf_path: str) -> list:
       output_is_for_a_different_vcf `input_vcf_absolute_path` is not the VCF this submission named
       non_finite_number             a NaN or Infinity anywhere in the document (WRK-13): not storable as JSON, so the
                                     clinical write would fail on every retry
+      negative_result_not_established  a `negative_result` block whose outcome is not an established negative
+                                    (qc_failed / analysis_incomplete / unknown): an audit document, never recorded
+      negative_result_inconsistent  a clean `no_variants_in_validated_scope` that lists variants or whose completion
+                                    attestation is not true
     """
     if not isinstance(document, dict):
         return ["output_not_an_object"]
@@ -193,6 +198,19 @@ def validate_engine_output(document, vcf_path: str) -> list:
         or document.get("reviewed_at") is not None
     ):
         problems.append("engine_output_claims_review")
+    neg = document.get("negative_result")
+    if neg is not None:
+        # A negative-result block is accepted only when it establishes a negative: an outcome of qc_failed/analysis_incomplete
+        # (or anything unknown) is an audit document, never a recordable interpretation. Fail closed.
+        if not isinstance(neg, dict) or neg.get("outcome") not in (
+            _negative_result.NO_VARIANTS_IN_VALIDATED_SCOPE,
+            _negative_result.NO_REPORTABLE_VARIANTS,
+        ):
+            problems.append("negative_result_not_established")
+        elif neg.get("outcome") == _negative_result.NO_VARIANTS_IN_VALIDATED_SCOPE and (
+            isinstance(variants, list) and variants or not (isinstance(neg.get("analysis"), dict) and neg["analysis"].get("variant_caller_completion_attested") is True)
+        ):
+            problems.append("negative_result_inconsistent")
     named = document.get("input_vcf_absolute_path")
     if not isinstance(named, str) or not named:
         problems.append("input_vcf_missing")
@@ -212,6 +230,9 @@ class _ClinicalLink:
     sample_id: uuid.UUID
     vcf_hash: str
     submission_key: str
+    # True ONLY when the preflight proved a well-formed zero-record VCF AND resolved QC AND an attested caller completion: the
+    # engine is then run with the negative-result pathway. False for every other submission (the default pathway).
+    negative_pathway: bool = False
 
 
 def _sha256_file(path: str) -> str:
@@ -724,6 +745,18 @@ class InterpretationWorker:
             )
             return None
 
+        # QC GATE. A LIMS `passed` is never trusted on its own: the submission's measurements are judged against EXPLICITLY
+        # configured thresholds only (never the placeholder defaults). `blocked` (a measurement contradicts `passed`) stops
+        # the order on the existing `qc_failed` code; `unresolved` stops the NEGATIVE pathway and adds a reviewer flag to a
+        # variant run's document; `resolved` + an attested caller completion is what permits the negative pathway.
+        gate = self._qc_gate_for(submission)
+        attested = getattr(submission, "variant_caller_completed", None) is True
+        permitted = gate["state"] == "resolved" and attested
+        blocked_reasons = [] if permitted else list(gate["reasons"])
+        if not attested:
+            blocked_reasons.append("variant_caller_completion_not_attested")
+        if gate["state"] == "unresolved" and not gate["reasons"]:
+            blocked_reasons.append("qc_unresolved")
         passed, exception_id = self.data_access.validate_order_for_submission(
             session,
             order_id,
@@ -733,6 +766,9 @@ class InterpretationWorker:
             submission.assembly,
             order["required_scope"],
             "system",
+            qc_gate=gate,
+            zero_variant_pathway_permitted=permitted,
+            zero_variant_blocked_reasons=blocked_reasons,
         )
         if not passed:
             # validate_order_for_submission has already recorded its own
@@ -757,6 +793,11 @@ class InterpretationWorker:
             return None
 
         vcf_hash = _sha256_file(submission.vcf_path)
+        # The negative pathway is taken only when the file is PROVEN intact with zero records (the strict check, not the
+        # lenient count) and the gate above permitted it. A VCF with variants never takes it, whatever was attested.
+        negative = permitted and (
+            self.data_access.validate_vcf_zero_records_wellformed(submission.vcf_path) == "zero_records_wellformed"
+        )
         return _ClinicalLink(
             session=session,
             org_id=org_id,
@@ -764,7 +805,19 @@ class InterpretationWorker:
             sample_id=sample_id,
             vcf_hash=vcf_hash,
             submission_key=interpretation_submission_key(vcf_hash, sample_id),
+            negative_pathway=negative,
         )
+
+    @staticmethod
+    def _qc_gate_for(submission) -> dict:
+        """The conservative QC gate (`report.negative_result.qc_gate`) for this submission's measurements. Measurements that
+        cannot be validated (malformed, unknown keys) are treated as UNVERIFIED = unresolved, never as a pass; the engine
+        invocation later refuses such a submission outright, as before."""
+        try:
+            normalised = _qc_metrics_validated(submission.qc_metrics) if submission.qc_metrics else None
+        except ValueError:
+            normalised = None
+        return _negative_result.qc_gate(normalised, lims_status_passed=True)
 
     def _complete(self, submission, link: "_ClinicalLink", output_dir: str, record: dict, results_path) -> None:
         """Write clinical_link.json, then mark the submission complete with the
@@ -1071,6 +1124,11 @@ class InterpretationWorker:
                 # never resume from a checkpoint: a file an earlier attempt left is not this attempt's result
                 "--no-resume",
             ]
+            if link.negative_pathway:
+                # Owner decision: a valid zero-variant sample goes to the negative-result pathway. Both flags are added ONLY
+                # on the proven path (see _clinical_preflight); the engine re-judges QC and completion itself and exits 4 with
+                # an audit document, never a recordable one, if either does not hold.
+                cmd.extend(["--negative-result-report", "--variant-caller-completed"])
             # --sample-ref / --consent-ref DELIBERATELY DROPPED (2026-09-08
             # ruling): geper/main.py's build_arg_parser() has never accepted
             # either flag. They exist on the Submission/API/DB so the

@@ -13,34 +13,44 @@ Scope: the six remaining backend gaps after PR #53/#54. Backend only. No clinica
 
 Also fixed: the slim clinical image did not copy `geper/pipeline/mtdna/` (final-report renderer would fail to import); caught by `test_stab_slim_image_renderer.py`.
 
-## Results (this sandbox: CPU only, no torch, no GPU, Docker image absent)
+## Results (final run on the merged tree, commit 944aee2 and ancestors; sandbox CPU only, no GPU, no Docker image build)
 
-| Suite | Result |
-|---|---|
-| clinical/tests (PostgreSQL 16, throwaway) | Full run: 6,642 passed, 2 skipped, 30 failed, 56 errors (all in 15 files; see artefacts below). Re-run of those files in isolation: 606 passed, 20 failed; after removing the agent worktrees: 404 passed, 4 failed (slim image, real, since fixed): `test_stab_slim_image_renderer.py` 14 passed. No full clean single run was repeated after the fixes (~50 min). |
-| geper/api/tests + bridge/tests | 1,204 passed, 6 skipped, 1 failed + 27 errors, all in `test_c3_grch37_full_engine_platform_identity.py`: they run the real engine, which needs torch (not installed here); environment limit, not a code regression |
-| kim_pipeline integrity tests | 17 passed |
-| geper light tests (mtDNA, negative result, model capability, ACMG) | 165 passed, 7 skipped, 2 failed (`test_model_capability` plugin-integration tests need `huggingface_hub`, absent on this host) |
-| ruff (whole repo, 0.17.6; CI pins 0.16.1) | clean |
-| mypy (`mypy.ini`) | clean |
+Every suite ran alone against its own private PostgreSQL cluster (`scripts/private_test_pg.sh`), with no agent worktrees present. Environment: `docs/TEST_ENVIRONMENT.md`.
 
-Artefacts seen and resolved, stated for honesty: (a) the first full clinical run overlapped with another session using the same test database (fixtures drop the schema) -> 56 errors, all pass in isolation; (b) agent worktrees under `.claude/worktrees/` made source-scanning guard tests count duplicate files -> 16 failures, all pass once the worktrees were removed; (c) 4 real failures (slim image) fixed.
+| Suite | passed | failed | skipped | errors |
+|---|---|---|---|---|
+| GEPER CI-equivalent (`tests/ api/tests/ ../bridge/tests`, 18 pinned C3 `--deselect`s kept; full model stack, torch 2.7.1+cpu) | 6,524 | 0 | 11 | 0 |
+| Kim pipeline (`kim_pipeline/`, `PYTHONPATH=kim_pipeline:<repo root>`) | 1,464 | 0 | 8 | 0 |
+| Clinical (`clinical/tests`, PostgreSQL 16, `CLINICAL_REQUIRE_DB=1`) | 6,759 | 4 | 2 | 0 |
+| Clinical re-run of the 4 failures after the fix | 14 (whole file) | 0 | 0 | 0 |
+| ruff (whole repo, 0.17.6; CI pins 0.16.1) | clean | | | |
+| mypy (`mypy.ini`) | clean | | | |
 
-## Not verified here (must run in the full container / CI)
+Skips (all stated, none hidden): real-model CPU inference (opt-in `GEPER_RUN_REAL_MODEL_TESTS=1`), Evo2 (CUDA only), SpliceBERT disabled/not downloaded, mypy canary (mypy absent in that venv), Windows-only path tests, Kim: blastn / minimap2 / samtools / freebayes / `build` not installed, clinical: 2.
 
-* The CI `geper` job (full model stack, 18 pinned `--deselect`s) was not run.
-* `geper/tests/test_negative_result_orchestrator.py` (4 tests, `GeperPipeline.run()` wiring) skipped on this host.
-* Real GPU inference: none (no GPU). Evo2 has no CPU path. Enformer/Borzoi/SpliceFormer/SpliceBERT ran on CPU in the WS2 agent's environment only (see requirements doc).
-* `test_wrk07_recovery.py` / `test_s4_worker_and_retry.py` not re-run for the E2E agent's checks (they ran in the full clinical run).
+The 4 clinical failures were real and are fixed: the final-report renderer now imports `geper/report/negative_result.py` and the slim image did not copy it (`test_stab_slim_image_renderer.py`). `clinical/Dockerfile.slim` and its `.dockerignore` now list it; the guard passes. The clinical suite was not re-run end to end after this one-line packaging fix (80 minutes); the slim-image file and the image-pin tests were.
 
-## Decisions needed from clinical / product owners
+Defects found by running the suites and fixed (all mine, from this work): (1) `mtdna_population_result` was passed to `_build_ai_model_status` instead of `interpret()`: every variant would have raised `TypeError`, and chrM population evidence never reached the engine. Regression tests added (AST, mutation-checked). (2) stale line anchors in `ACMG_CRITERIA_COVERAGE.md`; (3) `mtdna_population` missing from `provider_roles.py`; (4) slim image packaging (above).
 
-1. Is gnomAD-mt alone an acceptable "reliable mitochondrial database"? MITOMAP (Cloudflare-blocked) and HelixMTdb (404) could not be integrated; pathogenic mtDNA variants stay VUS (no segregation/functional/phenotype evidence path).
-2. Reportable classes for negative reports; QC thresholds are still placeholders; Kim never computes `bases_at_20x`, so Kim-produced runs can only reach `analysis_incomplete`, never a clean negative.
-3. ~~Route zero-variant orders to the negative-result report instead of the `vcf_no_variants` exception?~~ **Decided and implemented** (owner decision): yes, when QC and completion are established; see `docs/NEGATIVE_RESULT_REPORTS.md`.
-4. Should a platform gate on submitted run-level QC values when LIMS QC says passed (currently carried as a WARNING for the reviewer)?
-5. Report reads (`report_read`, `report_status_read`) are not audited, so a cross-tenant probe of a report id leaves no `denied` row. Auditing them is a policy/volume decision.
-6. CPU-opt-in change for Enformer/Borzoi (`GEPER_ALLOW_CPU_LARGE_MODELS=1`) alters previous behaviour (tried CPU whenever installed).
+Earlier-run artefacts, stated for honesty: concurrent sessions on one test database (fixtures drop the schema) gave spurious errors; agent worktrees under `.claude/worktrees/` make source-scanning guard tests count duplicate files. Both are avoided by the isolation rules in `docs/TEST_ENVIRONMENT.md`.
+
+## Stand-ins and what is not verified here
+
+* The E2E tests (`geper/api/tests/test_e2e_fastq_to_report.py`, `bridge/tests/test_e2e_fastq_to_vcf_bridge.py`) use a **simulated aligner, simulated variant caller and an engine stand-in** (which uses the real `negative_result` builder and the real `main.py` flag parser). The negative path has never run inside the worker with the real `geper/main.py` as a subprocess; `GeperPipeline` and the CLI are covered in-process (`test_negative_result_orchestrator.py`, `test_negative_result_cli.py`).
+* No real aligner/caller (minimap2, samtools, freebayes absent), no real LIMS, no live external databases, no model weights, no GPU, no Docker image build.
+* Real Enformer/Borzoi CPU inference tests are opt-in and were not run in the final run.
+* Nothing here is clinical validation.
+
+## Open decisions for the clinical / product owners
+
+1. **QC thresholds** (`GEPER_QC_MEAN_COVERAGE_DEPTH_PASS_MIN`, `GEPER_QC_BASES_AT_20X_PASS_MIN`, `GEPER_QC_Q30_SCORE_PASS_MIN`): placeholders 30 / 90 / 85 are display-only and never gate; until all three are explicitly configured and approved, no negative report can be produced and variant runs show "QC unresolved".
+2. How Kim-produced runs satisfy `bases_at_20x` (Kim reports `not_run`, so a Kim-only run exits 4 / `analysis_incomplete`).
+3. Whether the submitter's `variant_caller_completed` attestation suffices or a caller log/manifest is required.
+4. Reportable classes (P, LP, VUS) and whether a VUS-only run counts as negative; the limitations/scope wording of the negative report is clinical text.
+5. Scope of the contradiction rule (a measurement below a configured threshold blocks both pathways even if LIMS says passed): confirm intended.
+6. Report-read auditing: **implemented** (see section below). Open: patient-portal report reads are still unaudited (pending the patient-access ruling); `final_report_read` marks an own-org report without a stored final record as `denied`; row volume (one narrow row per read, `audit_log` is append-only and retention-exempt; partitioning would be a migration).
+7. Is gnomAD-mt alone sufficient population evidence? MITOMAP (Cloudflare-blocked) and HelixMTdb (404) remain blockers needing external data access; mtDNA pathogenic classification stays VUS without further evidence.
+8. CPU opt-in for Enformer/Borzoi is research/testing only (never GPU validation, never clinical eligibility); GPU validation and hospital testing remain required before any clinical use.
 
 ## Migrations
 

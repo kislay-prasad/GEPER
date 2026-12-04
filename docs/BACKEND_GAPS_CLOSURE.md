@@ -17,7 +17,7 @@ Also fixed: the slim clinical image did not copy `geper/pipeline/mtdna/` (final-
 
 | Suite | Result |
 |---|---|
-| clinical/tests (PostgreSQL 16, throwaway) | 7,016 passed in total across the full run and re-runs of every failing file; the only residual failures were artefacts, see below |
+| clinical/tests (PostgreSQL 16, throwaway) | Full run: 6,642 passed, 2 skipped, 30 failed, 56 errors (all in 15 files; see artefacts below). Re-run of those files in isolation: 606 passed, 20 failed; after removing the agent worktrees: 404 passed, 4 failed (slim image, real, since fixed): `test_stab_slim_image_renderer.py` 14 passed. No full clean single run was repeated after the fixes (~50 min). |
 | geper/api/tests + bridge/tests | 1,204 passed, 6 skipped, 1 failed + 27 errors, all in `test_c3_grch37_full_engine_platform_identity.py`: they run the real engine, which needs torch (not installed here); environment limit, not a code regression |
 | kim_pipeline integrity tests | 17 passed |
 | geper light tests (mtDNA, negative result, model capability, ACMG) | 165 passed, 7 skipped, 2 failed (`test_model_capability` plugin-integration tests need `huggingface_hub`, absent on this host) |

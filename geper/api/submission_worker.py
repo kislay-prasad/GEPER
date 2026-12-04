@@ -1124,7 +1124,7 @@ class InterpretationWorker:
                 # never resume from a checkpoint: a file an earlier attempt left is not this attempt's result
                 "--no-resume",
             ]
-            if link.negative_pathway:
+            if getattr(link, "negative_pathway", False) is True:
                 # Owner decision: a valid zero-variant sample goes to the negative-result pathway. Both flags are added ONLY
                 # on the proven path (see _clinical_preflight); the engine re-judges QC and completion itself and exits 4 with
                 # an audit document, never a recordable one, if either does not hold.

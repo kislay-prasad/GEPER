@@ -347,7 +347,9 @@ def test_resume_is_refused_when_reads_or_reference_changed_and_nothing_is_reused
     capfd.readouterr()
     path = {"r1": world.r1, "r2": world.r2, "reference": world.ref}[what]
     text = Path(path).read_text()
+    stamp = os.stat(path)
     Path(path).write_text(text.replace("A", "C", 1) if what == "reference" else text.replace("ACGT", "ACGA", 1))
+    os.utime(path, (stamp.st_atime, stamp.st_mtime))  # keep the mtime: only the content hash of the manifest can see the change
     with pytest.raises(BridgeError) as exc:
         world.run()
     assert exc.value.stage == "kim"

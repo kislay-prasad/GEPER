@@ -146,8 +146,14 @@ def test_lims_not_passed_is_never_resolved(configured):
 
 def _neg(qc, **kw):
     base = dict(
-        input_vcf="x.vcf", assembly="GRCh38", assembly_note=None, vcf_samples=["S"], vcf_record_count=0,
-        qc_metrics=qc, variant_caller_completed=True, pipeline_version="v",
+        input_vcf="x.vcf",
+        assembly="GRCh38",
+        assembly_note=None,
+        vcf_samples=["S"],
+        vcf_record_count=0,
+        qc_metrics=qc,
+        variant_caller_completed=True,
+        pipeline_version="v",
     )
     base.update(kw)
     return nr.build_negative_result_document(**base)
@@ -267,4 +273,3 @@ def test_variant_run_pdf_carries_the_qc_unresolved_flag(unconfigured, tmp_path):
     _signed(tmp_path, doc)
     assert "QC unresolved" in _pdf_text(tmp_path / "full.pdf").replace("\n", " ")
     assert "QC unresolved" in _pdf_text(tmp_path / "short.pdf").replace("\n", " ")
-

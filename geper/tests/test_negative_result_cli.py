@@ -43,7 +43,7 @@ class NegativeResultCli(unittest.TestCase):
 
     def _vcf(self, text=HEADER, gz=False):
         path = os.path.join(self._tmp.name, "in.vcf.gz" if gz else "in.vcf")
-        with (gzip.open(path, "wt") if gz else open(path, "w", newline="")) as fh:
+        with gzip.open(path, "wt") if gz else open(path, "w", newline="") as fh:
             fh.write(text)
         return path
 
@@ -64,7 +64,9 @@ class NegativeResultCli(unittest.TestCase):
                 lambda *a, **k: {"version": None, "releases": [], "endpoint": "x", "error": "stubbed"},
             ),
             mock.patch.object(geper_main.HEALTH, "run_startup_checks", lambda *a, **k: None),
-            mock.patch.object(sys, "argv", ["main.py", "--assembly", "GRCh38", "--ai-only", "--output-dir", self.out, *argv]),
+            mock.patch.object(
+                sys, "argv", ["main.py", "--assembly", "GRCh38", "--ai-only", "--output-dir", self.out, *argv]
+            ),
         ):
             code = geper_main.main()
         path = os.path.join(self.out, "geper_results.json")
@@ -83,7 +85,12 @@ class NegativeResultCli(unittest.TestCase):
 
     def test_established_negative_exits_0_and_is_a_recordable_draft(self):
         code, doc = self._run(
-            "--vcf", self._vcf(), "--qc-metrics-json", self._qc(), "--negative-result-report", "--variant-caller-completed"
+            "--vcf",
+            self._vcf(),
+            "--qc-metrics-json",
+            self._qc(),
+            "--negative-result-report",
+            "--variant-caller-completed",
         )
         self.assertEqual(code, 0)
         self.assertEqual(doc["negative_result"]["outcome"], "no_variants_in_validated_scope")
@@ -106,7 +113,12 @@ class NegativeResultCli(unittest.TestCase):
     def test_qc_failed_exits_4(self):
         bad = dict(GOOD_QC, q30_score={"status": "found", "value": 10.0, "reason": None})
         code, doc = self._run(
-            "--vcf", self._vcf(), "--qc-metrics-json", self._qc(bad), "--negative-result-report", "--variant-caller-completed"
+            "--vcf",
+            self._vcf(),
+            "--qc-metrics-json",
+            self._qc(bad),
+            "--negative-result-report",
+            "--variant-caller-completed",
         )
         self.assertEqual(code, 4)
         self.assertEqual(doc["negative_result"]["outcome"], "qc_failed")
@@ -120,7 +132,12 @@ class NegativeResultCli(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k not in THRESHOLDS}
         with mock.patch.dict(os.environ, env, clear=True):
             code, doc = self._run(
-                "--vcf", self._vcf(), "--qc-metrics-json", self._qc(), "--negative-result-report", "--variant-caller-completed"
+                "--vcf",
+                self._vcf(),
+                "--qc-metrics-json",
+                self._qc(),
+                "--negative-result-report",
+                "--variant-caller-completed",
             )
         self.assertEqual(code, 4)
         self.assertTrue(any(r.startswith("qc_not_assessed:") for r in doc["negative_result"]["reasons"]))

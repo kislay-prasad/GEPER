@@ -110,7 +110,11 @@ def evaluate_qc(qc_metrics: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
         entry = (qc_metrics or {}).get(key) if isinstance(qc_metrics, Mapping) else None
         threshold = _threshold(key)
         configured = threshold is not None
-        base = {"threshold": threshold, "threshold_configured": configured, "placeholder_default": _placeholder_default(key)}
+        base = {
+            "threshold": threshold,
+            "threshold_configured": configured,
+            "placeholder_default": _placeholder_default(key),
+        }
         if not isinstance(entry, Mapping):
             per_metric[key] = {"status": "not_supplied", "value": None, "verdict": "not_assessed", **base}
             unassessed.append(key)
@@ -387,7 +391,9 @@ def qc_unresolved_caveat_text(document: Mapping[str, Any]) -> Optional[str]:
     if overall == "fail":
         detail = "a measured QC metric is below its configured threshold: " + ", ".join(assessment.get("failed") or [])
     else:
-        detail = "QC is UNRESOLVED -- not assessed: " + (", ".join(assessment.get("not_assessed") or []) or "all metrics")
+        detail = "QC is UNRESOLVED -- not assessed: " + (
+            ", ".join(assessment.get("not_assessed") or []) or "all metrics"
+        )
     return (
         f"QC unresolved: {detail}. QC thresholds are only explicit when the laboratory/clinical owner has configured them "
         "(GEPER_QC_*_PASS_MIN); the PASS/WARNING column uses unapproved placeholder values. Confirm sequencing quality "

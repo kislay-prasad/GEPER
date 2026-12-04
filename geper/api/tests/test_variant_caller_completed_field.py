@@ -12,17 +12,16 @@ from pathlib import Path
 import pytest
 
 from api.submission_store import SubmissionKeyConflictError, SubmissionStore
-from api.tests.test_interpretations_api import (  # noqa: F401  (fixtures)
-    ORG_A,
-    ORDER,
-    SAMPLE,
-    _body,
-    cleanup,
-    client,
-    db_path,
-    keys,
-    store,
-)
+from api.tests import test_interpretations_api as _base
+
+ORG_A, ORDER, SAMPLE, _body = _base.ORG_A, _base.ORDER, _base.SAMPLE, _base._body
+
+# fixtures shared with the interpretations API tests
+db_path = _base.db_path
+store = _base.store
+keys = _base.keys
+client = _base.client
+cleanup = _base.cleanup
 
 
 def _create(store, **kw):
@@ -113,7 +112,9 @@ def test_api_without_the_field_is_unchanged_and_not_attested(client, store):
 
 @pytest.mark.parametrize("bad", ["true", "yes", 1, 0, "1", [], {}])
 def test_api_never_coerces_the_attestation(client, bad):
-    response = client.post("/interpretations", json=_body(submission_key=f"bad-{uuid.uuid4()}", variant_caller_completed=bad))
+    response = client.post(
+        "/interpretations", json=_body(submission_key=f"bad-{uuid.uuid4()}", variant_caller_completed=bad)
+    )
     assert response.status_code == 422
 
 

@@ -10,15 +10,16 @@ import gzip
 
 import pytest
 
-from clinical.tests.test_phase_5d_orchestration import (  # noqa: F401  (fixtures)
-    conn,
-    dao,
-    org_a,
-    patient_and_order,
-    sample_with_qc,
-    session_admin,
-    test_catalogue,
-)
+from clinical.tests import test_phase_5d_orchestration as _base
+
+# fixtures shared with the Phase 5d orchestration tests
+conn = _base.conn
+dao = _base.dao
+org_a = _base.org_a
+session_admin = _base.session_admin
+test_catalogue = _base.test_catalogue
+patient_and_order = _base.patient_and_order
+sample_with_qc = _base.sample_with_qc
 
 HEADER = "##fileformat=VCFv4.2\n##assembly=GRCh38\n"
 RECORD = "chr1\t1000\t.\tA\tT\t30\tPASS\t.\tGT\t0/1\n"
@@ -29,7 +30,9 @@ def _columns(sample):
 
 
 def _truncated_gzip(path, sample):
-    body = (HEADER + "".join(f"##contig=<ID=c{n},length={n * 7919}>\n" for n in range(4000)) + _columns(sample)).encode()
+    body = (
+        HEADER + "".join(f"##contig=<ID=c{n},length={n * 7919}>\n" for n in range(4000)) + _columns(sample)
+    ).encode()
     blob = gzip.compress(body)
     path.write_bytes(blob[: int(len(blob) * 0.6)])
     return path
@@ -162,7 +165,10 @@ def test_only_a_blocked_gate_blocks(dao, session_admin, ids, tmp_path, gate_stat
 def test_a_blocked_gate_contradicting_lims_passed_raises_the_existing_qc_failed_code(dao, session_admin, ids, tmp_path):
     f = tmp_path / "v.vcf"
     f.write_text(HEADER + _columns(ids[2]) + RECORD)
-    gate = {"state": "blocked", "reasons": ["lims_passed_contradicted_by_measurement", "qc_metric_below_threshold:q30_score"]}
+    gate = {
+        "state": "blocked",
+        "reasons": ["lims_passed_contradicted_by_measurement", "qc_metric_below_threshold:q30_score"],
+    }
     ok, exc = _call(dao, session_admin, ids, f, qc_gate=gate)
     assert ok is False
     recorded = _exception(dao, session_admin, exc)

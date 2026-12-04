@@ -59,6 +59,7 @@
 !geper/report/clinical_report_builder.py
 !geper/report/final_render_cli.py
 !geper/report/models.py
+!geper/report/negative_result.py
 !geper/report/patient_binding.py
 !geper/report/pdf_escape.py
 !geper/report/report_generator.py

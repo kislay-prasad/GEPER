@@ -18,6 +18,13 @@ from _test_hygiene import _geper_block_network, pytest_runtest_makereport  # noq
 
 _fake_heavy_deps.install()
 
+# The model-plugin tests exercise the real Enformer/Borzoi plugin classes on CPU-only CI with the weights mocked. Since
+# those plugins now refuse to run on CPU unless opted in (pipeline/models/capability.py), and check host RAM, opt the
+# SUITE in explicitly -- and only the suite: production defaults are unchanged. tests/test_model_capability.py passes
+# its environment explicitly, so it still proves the default-off behaviour.
+os.environ.setdefault("GEPER_ALLOW_CPU_LARGE_MODELS", "1")
+os.environ.setdefault("GEPER_SKIP_RAM_PREFLIGHT", "1")
+
 
 def pytest_report_header(config):  # noqa: ARG001
     """TST-09: say in the test header whether fake torch/transformers stubs are standing in for the real packages."""

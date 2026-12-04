@@ -482,6 +482,17 @@ class GeperPipeline:
                 f"in this environment and will be skipped wherever used: {details}."
             )
 
+        # Why each unavailable model is unavailable, by the model class's own `unavailability_reason()` (no CUDA GPU,
+        # GPU below the kernel floor, CPU inference not opted in, too little RAM, package missing, disabled by config).
+        # Surfaced in the per-variant/run-level `model_checkpoints` status so a DISABLED entry names its real cause.
+        self._unavailability_reasons: Dict[str, str] = {}
+        for _key, _ok in self._model_availability.items():
+            if not _ok:
+                self._unavailability_reasons[_key] = MODEL_REGISTRY[_key].unavailability_reason()
+        for _key, _ok in self._plugin_availability.items():
+            if not _ok:
+                self._unavailability_reasons[_key] = self.model_registry.get(_key).unavailability_reason()
+
         # First load-failure message per model key, kept for the final
         # run summary (issue #7); not every failure mode is caught by
         # `_model_availability` (e.g. a network failure downloading
@@ -2755,7 +2766,10 @@ class GeperPipeline:
                 return {
                     "available": True,
                     "classification": None,
-                    "skip_reason": "No result produced for this variant.",
+                    "skip_reason": (
+                        "The model is available but returned no prediction for this variant and recorded no "
+                        "error (see the run log)."
+                    ),
                 }
             return result
         except Exception as exc:  # noqa: BLE001 - final defense-in-depth; ModelManager.predict should already catch everything
@@ -2812,6 +2826,7 @@ class GeperPipeline:
             model_availability=self._model_availability,
             plugin_availability=self._plugin_availability,
             model_stage_errors=self._model_stage_errors,
+            unavailability_reasons=getattr(self, "_unavailability_reasons", None),
             plugin_failures={
                 **self.model_manager.failed_keys(),
                 **self.model_manager.last_inference_errors(),

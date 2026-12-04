@@ -22,6 +22,7 @@ missing -- a missing fact moves the outcome towards ``analysis_incomplete``, nev
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
@@ -73,7 +74,15 @@ _OUTCOME_LIMITATIONS = {
 }
 
 
-def _threshold(metric: str) -> float:
+def _threshold(metric: str) -> Optional[float]:
+    """The EXPLICITLY configured pass minimum for `metric`, or None. Never a placeholder default (see
+    `QCReportConfig.explicit_threshold`)."""
+    from config import CONFIG
+
+    return CONFIG.qc_report.explicit_threshold(metric)
+
+
+def _placeholder_default(metric: str) -> float:
     from config import CONFIG
 
     return {
@@ -86,8 +95,13 @@ def _threshold(metric: str) -> float:
 def evaluate_qc(qc_metrics: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
     """Judge run-level QC. `qc_metrics` is the normalised ``{metric: {status, value, reason}}`` document (None = not supplied).
 
-    ``overall``: ``"pass"`` (all three found and >= threshold), ``"fail"`` (any found metric below threshold),
-    ``"not_assessed"`` (otherwise: absent, not_run, error, non-numeric). A failing metric outranks a missing one.
+    A metric is judged only against an EXPLICITLY configured threshold (``GEPER_QC_*_PASS_MIN`` set). Per metric ``verdict``:
+    ``pass`` (found, configured, >= threshold), ``fail`` (found, configured, below), ``not_assessed`` (anything else:
+    absent, not_run, error, non-numeric, OR threshold not configured -- recorded in ``reason``/``threshold_configured``).
+
+    ``overall``: ``"pass"`` (all three pass), ``"fail"`` (any metric found and below its configured threshold),
+    ``"not_assessed"`` (otherwise). A failing metric outranks an unresolved one. ``threshold`` is None when not configured
+    (``placeholder_default`` shows what the unapproved default would have been, for the reviewer only).
     """
     per_metric: Dict[str, Dict[str, Any]] = {}
     failed: List[str] = []
@@ -95,8 +109,10 @@ def evaluate_qc(qc_metrics: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
     for key in QC_METRICS:
         entry = (qc_metrics or {}).get(key) if isinstance(qc_metrics, Mapping) else None
         threshold = _threshold(key)
+        configured = threshold is not None
+        base = {"threshold": threshold, "threshold_configured": configured, "placeholder_default": _placeholder_default(key)}
         if not isinstance(entry, Mapping):
-            per_metric[key] = {"status": "not_supplied", "value": None, "threshold": threshold, "verdict": "not_assessed"}
+            per_metric[key] = {"status": "not_supplied", "value": None, "verdict": "not_assessed", **base}
             unassessed.append(key)
             continue
         status = entry.get("status")
@@ -112,18 +128,64 @@ def evaluate_qc(qc_metrics: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
             per_metric[key] = {
                 "status": status if isinstance(status, str) else "invalid",
                 "value": None,
-                "threshold": threshold,
                 "verdict": "not_assessed",
                 "reason": entry.get("reason"),
+                **base,
+            }
+            unassessed.append(key)
+            continue
+        if not configured:
+            per_metric[key] = {
+                "status": "found",
+                "value": float(value),
+                "verdict": "not_assessed",
+                "reason": "threshold_not_explicitly_configured",
+                **base,
             }
             unassessed.append(key)
             continue
         verdict = "pass" if value >= threshold else "fail"
-        per_metric[key] = {"status": "found", "value": float(value), "threshold": threshold, "verdict": verdict}
+        per_metric[key] = {"status": "found", "value": float(value), "verdict": verdict, **base}
         if verdict == "fail":
             failed.append(key)
     overall = "fail" if failed else ("not_assessed" if unassessed else "pass")
     return {"overall": overall, "failed": failed, "not_assessed": unassessed, "metrics": per_metric}
+
+
+def qc_gate(qc_metrics: Optional[Mapping[str, Any]], *, lims_status_passed: bool = True) -> Dict[str, Any]:
+    """The conservative QC gate shared by the clinical preflight and the negative pathway.
+
+    A submitted LIMS ``passed`` is never trusted on its own; it is checked against the available measurements:
+
+    * ``blocked``   -- a found measurement violates an explicitly configured threshold. If LIMS says ``passed`` this is a
+      CONTRADICTION: the measurement wins, because a number that says "too low" is evidence, and a status flag is not.
+      Blocks BOTH pathways.
+    * ``resolved``  -- all three metrics found, thresholds explicitly configured, all met, and LIMS passed. Only this permits
+      a negative result.
+    * ``unresolved``-- anything else (missing/not_run/error/unverified measurement, threshold not configured, or LIMS not
+      passed). Blocks the negative pathway; the variant pathway proceeds with an explicit "QC unresolved" reviewer flag.
+    """
+    assessment = evaluate_qc(qc_metrics)
+    if assessment["overall"] == "fail":
+        state = "blocked"
+        reasons = [f"qc_metric_below_threshold:{m}" for m in assessment["failed"]]
+        if lims_status_passed:
+            reasons.insert(0, "lims_passed_contradicted_by_measurement")
+    elif assessment["overall"] == "pass" and lims_status_passed:
+        state = "resolved"
+        reasons = []
+    else:
+        state = "unresolved"
+        reasons = []
+        for m in assessment["not_assessed"]:
+            info = assessment["metrics"][m]
+            if not info["threshold_configured"]:
+                reasons.append(f"qc_threshold_not_configured:{m}")
+            else:
+                reasons.append(f"qc_not_assessed:{m}")
+        if not lims_status_passed:
+            reasons.append("lims_qc_not_passed")
+    return {"state": state, "reasons": reasons, "assessment": assessment}
 
 
 def classify_outcome(
@@ -213,11 +275,17 @@ def build_negative_result_document(
         "schema_version": SCHEMA_VERSION,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "input_vcf": input_vcf,
+        "input_vcf_absolute_path": os.path.abspath(input_vcf) if isinstance(input_vcf, str) and input_vcf else None,
         "vcf_samples": list(vcf_samples or []),
         "assembly": assembly,
         "assembly_note": assembly_note,
         "variant_count": len(variants),
         "variants": variants,
+        # The platform accepts an engine document only if `run_complete` is exactly true. For a negative document that is true
+        # ONLY when the outcome is an established one; qc_failed / analysis_incomplete documents are written as an audit
+        # trail but are never `run_complete`, so no consumer can mistake them for a finished, recordable result.
+        "run_complete": outcome in (NO_VARIANTS_IN_VALIDATED_SCOPE, NO_REPORTABLE_VARIANTS),
+        "qc_metrics": dict(qc_metrics) if isinstance(qc_metrics, Mapping) else None,
         "negative_result": {
             "outcome": outcome,
             "headline": HEADLINES[outcome],
@@ -273,8 +341,55 @@ def render_markdown(document: Mapping[str, Any]) -> str:
     lines += ["| Metric | Status | Value | Threshold | Verdict |", "|---|---|---|---|---|"]
     for key, m in neg["qc"]["metrics"].items():
         value = "n/a" if m["value"] is None else m["value"]
-        lines.append(f"| {key} | {m['status']} | {value} | {m['threshold']} | {m['verdict']} |")
+        threshold = "not configured" if m["threshold"] is None else m["threshold"]
+        lines.append(f"| {key} | {m['status']} | {value} | {threshold} | {m['verdict']} |")
     lines += ["", "### Limitations", ""] + [f"- {item}" for item in neg["limitations"]] + [""]
     prov = document.get("provenance") or []
     lines += ["### Provenance", "", f"{len(prov)} data-source record(s) captured in the JSON document.", ""]
     return "\n".join(lines)
+
+
+def negative_result_lines(document: Mapping[str, Any]) -> List[tuple]:
+    """Plain-text lines (``(kind, text)``, kind in ``heading|body|flag``) every renderer of a signed/draft report prints when the
+    document carries a ``negative_result`` block: the headline, the outcome code, reasons, the not-a-clearance statement and the
+    limitations. Empty list when the document has no such block. One source, so the PDFs and Markdown cannot drift apart."""
+    neg = document.get("negative_result") if isinstance(document, Mapping) else None
+    if not isinstance(neg, Mapping) or not neg.get("headline"):
+        return []
+    lines: List[tuple] = [("heading", str(neg["headline"])), ("body", f"Outcome code: {neg.get('outcome')}")]
+    analysis = neg.get("analysis") if isinstance(neg.get("analysis"), Mapping) else {}
+    if analysis:
+        lines.append(
+            (
+                "body",
+                f"VCF records read: {analysis.get('vcf_records_read')}; variant caller completion attested: "
+                f"{'yes' if analysis.get('variant_caller_completion_attested') else 'NO'}; "
+                f"reference build: {analysis.get('reference_build')}.",
+            )
+        )
+        lines.append(("body", f"Analysis scope: {analysis.get('scope')}"))
+    for reason in neg.get("reasons") or []:
+        lines.append(("flag", f"Reason: {reason}"))
+    lines.append(("flag", str(neg.get("clearance_statement") or NOT_A_CLEARANCE)))
+    for item in neg.get("limitations") or []:
+        lines.append(("body", f"Limitation: {item}"))
+    return lines
+
+
+def qc_unresolved_caveat_text(document: Mapping[str, Any]) -> Optional[str]:
+    """Reviewer-visible flag for a VARIANT-pathway run whose QC is unresolved (the engine recorded ``qc_assessment`` on the
+    document). None when QC was resolved (all three metrics measured against explicitly configured thresholds and met), or the
+    document carries no assessment. Never blocks anything: it tells the reviewer the QC column is not an approved verdict."""
+    assessment = document.get("qc_assessment") if isinstance(document, Mapping) else None
+    if not isinstance(assessment, Mapping) or assessment.get("overall") == "pass":
+        return None
+    overall = assessment.get("overall")
+    if overall == "fail":
+        detail = "a measured QC metric is below its configured threshold: " + ", ".join(assessment.get("failed") or [])
+    else:
+        detail = "QC is UNRESOLVED -- not assessed: " + (", ".join(assessment.get("not_assessed") or []) or "all metrics")
+    return (
+        f"QC unresolved: {detail}. QC thresholds are only explicit when the laboratory/clinical owner has configured them "
+        "(GEPER_QC_*_PASS_MIN); the PASS/WARNING column uses unapproved placeholder values. Confirm sequencing quality "
+        "independently before sign-off."
+    )

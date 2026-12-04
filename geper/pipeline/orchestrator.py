@@ -1122,6 +1122,12 @@ class GeperPipeline:
         # JSONResultBuilder.__init__`'s `self.run_complete` comment.
         result_builder.run_complete = True
 
+        # QC gate assessment against explicitly configured thresholds only (never the placeholders): a reviewer-visible
+        # "QC unresolved" flag in the document. Informational for the variant pathway; the clinical preflight does the blocking.
+        result_builder.qc_assessment = negative_result.evaluate_qc(
+            _parse_qc_metrics(self.qc_metrics_path) if self.qc_metrics_path else None
+        )
+
         # PIPE-13: complete or degraded, decided from what actually happened (failed variants, required sources offline),
         # recorded in the document and turned into the process exit code by main(). The report artefacts are added below.
         result_builder.run_status = assess_run_status(stats=stats, offline_services=HEALTH.offline_services())

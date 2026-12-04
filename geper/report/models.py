@@ -370,6 +370,12 @@ def _extract_clinical_content(document: Dict[str, Any], version: int = LEGACY_CO
     if "qc_metrics" in document:
         clinical_content["qc_metrics"] = document["qc_metrics"]
 
+    # Negative-result statement (version 3+, only when present, so every document without one hashes exactly as before): what
+    # the report says about a run with no reportable finding -- outcome, reasons, scope, QC verdicts, the not-a-clearance
+    # statement and the limitations -- is clinical content, so editing it after sign-off must invalidate the signature.
+    if version >= PATIENT_BINDING_HASH_VERSION and isinstance(document.get("negative_result"), dict):
+        clinical_content["negative_result"] = document["negative_result"]
+
     # Assembly matters for variant interpretation
     if "assembly" in document:
         clinical_content["assembly"] = document["assembly"]

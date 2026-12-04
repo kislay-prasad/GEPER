@@ -1,7 +1,7 @@
 """
 TST-N06 / TST-N07: the CI geper job's pytest command must keep the opt-in tests out.
 
-`geper/pytest.ini` has `addopts = -m "not real_pip and not live_network"`, which keeps ~32 tests that run a real `pip install`
+`geper/pytest.ini` has `addopts = -m "not real_pip and not live_network and not real_model"`, which keeps ~32 tests that run a real `pip install`
 or call live third-party APIs out of a default run. When TST-N07 added `../bridge/tests` to the CI command, the common ancestor of
 the paths became the repository root, pytest's ini search stopped there, geper/pytest.ini was never read, and every opt-in test
 would have run in CI (measured: 5,948 collected, nothing deselected; with `-c pytest.ini`, 5,916 collected and 32 deselected).
@@ -56,6 +56,11 @@ def test_collecting_with_the_ci_arguments_deselects_the_opt_in_tests():
         "nothing was deselected: the opt-in markers are not excluded by this command line\n" + out[-1500:]
     )
     assert "test_processing_real_engine" not in out, "the live-network real-engine test would run in CI"
+    for opt_in in ("test_spliceformer_real_cpu_inference", "test_enformer_real_cpu_inference",
+                   "test_borzoi_real_cpu_inference", "test_variant_bearing_sample_real_freebayes_call"):
+        assert opt_in not in out, f"the real_model opt-in test {opt_in} would be selected by the CI command"
+    # Evo2 / SpliceBERT are NOT opt-in: they stay in the default run and are covered by the strict skip allow-list.
+    assert "test_evo2" in out or "evo2" in out.lower(), "the Evo2 capability test must stay in the default run"
 
 
 HYGIENE_SWITCHES = ("GEPER_REQUIRE_REAL_HEAVY_DEPS", "GEPER_REQUIRE_DEPS", "GEPER_BLOCK_NETWORK")

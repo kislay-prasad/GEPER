@@ -10,7 +10,8 @@ InterpretationWorker (preflight, QC/consent/identity checks, engine spawn throug
 validation, persistence), the clinical HTTP service, the audit log, and `geper/main.py` as a subprocess.
 SIMULATED: only the reads (synthetic, deterministic, from a synthetic reference). No sequencer, LIMS, IdP or TLS.
 
-The variant-bearing test loads the AI model weights (cached locally; minutes) and is opt-in with E2E_REAL_MODELS=1; the other tests
+The variant-bearing test loads the AI model weights (cached locally; minutes) and is opt-in: marked `real_model` (deselected by the default addopts) and gated by E2E_REAL_MODELS=1, so run it with
+`E2E_REAL_MODELS=1 pytest -m real_model api/tests/test_e2e_real_engine.py`; the other tests
 need no weights and no network. Evidence sources are switched off, so the interpretation content is not clinically meaningful: the
 variant test proves hand-off and plumbing. The variant pathway is also covered with the labelled engine stand-in in
 test_e2e_fastq_to_report.py.
@@ -289,6 +290,7 @@ def test_failed_analysis_a_vcf_the_real_engine_cannot_parse_propagates_as_a_fail
     assert sample  # the identity used was the real platform sample id
 
 
+@pytest.mark.real_model
 @pytest.mark.skipif(
     os.environ.get("E2E_REAL_MODELS") != "1",
     reason="opt-in (E2E_REAL_MODELS=1): the variant pathway loads the AI model weights (several minutes; weights must be cached locally)",

@@ -445,6 +445,7 @@ class TestRealInference(unittest.TestCase):
         out = Evo2Model().predict(_SYNTH_REF[:1000])
         self.assertGreater(out["embedding_dim"], 0)
 
+    @pytest.mark.real_model
     def test_spliceformer_real_cpu_inference(self):
         reason = _real_skip_reason("spliceformer")
         if reason:
@@ -461,6 +462,7 @@ class TestRealInference(unittest.TestCase):
 
         self._run_plugin(SpliceBERTPlugin)
 
+    @pytest.mark.real_model
     @pytest.mark.skipif(
         not _REAL_OPT_IN,
         reason="Enformer CPU inference needs ~6 GB RAM and ~1 min; opt in with GEPER_RUN_REAL_MODEL_TESTS=1",
@@ -473,6 +475,7 @@ class TestRealInference(unittest.TestCase):
 
         self._run_plugin(EnformerPlugin)
 
+    @pytest.mark.real_model
     @pytest.mark.skipif(
         not _REAL_OPT_IN,
         reason="Borzoi CPU inference needs ~5 GB RAM and ~1.5 min; opt in with GEPER_RUN_REAL_MODEL_TESTS=1",

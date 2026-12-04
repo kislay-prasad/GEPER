@@ -182,11 +182,17 @@ class StandInVariantCallingStage:
         )
 
 
+ENV_REAL_ALIGNER = "E2E_REAL_ALIGNER"  # "1": keep Kim's REAL AlignmentStage (minimap2 + samtools must be installed)
+
+
 def install_kim_standins() -> None:
-    """Replace, inside the REAL Kim runner module, only the two stages that need external binaries, and the startup tool check."""
+    """Replace, inside the REAL Kim runner module, only the two stages that need external binaries, and the startup tool check.
+    With E2E_REAL_ALIGNER=1 only the variant caller (freebayes, not installed here) is replaced: alignment, BAM sorting/indexing
+    and the coverage measurement then run for real."""
     import pipeline.orchestration.runner as runner_module
 
-    runner_module.AlignmentStage = StandInAlignmentStage
+    if os.environ.get(ENV_REAL_ALIGNER) != "1":
+        runner_module.AlignmentStage = StandInAlignmentStage
     runner_module.VariantCallingStage = StandInVariantCallingStage
 
 

@@ -1,0 +1,112 @@
+# End-to-end validation: what is automated, what is not
+
+Workstream WS6. This document says which parts of the backend chain
+
+    paired FASTQ -> Kim pipeline -> QC -> VCF -> GEPER -> persistence -> report
+
+are exercised by an automated test on every run, exactly which links in those tests are REAL product code and which are
+SIMULATED, and which checks can only be done in a real hospital or laboratory environment.
+
+**This is a software integration test on simulated, deterministic data. It is not a hospital, clinical or analytical
+validation, and nothing here says anything about the accuracy of alignment, variant calling, interpretation or any
+threshold.**
+
+## 1. The automated tests
+
+| Test module | What it drives | Needs |
+|---|---|---|
+| `bridge/tests/test_e2e_fastq_to_vcf_bridge.py` (24 tests) | the real bridge `run_combined`, real Kim `analyze --mode vcf_only`, real VCF parser, `report/negative_result.py` | Python only, no database |
+| `geper/api/tests/test_e2e_fastq_to_report.py` (16 tests) | the VCF Kim produced -> real API -> real worker -> real PostgreSQL -> real clinical HTTP service and audit log | PostgreSQL (`CLINICAL_TEST_DSN`, disposable) |
+| support: `bridge/tests/e2e_synthetic.py`, `geper/api/tests/e2e_engine.py` | deterministic FASTQ/reference writers; the labelled stand-ins | none |
+
+Run (from the repository root; the database tests need a disposable PostgreSQL, see `geper/api/tests/conftest.py`):
+
+    PYTHONPATH=.:geper pytest bridge/tests/test_e2e_fastq_to_vcf_bridge.py
+    CLINICAL_TEST_DSN=... CLINICAL_TEST_DB_DISPOSABLE=1 CLINICAL_REQUIRE_DB=1 PYTHONPATH=.:geper \
+        pytest geper/api/tests/test_e2e_fastq_to_report.py
+
+No test is skipped in this suite. With `CLINICAL_REQUIRE_DB` set, a missing database is a failure, not a skip.
+
+## 2. Real versus simulated, link by link
+
+| Link | In the automated tests | Notes |
+|---|---|---|
+| FASTQ data | **SIMULATED** | `e2e_synthetic.write_paired_fastq`: pseudo-random bases from a fixed seed over a 2 kb synthetic contig; never real or patient data |
+| Paired-FASTQ validation (record counts, read-name pairing across every record, swapped R1/R2, malformed records) | **REAL** | `kim_pipeline/pipeline/fastq/validator.py` through the real runner |
+| FASTQ QC (Q30, mean quality, thresholds, `stop_on_failure`) | **REAL** | `kim_pipeline/pipeline/qc/stage.py` is pure Python |
+| Startup tool check (aligner, caller, samtools present) | **REAL** in the refusal test, **SIMULATED** (bypassed) elsewhere | with PATH emptied the real `main.py` exits 3 and the bridge raises; in the other tests the check is replaced because the binaries are not installed |
+| Alignment | **SIMULATED** | `StandInAlignmentStage` writes a placeholder, no alignment. Its mean depth is computed from the FASTQ (bases / reference length), not asserted |
+| Variant calling | **SIMULATED** | `StandInVariantCallingStage` writes the records the test asks for (REF from the synthetic reference), with a freebayes-like header and no `##assembly=` line |
+| Kim orchestration: config, reference resolution, checkpoint, input manifest, resume refusal, genome-build detection | **REAL** | `kim_pipeline/main.py` and `PipelineRunner`, run as the bridge runs them (subprocess) |
+| Bridge: subprocess handling, QC translation to `{status, value, reason}`, assembly identity, `##assembly=` declaration on a copy of the VCF | **REAL** | `bridge/combined_pipeline.py`, `bridge/assembly_identity.py` |
+| VCF parsing (valid, zero records, no `#CHROM`, malformed record) | **REAL** | `geper/pipeline/vcf_parser.py` |
+| QC contract consumers | **REAL** | `report.summary._parse_qc_metrics`, `api.submission_worker._qc_metrics_validated` |
+| Negative-result classification and rendering | **REAL, called directly** | `report/negative_result.py`. `GeperPipeline` cannot be imported without the model stack, so the tests call `build_negative_result_document` / `render_markdown` with the facts the real parser reports. The orchestrator wiring is only covered by `geper/tests/test_negative_result_orchestrator.py`, which is skipped on a host without the model stack |
+| GEPER engine (annotation, AI models, ACMG, confidence, report text) | **SIMULATED** | `e2e_engine.py`: real argument parser (built from the real `geper/main.py` syntax tree), real VCF parser, real `_parse_qc_metrics`, real `JSONResultBuilder`; a placeholder interpretation named `SIMULATED-ENGINE` with no ACMG class. A zero-record VCF exits 1 as the orchestrator does by default. No model, no live service |
+| HTTP API, submission store, worker (preflight: consent, identity, LIMS QC status, VCF header/build/sample column; output validation; timeouts; retry scheduler; requeue) | **REAL** | `geper/api/*`, SQLite store, real subprocess via `spawn_tracked` |
+| Persistence | **REAL** | PostgreSQL 16, the real schema, RLS, constraints |
+| Report retrieval and tenant isolation | **REAL** | the real clinical FastAPI app and `DataAccess`, staff login with a real session cookie |
+| Audit log | **REAL** | `clinical/data_access.py::auditable`, outcome semantics `success` / `denied` |
+| Artifact object store (immutable signed artefacts) | **SIMULATED** | in-memory test double, as in the rest of the suite; not exercised by these tests (no sign-off) |
+
+## 3. Scenario coverage
+
+| # | Scenario | Automated check | Where |
+|---|---|---|---|
+| 1 | Valid sample with variants | paired FASTQ -> Kim -> sidecar (depth 40x computed, Q30 100 measured, `bases_at_20x` `not_run`) -> VCF with `##assembly=GRCh38` -> real parser reads 1 record -> API -> worker -> draft report with the right patient/order/sample, VCF hash recorded, document passes the worker's output validation -> report status and sign-off state read over HTTP | both modules |
+| 2 | Negative sample | zero-record VCF: default engine path aborts (bridge stage `geper`); the platform preflight raises `vcf_no_variants`, nothing recorded; the negative-result document built from the real parser's facts is `analysis_incomplete` with Kim's QC (documented consequence of `bases_at_20x` not being computed), `no_variants_in_validated_scope` only when all three metrics are `found` and passing and completion is attested, never when attestation is false/None; the not-a-clearance statement is always present and "No variants were detected" is absent unless it is the outcome | bridge module, platform module |
+| 3 | QC failure | 20x depth and Q30 = 0 give `qc_failed` with the failing metrics in the reasons, outranking a missing attestation; Kim's own threshold (Phred 10) stops the run before any VCF exists; LIMS QC `failed` stops the platform before the engine and records `qc_failed` | both |
+| 4 | Malformed inputs fail closed | truncated R2, record cut mid-way, mis-paired names, swapped R1/R2, not-a-FASTQ, missing aligner/caller binaries (real Kim), VCF without `#CHROM` (assembly step), VCF with a bad POS (real parser, engine exit 1), conflicting assembly, malformed QC payloads (worker refuses, nothing recorded), VCF for another sample (D-02) | both |
+| 5 | Retry / recovery | unchanged inputs: every Kim stage skipped on resume; changed R1, R2, reference (same mtime) or configuration: resume refused with the changed field named and the checkpoint left unchanged; `--no-resume` after a change recomputes; a run that failed at the engine resumes without re-running completed stages; worker: transient hang -> real timeout -> `bij_ai_timeout` -> real retry scheduler -> exactly one draft, failure kept; repaired input + operator requeue -> exactly one draft | both |
+| 6 | Multi-tenant isolation | tenant B reads tenant A's report, revision and sign-off state: the same 404 body as for a random id; A's patient, order and sample by B: the same 404 as for an absent id, and the audit row is `denied`, filed under B, carrying only the id B supplied and no details | platform module |
+| 7 | Audit | A's own reads are `success`; the pipeline writes (`sequencing_run_created`, `vcf_created`, `interpretation_created`) are `success` under A; no row of either tenant contains patient name, date of birth, indication, genomic content, VCF text or the password; B's rows contain none of A's identifiers except ids B itself supplied | platform module |
+
+## 4. Findings from writing these tests
+
+None of these is fixed here; each is either a documented limitation or a product decision.
+
+1. **The platform path does not gate on submitted run-level QC values.** With LIMS sample QC `passed`, a Kim sidecar reporting 20x
+   (below the 30x placeholder threshold) is accepted, recorded in the draft, and flagged `WARNING` by the report's QC rule. The hard
+   stop is the LIMS QC status. `qc_failed` as an outcome exists only in the opt-in negative-result pathway. Whether sub-threshold
+   run QC should block the clinical path is a product decision. `test_below_threshold_run_metrics_are_carried_and_flagged_but_the_platform_does_not_gate_on_them`
+   pins the current behaviour and says so; change it together with the decision.
+2. **The platform does not route zero-variant orders to the negative-result report** (already listed in `NEGATIVE_RESULT_REPORTS.md`,
+   decision 3): it raises `vcf_no_variants`. Asserted as current behaviour.
+3. **Reading a report is not audited** (`report_status_read` / `report_read` are `auditable=False`). A cross-tenant probe of a report
+   id therefore returns the unchanged 404 and leaves no audit row at all; only patient, order, consent, sample and user lookups carry
+   the `denied` outcome. The test asserts that no `success` row is written for the probe. Whether reads of reports should be audited
+   is a compliance decision.
+4. **Kim runs can never reach `no_variants_in_validated_scope`** while `bases_at_20x` is not computed (documented; asserted).
+5. **Bridge reference-version message versus manifest message.** Changing a reference file's content AND mtime is refused by the
+   older mtime stamp (`Reference version mismatch on resume`); changing content with the mtime preserved is refused by the manifest
+   hash (`reference_sha256`). Both refuse; the test fixes the mtime to exercise the manifest.
+6. No defect was found in production code by these tests.
+
+## 5. What requires a real hospital or laboratory environment (NOT done, NOT claimed)
+
+| Check | Why it cannot be automated here |
+|---|---|
+| Real sequencer FASTQ (real read names, adapters, base-quality profiles, index reads, multi-lane, gzip, hundreds of millions of reads) | only synthetic 400-pair files are used |
+| Real aligner and variant caller (bwa/minimap2, samtools, freebayes, bcftools): correct output, concordance, indels, structural variants, runtime | not installed; stand-ins used |
+| Real GPU model stack and live annotation services (HyenaDNA, Evo2, ESM2, RNA-FM, AlphaMissense, Ensembl, ClinVar, gnomAD, BLAST) in the same chain | not installed; the engine is a stand-in. `test_processing_real_engine.py` (opt-in, live network) is the only test that runs `geper/main.py` |
+| The full `GeperPipeline.run()` with `negative_result_report=True` | needs the model stack; `geper/tests/test_negative_result_orchestrator.py` must run in the full container/CI |
+| Accuracy of any interpretation, ACMG classification, report wording | no truth set; not in scope |
+| Clinical validation of the QC thresholds (30x, 90% at 20x, Q30 85%) and of the negative-result policy (reportable classes, VUS handling, callable regions) | the values are placeholders (`CONFIG.qc_report`); validation needs a study (`VALIDATION_STUDY_DESIGN.md`) |
+| `bases_at_20x` production | no producer exists in Kim |
+| Real LIMS: sample accessioning, QC status entry, order flow, result return | the LIMS is represented by fixture rows |
+| Real identity provider, MFA, session policy, SSO | passwords and the test authenticator only |
+| Real network and TLS: reverse proxy, certificates, origin guard behind the real proxy, cross-site behaviour, outage and failover | in-process client; no TLS terminator |
+| Real data volumes and concurrency: many simultaneous submissions, large VCFs, queue fairness under load, storage growth, retention | tiny files, one worker |
+| Container image, process hardening and restart behaviour on the real host | not built here |
+| Immutable object store, backup and restore, key custody ceremony | in-memory test double |
+| Human review workflow: interpreters and approvers signing real reports | not part of this chain test |
+
+## 6. Limitations of the simulation itself
+
+* Coverage is a single number derived from base counts over a 2 kb contig; it carries no information about per-region callability.
+* The stand-in caller reports the variants it is told to; a "valid sample with variants" proves the data path, not that the variants
+  would be called from the reads.
+* The engine stand-in's document is shaped by the real writer, so a change to that writer is caught, but the interpretation content
+  is a placeholder with no ACMG class.
+* The PostgreSQL used is disposable and has default privileges for the test owner; the production restricted roles
+  (`clinical_web`, `clinical_worker`, `clinical_auth`) are exercised by the separate bound-role suites, not here.

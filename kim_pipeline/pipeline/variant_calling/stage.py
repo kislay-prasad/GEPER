@@ -24,6 +24,7 @@ from shared.process_control import spawn_tracked, kill_process_tree_now
 from . import freebayes_runner
 from .filtering import FilterThresholds, apply_pass_filter
 from .tool_versions import stamp_tool_versions
+from .vcf_validation import read_fai_lengths, validate_caller_vcf
 
 logger = logging.getLogger("geper.pipeline.variant_calling.stage")
 
@@ -127,6 +128,11 @@ class VariantCallingStage:
             min_alternate_count=int(self._cfg.get("min_alternate_count", 2)),
         )
 
+        # The caller must have written a structurally valid, single-sample VCF for THIS sample against THIS reference. A zero-record
+        # VCF is valid; a missing/truncated/foreign-sample file raises here and the stage never reports completion.
+        contigs = read_fai_lengths(reference_fasta)
+        validate_caller_vcf(raw_vcf_path, sample_id, contigs, stage="variant_calling.freebayes")
+
         # FIX 2: bcftools norm — left-align and right-trim indels before annotation.
         # This ensures canonical indel representation so ClinVar, gnomAD, and PGx
         # matching work correctly on indels. Requires bcftools ≥ 1.10.
@@ -202,6 +208,7 @@ class VariantCallingStage:
         vcf_for_filtering = normalised_vcf_path if _norm_performed else raw_vcf_path
 
         filter_summary = apply_pass_filter(vcf_for_filtering, filtered_vcf_path, thresholds)
+        validate_caller_vcf(filtered_vcf_path, sample_id, contigs, stage="variant_calling.filter")
 
         # Versions of the tools that produced this VCF, into its own header
         # (the human's ruling, 2026-09-11) -- see tool_versions.py. A failure

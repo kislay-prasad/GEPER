@@ -1135,6 +1135,7 @@ class TestBcftoolsNormIntegration:
         argv list passed to the real `bcftools norm` subprocess call."""
         from pipeline.variant_calling.filtering import FilterSummary
         from pipeline.variant_calling.stage import VariantCallingStage
+        from tests import support_vcf
 
         captured: Dict = {}
 
@@ -1156,9 +1157,15 @@ class TestBcftoolsNormIntegration:
             patch(
                 "pipeline.variant_calling.stage.freebayes_runner.is_available", return_value=True
             ),
-            patch("pipeline.variant_calling.stage.freebayes_runner.run_freebayes"),
+            patch(
+                "pipeline.variant_calling.stage.freebayes_runner.run_freebayes",
+                side_effect=support_vcf.fake_run_freebayes,
+            ),
             patch("pipeline.variant_calling.stage.spawn_tracked", side_effect=_fake_spawn_tracked),
-            patch("pipeline.variant_calling.stage.apply_pass_filter", return_value=FilterSummary()),
+            patch(
+                "pipeline.variant_calling.stage.apply_pass_filter",
+                side_effect=support_vcf.fake_apply_pass_filter_factory(FilterSummary(), "TESTSAMPLE"),
+            ),
         ):
             stage = VariantCallingStage({"variant_calling": {"threads": 1}})
             stage.run(

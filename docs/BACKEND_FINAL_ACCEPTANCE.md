@@ -271,3 +271,42 @@ Dockerfile-related static tests 30 passed, 1 failed on the host only because num
 Evidence is in `docs/BACKEND_GAPS_CLOSURE.md` (exact counts per suite, defects found and fixed, open owner decisions) and `docs/E2E_VALIDATION.md` section 2a (real
 versus simulated components). Summary: GEPER CI-equivalent 6,541 passed / 0 failed / 11 skipped / 0 errors; Kim 1,467 / 0 / 5 / 0; clinical (PostgreSQL 16)
 6,763 / 0 / 2 / 0; ruff and mypy clean; the slim clinical image builds and passes its runtime checks. These are software tests, not clinical validation.
+
+## 12. Real-component closure round (branch `backend-gaps-closure`, local, not pushed)
+
+Starts from `001b14a3869c8c6b2f74c549f132f212ea993504`. Detail: `docs/FREEBAYES_PIN.md`, `docs/QC_BRIDGE_CONTRACT.md` (`bases_at_20x`), `docs/E2E_VALIDATION.md` section 2b,
+`docs/CLINICAL_CONFIGURATION_DECISIONS.md` (the owner-decision register D1-D6), `docs/TEST_ENVIRONMENT.md`.
+
+| Item | Result |
+|---|---|
+| Real FreeBayes 1.3.10 | built from the upstream source tarball, sha256 `f828738176b38987d40cd8180d68d77af90163384f4ed9a16bb05cfa2fdb5a71` (pinned in `scripts/build_freebayes.sh` and independently in the bioconda recipe); vendored vcflib; the binary is never committed. 19 real-caller/validator tests + 15 coverage tests pass |
+| VCF validation | Kim validates the caller's VCF (format, one sample equal to the run sample, contig/POS bounds); a zero-record VCF is valid, a missing/garbled/truncated/foreign-sample file fails the stage |
+| `bases_at_20x` | measured from the real BAM (`samtools depth -s -G 0x704 -q20 -Q20`), percent of non-N reference bases (or a validated BED), floored to 4 decimals; a failure is `error`, never a number; the bridge turns anything not found/finite/0-100/20x into `error`. No threshold is asserted as clinical |
+| Real engine in the worker | `geper/api/tests/test_e2e_real_engine.py`: worker + real Kim + the real `geper/main.py` (empty-result, no attestation, metric not_run, below threshold, failed analysis, and an opt-in variant-bearing run) |
+| Clinical configuration | technical mechanisms and fail-closed behaviour only; `scripts/clinical_config_status.py` lists every undecided value; no value is invented |
+| Test isolation fix | `bridge/tests/conftest.py` clears `E2E_REAL_ALIGNER`/`E2E_REAL_CALLER` before each test so stand-in tests cannot be flipped by an exported variable (12 tests failed in that configuration; found by the final verification, not by weakening anything) |
+
+Final verification (software tests on synthetic data; not clinical validation):
+
+| Run | passed | failed | skipped | errors |
+|---|---|---|---|---|
+| GEPER CI-equivalent (`geper/`, private PostgreSQL) | 6,567 | 0 | 12 | 0 |
+| Kim suite (real aligner/caller binaries on PATH) | 1,503 | 0 | 3 | 0 |
+| Clinical (PostgreSQL 16) | 6,763 | 0 | 2 | 0 |
+| `bridge/tests`, with and without `E2E_REAL_*=1` | 122 / 122 | 0 / 0 | 0 | 0 |
+| Real engine through the worker, `E2E_REAL_MODELS=1` | 6 | 0 | 0 | 0 |
+| Real FreeBayes + coverage tests | 34 | 0 | 0 | 0 |
+
+`ruff check` clean; `mypy --config-file mypy.ini` clean (14 files); `bandit -ll` on the changed sources clean; `pip-audit` on `clinical/requirements.lock`,
+`clinical/requirements-dev.lock` and `geper/requirements.constraints.txt` found no known vulnerabilities. The slim clinical image was rebuilt and
+`scripts/verify_slim_image.sh` passed against a private PostgreSQL 16 (non-root, no weights, offline render, QC gate, migrations to version 25 with verdict OK, `/healthz` 200, `/readyz` ready).
+
+Skips are environmental: blastn and the `build` package are not installed; the PostgreSQL log tests refuse to run as root; GPU/model-weight tests need hardware or opt-in; the GEPER CI-equivalent run keeps its 18 pinned deselects.
+
+Genuinely executed: minimap2, bwa, samtools, bcftools, FreeBayes 1.3.10, the coverage measurement, Kim's stages and its real dependency check, the bridge, the platform worker,
+the real `geper/main.py`, PostgreSQL 16, the slim image. Simulated: the reads (deterministic synthetic), LIMS, live evidence databases, IdP/TLS, a sequencer, GPUs;
+the older `geper/api/tests/test_e2e_fastq_to_report.py` still uses a stand-in aligner and engine (its docstring says so).
+FreeBayes accuracy was checked on synthetic SNVs only. The full (non-slim) Dockerfile still builds FreeBayes from the git tag and was not rebuilt here.
+
+**Acceptance.** The engineering criteria for this round are met. The backend is not cleared for clinical use: the QC thresholds, whether `bases_at_20x` is mandatory, caller-attestation
+evidence, reportable variant classes (including VUS-only), whether below-threshold blocks a LIMS-passed sample, and patient-portal read auditing are owner decisions (register D1-D6) and fail closed until decided.

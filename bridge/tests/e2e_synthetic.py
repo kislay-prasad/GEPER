@@ -11,7 +11,8 @@ WHAT IS SIMULATED HERE, AND NOTHING ELSE
   * `StandInAlignmentStage` replaces Kim's AlignmentStage (it needs bwa/minimap2 and samtools, which are not installed). It
     writes a placeholder file where the BAM would be and reports a mean depth COMPUTED from the FASTQ (bases / reference
     length), never a hard-coded number. It performs no alignment.
-  * `StandInVariantCallingStage` replaces Kim's VariantCallingStage (freebayes/bcftools, not installed). It emits the VCF
+  * `StandInVariantCallingStage` replaces Kim's VariantCallingStage unless E2E_REAL_CALLER=1 (freebayes + bcftools installed, see
+    docs/FREEBAYES_PIN.md); likewise the stand-in aligner is replaced by the real one with E2E_REAL_ALIGNER=1. It emits the VCF
     records a test asks for (REF taken from the synthetic reference) in the same header shape freebayes' output has: no
     `##assembly=` line. It calls no variants from reads.
   * `skip_dependency_check` replaces `assert_required_dependencies`, which would (correctly) refuse to start with the
@@ -40,6 +41,7 @@ ENV_RECORDS = "E2E_STANDIN_VCF_RECORDS"  # JSON: [pos, ...] on CONTIG (ALT = the
 ENV_FLAVOUR = "E2E_STANDIN_VCF_FLAVOUR"  # normal | no_chrom_header | bad_pos
 
 _BASES = "ACGT"
+_TRANSITION = {"A": "G", "G": "A", "C": "T", "T": "C"}
 _COMPLEMENT = str.maketrans("ACGT", "TGCA")
 
 
@@ -62,10 +64,26 @@ def write_reference(directory: Path, name: str = "ref.fasta") -> str:
     return str(path)
 
 
-def write_paired_fastq(directory: Path, n_pairs: int = 400, quality_char: str = "I", tag: str = "SIM") -> Tuple[str, str]:
-    """Paired FASTQ of `n_pairs` x READ_LEN reads drawn from the synthetic reference. `quality_char` is the Phred+33 character
+def sample_sequence(snv_positions: Sequence[int] = ()) -> str:
+    """The synthetic SAMPLE genome: the reference with a transition substituted at each 1-based position (homozygous
+    alternate: every read carries it). Empty = the sample equals the reference."""
+    seq = list(reference_sequence())
+    for pos in snv_positions:
+        seq[int(pos) - 1] = _TRANSITION[seq[int(pos) - 1]]
+    return "".join(seq)
+
+
+def write_paired_fastq(
+    directory: Path,
+    n_pairs: int = 400,
+    quality_char: str = "I",
+    tag: str = "SIM",
+    snv_positions: Sequence[int] = (),
+) -> Tuple[str, str]:
+    """Paired FASTQ of `n_pairs` x READ_LEN reads drawn from the synthetic sample (the reference, plus a transition at each
+    1-based `snv_positions`, which a REAL caller can then be asked to recover). `quality_char` is the Phred+33 character
     of every base ('I' = Q40, ':' = Q25, '+' = Q10). Deterministic: the same arguments give byte-identical files."""
-    seq = reference_sequence()
+    seq = sample_sequence(snv_positions)
     r1, r2 = Path(directory) / "sample_R1.fastq", Path(directory) / "sample_R2.fastq"
     qual = quality_char * READ_LEN
     with open(r1, "w") as f1, open(r2, "w") as f2:
@@ -76,9 +94,6 @@ def write_paired_fastq(directory: Path, n_pairs: int = 400, quality_char: str = 
             f1.write(f"@{tag}{i:05d}/1\n{fwd}\n+\n{qual}\n")
             f2.write(f"@{tag}{i:05d}/2\n{rev}\n+\n{qual}\n")
     return str(r1), str(r2)
-
-
-_TRANSITION = {"A": "G", "G": "A", "C": "T", "T": "C"}
 
 
 def vcf_records_env(positions: Optional[Sequence[int]]) -> dict:
@@ -182,21 +197,27 @@ class StandInVariantCallingStage:
         )
 
 
+ENV_REAL_CALLER = "E2E_REAL_CALLER"  # "1": keep Kim's REAL VariantCallingStage (freebayes + bcftools must be installed)
 ENV_REAL_ALIGNER = "E2E_REAL_ALIGNER"  # "1": keep Kim's REAL AlignmentStage (minimap2 + samtools must be installed)
 
 
 def install_kim_standins() -> None:
     """Replace, inside the REAL Kim runner module, only the two stages that need external binaries, and the startup tool check.
-    With E2E_REAL_ALIGNER=1 only the variant caller (freebayes, not installed here) is replaced: alignment, BAM sorting/indexing
-    and the coverage measurement then run for real."""
+    E2E_REAL_ALIGNER=1 keeps the real alignment, BAM sorting/indexing and coverage measurement; E2E_REAL_CALLER=1 keeps the real
+    FreeBayes variant-calling stage (and, with both set, Kim's real startup dependency check)."""
     import pipeline.orchestration.runner as runner_module
 
     if os.environ.get(ENV_REAL_ALIGNER) != "1":
         runner_module.AlignmentStage = StandInAlignmentStage
-    runner_module.VariantCallingStage = StandInVariantCallingStage
+    if os.environ.get(ENV_REAL_CALLER) != "1":
+        runner_module.VariantCallingStage = StandInVariantCallingStage
 
 
 def skip_dependency_check() -> None:
+    """Replace Kim's startup tool check, unless BOTH the real aligner and the real caller are requested: then the REAL check runs
+    (and refuses to start if a tool is missing), because nothing is being stood in for."""
+    if os.environ.get(ENV_REAL_ALIGNER) == "1" and os.environ.get(ENV_REAL_CALLER) == "1":
+        return
     import pipeline.utils.dependency_validator as dv
 
     dv.assert_required_dependencies = lambda **_kw: dv.DependencyReport()

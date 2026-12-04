@@ -134,6 +134,7 @@ class TestFreebayesRunnerLive:
             aligned_bam["bam_path"],
             aligned_bam["reference_fasta"],
             out_vcf,
+            sample_id="VCFIXTURE",
         )
         assert Path(out_vcf).exists()
         lines = [
@@ -143,7 +144,9 @@ class TestFreebayesRunnerLive:
 
     def test_full_stage_writes_both_outputs(self, aligned_bam, tmp_path):
         stage = VariantCallingStage({"variant_calling": {"threads": 1}})
-        result = stage.run(aligned_bam["bam_path"], aligned_bam["reference_fasta"], str(tmp_path))
+        result = stage.run(
+            aligned_bam["bam_path"], aligned_bam["reference_fasta"], str(tmp_path), sample_id="VCFIXTURE"
+        )
         assert Path(result.raw_vcf_path).name == "variants.vcf"
         assert Path(result.filtered_vcf_path).name == "filtered_variants.vcf"
         assert Path(result.raw_vcf_path).exists()

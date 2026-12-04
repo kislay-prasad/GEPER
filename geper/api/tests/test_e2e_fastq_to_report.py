@@ -237,7 +237,7 @@ THRESHOLDS = {
     "GEPER_QC_BASES_AT_20X_PASS_MIN": "90",
     "GEPER_QC_Q30_SCORE_PASS_MIN": "85",
 }
-# All three metrics measured (legacy flat shape, kept compatible). Kim itself can never supply bases_at_20x.
+# All three metrics measured (legacy flat shape, kept compatible). With the stand-in alignment used in this module Kim's sidecar has no bases_at_20x (the real measurement is in test_e2e_real_engine.py).
 GOOD_QC = {"mean_coverage_depth": 40.0, "bases_at_20x": 95.0, "q30_score": 90.0}
 
 

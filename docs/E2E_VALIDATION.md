@@ -57,18 +57,32 @@ torch, minimap2 and samtools.
 | Link | `bridge/tests/test_e2e_real_components.py` | `geper/tests/test_negative_result_subprocess.py` |
 |---|---|---|
 | Alignment | **REAL**: minimap2 + samtools (OS packages) through Kim's `AlignmentStage`; asserts 800/800-class mapping from the BAM and a coverage measured from it | n/a (VCF input) |
-| Variant caller | **SIMULATED**: freebayes is not installed (see below); zero records emitted | n/a (VCF input) |
+| Variant caller | **REAL**: FreeBayes 1.3.10 built from checksum-verified source (`docs/FREEBAYES_PIN.md`) + bcftools norm/filter + VCF validation, through Kim's `VariantCallingStage` and Kim's real startup dependency check | n/a (VCF input) |
 | Kim QC, checkpoint, bridge | **REAL** | n/a |
 | GEPER engine | **REAL** `geper/main.py` subprocess (`GeperPipeline`, VCF parser, negative-result builder, writers); the zero-record input needs no network and no model weights (all evidence sources and models disabled by environment flags) | **REAL** `geper/main.py` subprocess, no mocks |
-| Outcomes asserted | engine exit 4, `analysis_incomplete`, the ONLY reason `qc_not_assessed:bases_at_20x`, attestation derived from Kim's real checkpoint; default mode stays fail-closed | exit 0 scoped negative; failed QC (4); unresolved QC (no QC, missing metric, `not_run`, non-finite) (4); thresholds not configured (4); not attested (4); default mode (1); malformed VCF (garbage, no `#CHROM`, bad gzip magic, empty, truncated gzip) never a negative |
+| Outcomes asserted | all three QC metrics measured by real code (`bases_at_20x` 91.5, equal to an independent computation); exit 0 scoped negative with attestation derived from Kim's real checkpoint; `bases_at_20x` below a configured value (exit 4, `qc_failed`); a low-coverage sample (exit 4); default mode stays fail-closed | exit 0 scoped negative; failed QC (4); unresolved QC (no QC, missing metric, `not_run`, non-finite) (4); thresholds not configured (4); not attested (4); default mode (1); malformed VCF (garbage, no `#CHROM`, bad gzip magic, empty, truncated gzip) never a negative |
 
 The slim clinical image was built and exercised (`scripts/verify_slim_image.sh`): imports, `final_render_cli` rendering signed JSON + full + short
 PDFs offline from a REAL engine negative document (both PDFs contain the "not evidence that the person has no genetic condition" statement),
 `qc_gate` inside the image, bootstrap + migrations 1-25 + verify, `/healthz` and `/readyz` 200.
 
-**Cannot run here:** freebayes. It is not an OS package; a static binary exists as a GitHub release, but running a downloaded, unverified binary
-was blocked by this environment's policy and was not worked around. Variant calling therefore remains a labelled stand-in in every integration
-test, so no test says anything about variant-calling accuracy. Also absent: blastn, a LIMS, live evidence databases, model weights, a GPU.
+### 2b. The platform worker with the REAL engine (`geper/api/tests/test_e2e_real_engine.py`)
+
+No stand-in anywhere in this module. REAL: Kim (real aligner, real FreeBayes, real `bases_at_20x`), the bridge, the API, `SubmissionStore`, the
+`InterpretationWorker` (preflight, QC/consent/identity checks, `spawn_tracked` of `geper/main.py`, exit-code handling, output validation,
+persistence) against a real PostgreSQL, the clinical HTTP service, the audit log, and the real `geper/main.py` subprocess.
+
+| Case | Asserted |
+|---|---|
+| successful, empty result | real Kim sidecar (all three metrics `found`) + completion attested -> worker runs the real engine -> persisted DRAFT negative (`no_variants_in_validated_scope`, `run_complete`, attestation true, scoped statement), document passes `validate_engine_output`, engine outputs on disk, audit rows `success`, the engine judged the QC Kim measured (91.5) |
+| incomplete (no attestation) | exception `vcf_no_variants` kept, engine never run, nothing recorded |
+| incomplete (a metric `not_run`) | same |
+| below threshold | measured value under the configured minimum -> `qc_failed`, engine never run, nothing recorded |
+| failed analysis | a record the real parser refuses -> the engine's non-zero exit is surfaced (`... exit code ...`), nothing recorded, `engine_stderr.log` kept |
+| variant-bearing (opt-in `E2E_REAL_MODELS=1`: loads the model weights, ~2 min) | one injected SNV is called by real FreeBayes, the real engine interprets it, a DRAFT report with `variant_count` 1 is persisted; the interpretation content is not clinically meaningful (evidence sources off) |
+
+**Still not real here:** blastn, a LIMS (fixture rows), live evidence databases (switched off or unreachable), a GPU, a sequencer, an IdP, TLS.
+Variant calling is exercised on synthetic data only; nothing says anything about its accuracy on real genomes.
 
 ## 3. Scenario coverage
 
@@ -100,7 +114,7 @@ None of these is fixed here; each is either a documented limitation or a product
    id therefore returns the unchanged 404 and leaves no audit row at all; only patient, order, consent, sample and user lookups carry
    the `denied` outcome. The test asserts that no `success` row is written for the probe. Whether reads of reports should be audited
    is a compliance decision.
-4. **Kim runs can never reach `no_variants_in_validated_scope`** while `bases_at_20x` is not computed (documented; asserted, including through the platform and `run_combined(negative_result_report=True)`, which fails closed at exit 4 with `qc_not_assessed:bases_at_20x` as the only reason).
+4. **Kim now measures `bases_at_20x`** from the BAM (`docs/QC_BRIDGE_CONTRACT.md`), so a real Kim run CAN reach `no_variants_in_validated_scope` when every metric meets an explicitly configured threshold (asserted through the real bridge and the real worker). A Kim checkpoint without a measurement record (stand-in alignment, older checkpoint) still yields `not_run` and fails closed at exit 4 with `qc_not_assessed:bases_at_20x`; the stand-in-based tests below assert exactly that.
 5. **Bridge reference-version message versus manifest message.** Changing a reference file's content AND mtime is refused by the
    older mtime stamp (`Reference version mismatch on resume`); changing content with the mtime preserved is refused by the manifest
    hash (`reference_sha256`). Both refuse; the test fixes the mtime to exercise the manifest.
@@ -111,12 +125,12 @@ None of these is fixed here; each is either a documented limitation or a product
 | Check | Why it cannot be automated here |
 |---|---|
 | Real sequencer FASTQ (real read names, adapters, base-quality profiles, index reads, multi-lane, gzip, hundreds of millions of reads) | only synthetic 400-pair files are used |
-| Real aligner and variant caller (bwa/minimap2, samtools, freebayes, bcftools): correct output, concordance, indels, structural variants, runtime | not installed; stand-ins used |
+| Accuracy of the aligner and variant caller on real data (concordance against a truth set, indels, structural variants, runtime) | the tools now RUN for real on synthetic data (`docs/FREEBAYES_PIN.md`); only synthetic SNVs are checked, never real genomes |
 | Real GPU model stack and live annotation services (HyenaDNA, Evo2, ESM2, RNA-FM, AlphaMissense, Ensembl, ClinVar, gnomAD, BLAST) in the same chain | not installed; the engine is a stand-in. `test_processing_real_engine.py` (opt-in, live network) is the only test that runs `geper/main.py` |
-| The real engine's negative path inside the platform subprocess | the platform module uses the engine stand-in; `geper/main.py` itself is exercised in-process by `test_negative_result_cli.py` (full venv only), never as the worker's subprocess against live services |
+| The real engine against live services inside the worker | the worker now runs the real `geper/main.py` (section 2b) but with evidence sources off or unreachable, never against live ClinVar/gnomAD/Ensembl |
 | Accuracy of any interpretation, ACMG classification, report wording | no truth set; not in scope |
 | Clinical approval of the QC thresholds (mean depth, bases at 20x, Q30) and of the negative-result policy (reportable classes, VUS handling, callable regions) | gating uses ONLY explicitly configured thresholds; the placeholders (30 / 90 / 85) are display defaults, not approved; validation needs a study (`VALIDATION_STUDY_DESIGN.md`) |
-| `bases_at_20x` production | no producer exists in Kim |
+| Clinical definition of `bases_at_20x` (target, MAPQ/BQ floors) | measured from the BAM with documented defaults (`docs/QC_BRIDGE_CONTRACT.md`); the definition is for the clinical owner to approve (`docs/CLINICAL_CONFIGURATION_DECISIONS.md` D2) |
 | Real LIMS: sample accessioning, QC status entry, order flow, result return | the LIMS is represented by fixture rows |
 | Real identity provider, MFA, session policy, SSO | passwords and the test authenticator only |
 | Real network and TLS: reverse proxy, certificates, origin guard behind the real proxy, cross-site behaviour, outage and failover | in-process client; no TLS terminator |

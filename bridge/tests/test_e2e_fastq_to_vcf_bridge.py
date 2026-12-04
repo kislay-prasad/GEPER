@@ -179,7 +179,7 @@ def _doc(world, vcf, qc, attested=True):
 
 def test_opt_in_run_combined_derives_the_attestation_from_kims_checkpoint_and_stops_at_the_engines_exit_4(world, monkeypatch):
     """`run_combined(negative_result_report=True)` passes `--negative-result-report` and, because Kim's checkpoint records the
-    variant_calling stage as completed with an output, `--variant-caller-completed`. Kim cannot supply bases_at_20x, so the
+    variant_calling stage as completed with an output, `--variant-caller-completed`. This module uses the stand-in alignment, which measures nothing, so Kim's checkpoint has no bases_at_20x measurement record and the
     engine (stand-in shell around the REAL negative-result builder) writes an audit document and exits 4: the bridge fails
     closed at stage `geper`, and the audit document says exactly why (QC, not attestation)."""
     from bridge.combined_pipeline import variant_caller_completed_from_kim_checkpoint
@@ -193,7 +193,7 @@ def test_opt_in_run_combined_derives_the_attestation_from_kims_checkpoint_and_st
     neg = audit["negative_result"]
     assert neg["outcome"] == nr.ANALYSIS_INCOMPLETE and audit["run_complete"] is False
     assert neg["analysis"]["variant_caller_completion_attested"] is True  # derived from the checkpoint
-    assert neg["reasons"] == ["qc_not_assessed:bases_at_20x"]  # the ONLY blocker is the metric Kim never computes
+    assert neg["reasons"] == ["qc_not_assessed:bases_at_20x"]  # the ONLY blocker is the metric the stand-in alignment never measured
 
 
 def test_without_explicit_thresholds_no_negative_is_possible_even_with_all_three_metrics(world, monkeypatch):
@@ -208,7 +208,7 @@ def test_without_explicit_thresholds_no_negative_is_possible_even_with_all_three
 
 
 def test_kim_produced_qc_can_never_give_a_clean_negative_while_bases_at_20x_is_not_computed(world, monkeypatch):
-    """Documented consequence (docs/NEGATIVE_RESULT_REPORTS.md, docs/QC_BRIDGE_CONTRACT.md): Kim has no bases_at_20x
+    """Documented consequence (docs/NEGATIVE_RESULT_REPORTS.md, docs/QC_BRIDGE_CONTRACT.md): With the stand-in alignment there is no bases_at_20x
     computation, so even with coverage and Q30 measured and passing and the caller attested, the outcome is analysis_incomplete."""
     vcf = _negative_inputs(world, monkeypatch)
     qc = world.sidecar()

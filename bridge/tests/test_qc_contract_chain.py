@@ -61,7 +61,7 @@ def test_rich_payload_is_identical_through_every_consumer(tmp_path):
 
 
 def test_kim_runs_can_never_be_a_clean_negative_while_bases_at_20x_is_not_computed(tmp_path):
-    """Documented consequence: Kim has no bases_at_20x computation, so the QC judgement is 'not_assessed', never 'pass'."""
+    """Documented consequence: with the stand-in alignment (no measurement record) bases_at_20x is not_run, so the QC judgement is 'not_assessed', never 'pass'."""
     produced, _, _ = chain(checkpoint(), tmp_path)
     qc = nr.evaluate_qc(produced)
     assert qc["overall"] == "not_assessed" and qc["not_assessed"] == ["bases_at_20x"]

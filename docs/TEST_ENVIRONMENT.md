@@ -62,11 +62,14 @@ others run with weights disabled or replayed from recorded fixtures). Skips are 
 
 ## 5. Real tools, Docker and security checks used for the closure runs
 
-* Kim's real aligner path needs `minimap2` and `samtools` (`apt-get install minimap2 samtools bcftools`). `freebayes` has no OS package; without it the Kim
-  variant-calling tests skip and the variant caller stays a labelled stand-in in the integration tests.
+* Kim's real aligner path needs `minimap2` and `samtools` (`apt-get install minimap2 samtools bcftools bwa`). `freebayes` has no OS package: build the pinned,
+  checksum-verified release with `scripts/build_freebayes.sh <prefix>` (`docs/FREEBAYES_PIN.md`; needs `meson ninja-build libhts-dev libwfa2-dev libsimde-dev
+  liblzma-dev zlib1g-dev`) and put `<prefix>/bin` on `PATH`. Without it the real-caller tests skip with a reason (`kim_pipeline/tests/test_freebayes_real.py`,
+  `bridge/tests/test_e2e_real_components.py`, `geper/api/tests/test_e2e_real_engine.py`); no other caller is ever substituted.
 * Docker: `dockerd` was started inside the sandbox; the slim image builds with `docker build -f clinical/Dockerfile.slim -t geper-clinical:slim .`. Where an egress
   proxy re-signs TLS, `pip` inside the build needs that proxy's CA (do this in a throwaway copy of the Dockerfile, never in the repository file). Then
   `scripts/verify_slim_image.sh geper-clinical:slim <geper_results.json>` (set `PG_DSN_BASE` for the database-startup step).
+* The variant-bearing worker test (`geper/api/tests/test_e2e_real_engine.py`) loads the model weights from the local cache and is opt-in: `E2E_REAL_MODELS=1`.
 * Real-engine subprocess tests: `geper/tests/test_negative_result_subprocess.py`; real-aligner integration: `bridge/tests/test_e2e_real_components.py`. Both skip with a
   reason on a host without torch (and minimap2/samtools).
 * Security: `bandit -ll` on the changed sources, `pip-audit -r clinical/requirements.lock`, `pip-audit --path <venv>/site-packages` for the resolved model stack.

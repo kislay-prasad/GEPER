@@ -34,6 +34,7 @@ Design constraints (deliberate, do not "fix"):
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 import sys
@@ -170,18 +171,44 @@ class CombinedPipelineResult:
 # docstring's "no annotation/ACMG/... logic is copied or reimplemented
 # here" -- this is schema/unit translation, not evidence logic).
 
-# kim_pipeline has no coverage-breadth (>=Nx) computation anywhere --
-# confirmed by tracing pipeline/alignment/bam_utils.py (samtools
-# coverage's own "coverage" column is "% positions with depth>0", a
-# different question) and grepping for mosdepth/genomecov/20x, all
-# empty. This is a permanent NOT_RUN, not a TODO -- see
-# ROUND_CANDIDATES.md for the decision this round deliberately did not
-# make (add the step, or drop the row).
+# bases_at_20x is MEASURED by kim_pipeline/pipeline/alignment/coverage_breadth.py from the real BAM (percent of non-N reference
+# bases, or of a configured target BED, at depth >= 20; definition in docs/QC_BRIDGE_CONTRACT.md) and recorded in the checkpoint as
+# alignment.metrics.coverage_breadth. This module only TRANSLATES that record. A checkpoint with no such record (written by an older
+# Kim, or alignment never attempted it) is "not_run"; a record that is an error, malformed, non-finite, out of 0-100, or whose
+# depth is not 20 is "error". A value is never inferred from mean depth or any other field.
 _BASES_AT_20X_NOT_RUN_REASON = (
-    "kim_pipeline does not currently compute bases-at->=20x coverage breadth for any sample -- no "
-    "'samtools depth -a' threshold count or 'mosdepth --thresholds 20' step exists in "
-    "pipeline/alignment/ (see ROUND_CANDIDATES.md)."
+    "the checkpoint carries no alignment.metrics.coverage_breadth record: bases_at_20x was never measured for this sample "
+    "(checkpoint written before the measurement existed, or the alignment stage did not attempt it)."
 )
+
+
+def _bases_at_20x_from_checkpoint(checkpoint: Dict[str, Any], completed: set) -> Dict[str, Any]:
+    if "alignment" not in completed:
+        return {
+            "status": "error",
+            "value": None,
+            "reason": "kim_pipeline's alignment stage did not complete this run, so bases_at_20x could not be measured.",
+        }
+    record = ((checkpoint.get("alignment") or {}).get("metrics") or {}).get("coverage_breadth")
+    if record is None:
+        return {"status": "not_run", "value": None, "reason": _BASES_AT_20X_NOT_RUN_REASON}
+
+    def bad(why: str) -> Dict[str, Any]:
+        return {"status": "error", "value": None, "reason": f"coverage_breadth record unusable: {why}"}
+
+    if not isinstance(record, dict):
+        return bad("not an object")
+    if record.get("status") != "found":
+        return bad(f"measurement did not succeed ({record.get('reason') or 'no reason recorded'})")
+    value = record.get("value")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        return bad("value is not a finite number")
+    if not 0.0 <= float(value) <= 100.0:
+        return bad(f"value {value} is outside 0-100 percent")
+    depth = record.get("min_depth")
+    if isinstance(depth, bool) or depth != 20:
+        return bad(f"measured at depth >= {depth!r}, not 20")
+    return {"status": "found", "value": float(value), "reason": None}
 
 
 def qc_metrics_from_kim_checkpoint(checkpoint: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
@@ -268,8 +295,8 @@ def qc_metrics_from_kim_checkpoint(checkpoint: Dict[str, Any]) -> Dict[str, Dict
                 "reason": "kim_pipeline's QC stage completed but checkpoint['qc_r1'] carried no usable q30_fraction.",
             }
 
-    # -- bases_at_20x: no computation exists anywhere in kim_pipeline ---
-    metrics["bases_at_20x"] = {"status": "not_run", "value": None, "reason": _BASES_AT_20X_NOT_RUN_REASON}
+    # -- bases_at_20x: measured from the BAM by the alignment stage ------
+    metrics["bases_at_20x"] = _bases_at_20x_from_checkpoint(checkpoint, completed)
 
     return metrics
 

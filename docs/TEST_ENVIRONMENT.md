@@ -1,0 +1,61 @@
+# Reproducible, isolated test environment
+
+Nothing here is clinical validation. It only makes the software test runs repeatable and keeps concurrent
+runners from corrupting each other.
+
+## 1. Isolation rule (read first)
+
+The clinical database fixtures **drop schemas**. One PostgreSQL cluster must therefore never be shared by two runners
+(two agents, two worktrees, a developer and a runner). Give every runner its own cluster and port:
+
+```bash
+eval "$(scripts/private_test_pg.sh start my-runner)"   # exports CLINICAL_TEST_DSN (+ DISPOSABLE/REQUIRE flags)
+# ... run tests ...
+scripts/private_test_pg.sh stop my-runner
+```
+
+The port is derived from the runner name (override with `GEPER_TEST_PG_PORT`); data lives under
+`/tmp/geper_test_pg/<runner>` (never in the repo). Never point `CLINICAL_TEST_DSN` at a database that holds data.
+
+Also: agent git worktrees under `.claude/worktrees/` hold full copies of the test tree. Source-scanning guard tests
+(`test_ops_n07_ci_and_image_pins.py::test_every_tests_directory_in_the_repository_is_run_by_a_workflow_command`,
+the clinical structural guards) count those copies and fail. **Remove or merge worktrees before a full run.**
+
+## 2. Python environments
+
+| Purpose | Python | Install |
+|---|---|---|
+| GEPER + API + bridge tests (CI-equivalent) | 3.12 (CI uses the version in `.github/workflows`) | CPU torch first, then the pinned requirements |
+| Kim pipeline tests | same | `kim_pipeline/requirements*.txt` |
+| Clinical tests | same | `clinical/requirements.txt` + `bcrypt` |
+
+```bash
+python3.12 -m venv .venv-geper && . .venv-geper/bin/activate
+pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1 torchvision==0.22.1 torchaudio==2.7.1
+pip install -c geper/requirements.constraints.txt -r geper/requirements.txt
+pip install bcrypt pytest   # plus the CI-pinned test extras
+```
+
+`huggingface_hub` and `transformers` come in through `geper/requirements.txt`; without them the model-plugin
+tests (`test_model_capability.py` plugin-integration cases, `test_negative_result_orchestrator.py`) skip or fail on a
+light host. The whole model stack runs on CPU only; no GPU is needed or exercised.
+
+## 3. Running the suites (package roots conflict, run separately)
+
+```bash
+# GEPER + API + bridge (the CI geper job; keep the pinned --deselect list from the workflow)
+cd geper && GEPER_DEV_INSECURE=1 python -m pytest -c pytest.ini tests/ api/tests/ ../bridge/tests -rs
+
+# Kim pipeline (its own root, because both trees define a top-level `pipeline` package)
+cd kim_pipeline && PYTHONPATH=kim_pipeline python -m pytest tests -rs
+
+# Clinical platform (needs the private PostgreSQL above)
+python -m pytest clinical/tests -rs
+```
+
+Lint/type: `ruff check .` (CI pins ruff 0.16.1), `mypy --config-file mypy.ini`.
+
+## 4. What the environment cannot show
+
+No GPU, no docker image build, no live NCBI/Ensembl/gnomAD/UniProt access, no model weights (the C3 driver and
+others run with weights disabled or replayed from recorded fixtures). Skips are reported, never hidden: use `-rs`.

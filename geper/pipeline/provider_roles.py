@@ -207,6 +207,15 @@ PROVIDER_ROLES: Tuple[ProviderRecord, ...] = (
     ),
     ProviderRecord("mmsplice", None, None, frozenset({_E, _R, _B})),
     ProviderRecord("spliceformer", None, None, frozenset({_E, _R})),
+    ProviderRecord(
+        "mtdna_population",
+        None,
+        None,
+        frozenset({_E, _R}),
+        "mtDNA gnomAD-mt population evidence from the integrity-checked local snapshot "
+        "(pipeline/mtdna/population.py); supplied by the orchestrator only for chrM variants, "
+        "read by _mtdna_population_criteria; population evidence only, never sufficient for pathogenicity",
+    ),
     ProviderRecord("splicebert", None, None, frozenset({_E, _R})),
 )
 

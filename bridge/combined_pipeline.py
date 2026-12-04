@@ -34,13 +34,14 @@ Design constraints (deliberate, do not "fix"):
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from bridge.assembly_identity import (
     AssemblyIdentityError,
@@ -48,6 +49,8 @@ from bridge.assembly_identity import (
     resolve_assembly_identity,
     write_identity_record,
 )
+
+logger = logging.getLogger("bridge.combined_pipeline")
 
 
 def _abs(path: Optional[str]) -> Optional[str]:
@@ -301,22 +304,63 @@ def qc_metrics_from_kim_checkpoint(checkpoint: Dict[str, Any]) -> Dict[str, Dict
     return metrics
 
 
-def variant_caller_completed_from_kim_checkpoint(checkpoint: Dict[str, Any]) -> bool:
-    """The ATTESTATION that Kim's variant caller ran to completion for this sample, derived from Kim's own checkpoint and
-    nothing else: True only when `variant_calling` is in `completed_stages` AND the checkpoint records a non-empty
-    `variant_calling.filtered_vcf_path`. Anything else -- a missing/garbled checkpoint, a stage that did not complete, a
-    resumed run with no recorded output -- is False (not attested; fail closed). Pure function, no I/O.
+def caller_manifest_for_geper(
+    kim_output_dir: str,
+    sample_id: str,
+    reference_fasta: str,
+    kim_vcf: str,
+    geper_vcf: str,
+    assembly: Optional[str],
+) -> Tuple[Optional[str], List[str]]:
+    """The validated caller-completion MANIFEST for the VCF GEPER will read, or ``(None, reasons)``.
 
-    This attests that the caller finished and produced its output file. It says nothing about callability of any region;
-    that limitation is stated on every negative-result report (docs/NEGATIVE_RESULT_REPORTS.md)."""
-    if not isinstance(checkpoint, dict):
-        return False
+    Replaces the old boolean attestation derived from "the stage name is in the checkpoint" (a claim that no file backed). Kim's
+    variant-calling stage writes ``caller_manifest.json`` next to its VCF (shared/caller_manifest.py); this checks it against the
+    files and the run -- sample, Kim's own run id from its checkpoint, the reference FASTA, the VCF's checksum, size, record count and
+    header sample -- and only then DERIVES a manifest for `geper_vcf` (the copy that declares ``##assembly``), embedding the verified
+    upstream unchanged. Anything else -- no manifest, a manifest of another run/sample/reference, an edited file -- returns None with
+    the reason codes, and the negative-result pathway then refuses (fail closed). Never raises for a bad manifest."""
+    from shared import caller_manifest as cm
+
+    checkpoint = _read_kim_checkpoint(kim_output_dir, sample_id)
+    vc = checkpoint.get("variant_calling") if isinstance(checkpoint.get("variant_calling"), dict) else {}
+    recorded = vc.get("caller_manifest_path") if isinstance(vc, dict) else None
     completed = checkpoint.get("completed_stages")
     if not isinstance(completed, (list, tuple, set)) or "variant_calling" not in completed:
-        return False
-    vc = checkpoint.get("variant_calling")
-    path = vc.get("filtered_vcf_path") if isinstance(vc, dict) else None
-    return isinstance(path, str) and bool(path.strip())
+        return None, ["variant_calling_stage_not_completed"]
+    candidates = [recorded] if isinstance(recorded, str) and recorded else []
+    candidates.append(str(Path(kim_vcf).with_name(cm.MANIFEST_FILENAME)))
+    manifest = None
+    for cand in candidates:
+        manifest = cm.load_manifest(cand)
+        if manifest is not None:
+            break
+    verdict = cm.validate_manifest(
+        manifest,
+        vcf_path=kim_vcf,
+        expected_sample_id=sample_id,
+        expected_run_id=checkpoint.get("run_id") if isinstance(checkpoint.get("run_id"), str) else None,
+        reference_fasta=reference_fasta,
+    )
+    if not isinstance(checkpoint.get("run_id"), str):
+        return None, ["kim_run_id_missing_from_checkpoint"] + list(verdict.reasons)
+    if not verdict.valid or manifest is None:
+        return None, list(verdict.reasons)
+    derived = cm.derive_manifest(
+        manifest, geper_vcf, derivation="declare_vcf_assembly", produced_by="bridge.combined_pipeline", assembly=assembly
+    )
+    derived_verdict = cm.validate_manifest(
+        derived,
+        vcf_path=geper_vcf,
+        expected_sample_id=sample_id,
+        expected_run_id=checkpoint["run_id"],
+        reference_fasta=reference_fasta,
+        expected_assembly=assembly,
+    )
+    if not derived_verdict.valid:
+        return None, [f"derived_manifest:{r}" for r in derived_verdict.reasons]
+    out = cm.write_manifest(derived, str(Path(geper_vcf).with_name("caller_manifest.derived.json")))
+    return out, []
 
 
 def _read_kim_checkpoint(kim_output_dir: str, sample_id: str) -> Dict[str, Any]:
@@ -505,7 +549,7 @@ def run_geper_vcf_to_report(
     qc_metrics_json: Optional[str] = None,
     extra_args: Optional[List[str]] = None,
     negative_result_report: bool = False,
-    variant_caller_completed: bool = False,
+    caller_manifest: Optional[str] = None,
 ) -> Dict[str, str]:
     """Run GEPER's own `main.py --vcf ...` entry point in a subprocess.
 
@@ -563,11 +607,11 @@ def run_geper_vcf_to_report(
     if qc_metrics_json:
         cmd += ["--qc-metrics-json", qc_metrics_json]
     if negative_result_report:
-        # Opt-in negative-result pathway (docs/NEGATIVE_RESULT_REPORTS.md). The completion attestation is passed only when the
-        # caller derived it (variant_caller_completed_from_kim_checkpoint); absence = not attested = fail closed.
+        # Opt-in negative-result pathway (docs/NEGATIVE_RESULT_REPORTS.md). Completion evidence is the validated caller MANIFEST
+        # (caller_manifest_for_geper); no manifest = not attested = fail closed. The engine re-validates it against the VCF.
         cmd += ["--negative-result-report"]
-        if variant_caller_completed:
-            cmd += ["--variant-caller-completed"]
+        if caller_manifest:
+            cmd += ["--caller-manifest", caller_manifest]
     if extra_args:
         cmd += list(extra_args)
 
@@ -677,6 +721,14 @@ def run_combined(
         result.assembly = identity.build
         resolved_assembly = identity.build
 
+        caller_manifest_path: Optional[str] = None
+        if negative_result_report:
+            caller_manifest_path, manifest_reasons = caller_manifest_for_geper(
+                kim_output_dir, sample_id, _abs(reference_fasta), filtered_vcf, geper_vcf, identity.build
+            )
+            if caller_manifest_path is None:
+                logger.warning("caller manifest not accepted (%s); the negative-result pathway will not be taken", ", ".join(manifest_reasons))
+
         geper_out = run_geper_vcf_to_report(
             vcf_path=geper_vcf,
             output_dir=geper_output_dir,
@@ -694,11 +746,9 @@ def run_combined(
             phenotype_file=phenotype_file,
             qc_metrics_json=qc_metrics_json,
             negative_result_report=negative_result_report,
-            # Derived from Kim's own checkpoint; only consulted when the negative-result pathway is requested.
-            variant_caller_completed=(
-                negative_result_report
-                and variant_caller_completed_from_kim_checkpoint(_read_kim_checkpoint(kim_output_dir, sample_id))
-            ),
+            # Only consulted when the negative-result pathway is requested; a manifest that does not validate is withheld and
+            # the engine then refuses the negative statement (the reasons are logged here for the operator).
+            caller_manifest=caller_manifest_path,
         )
         result.geper_results_json = geper_out["geper_results_json"]
         result.geper_report_md = geper_out["geper_report_md"]

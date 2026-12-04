@@ -6,7 +6,7 @@ Scope: the six remaining backend gaps after PR #53/#54. Backend only. No clinica
 |---|---|---|---|
 | 1 | mtDNA interpretation | gnomAD-mt population evidence (separate from nuclear gnomAD); McCormick 2020 PM2_Supporting/BA1/BS1; heteroplasmy context; integrity-checked snapshot (never committed) | `docs/MTDNA_EVIDENCE.md`, `geper/tests/test_mtdna_population_evidence.py` (40) |
 | 2 | Model execution | `pipeline/models/capability.py`: hardware/dependency detection with real reasons; no silent substitution; OOM reported as failed (attempted); CPU opt-in for Enformer/Borzoi (**behaviour change**) | `geper/MODEL_HARDWARE_REQUIREMENTS.md`, `geper/tests/test_model_capability.py` |
-| 3 | Negative results | `report/negative_result.py`; four distinct outcomes; opt-in via `GeperPipeline(negative_result_report=True, variant_caller_completed=...)`; default stays fail-closed | `docs/NEGATIVE_RESULT_REPORTS.md`, 23 + 4 tests |
+| 3 | Negative results | `report/negative_result.py`; four distinct outcomes; opt-in via `GeperPipeline(negative_result_report=True, caller_attestation=<validated caller manifest>)`; default stays fail-closed | `docs/NEGATIVE_RESULT_REPORTS.md`, 23 + 4 tests |
 | 4 | Checkpoint integrity | Kim hashes paired FASTQ/reference/config; resume refused on any change; R1/R2 identity/order validated | `docs/BACKEND_FINAL_ACCEPTANCE.md` 4.4, `kim_pipeline/tests/test_checkpoint_input_integrity.py` (17) |
 | 5 | Audit semantics | cross-tenant by-id lookups returning nothing and failed logins are `denied` (was `success`); HTTP answers unchanged; no migration (outcome is free text) | `clinical/tests/test_audit_outcome_refused_lookups.py` |
 | 6 | QC + E2E | QC contract chain test; non-finite `found` QC value now refused; automated FASTQ->report E2E on simulated data | `docs/E2E_VALIDATION.md`, `bridge/tests/test_qc_contract_chain.py`, `bridge/tests/test_e2e_fastq_to_vcf_bridge.py`, `geper/api/tests/test_e2e_fastq_to_report.py` |
@@ -55,7 +55,7 @@ duplicate files; one clinical run aborted at start because its database did not 
 
 1. **QC thresholds** (`GEPER_QC_MEAN_COVERAGE_DEPTH_PASS_MIN`, `GEPER_QC_BASES_AT_20X_PASS_MIN`, `GEPER_QC_Q30_SCORE_PASS_MIN`): placeholders 30 / 90 / 85 are display-only and never gate; until all three are explicitly configured and approved, no negative report can be produced and variant runs show "QC unresolved".
 2. How Kim-produced runs satisfy `bases_at_20x` (Kim reports `not_run`, so a Kim-only run exits 4 / `analysis_incomplete`).
-3. Whether the submitter's `variant_caller_completed` attestation suffices or a caller log/manifest is required.
+3. ~~Whether the submitter's boolean attestation suffices~~ **Superseded:** the boolean was removed and a validated, versioned caller manifest is required (`docs/CALLER_MANIFEST.md`); whether it must be cryptographically signed remains open (compliance/security).
 4. Reportable classes (P, LP, VUS) and whether a VUS-only run counts as negative; the limitations/scope wording of the negative report is clinical text.
 5. Scope of the contradiction rule (a measurement below a configured threshold blocks both pathways even if LIMS says passed): confirm intended.
 6. Report-read auditing: **implemented** (see section below). Open: patient-portal report reads are still unaudited (pending the patient-access ruling); `final_report_read` marks an own-org report without a stored final record as `denied`; row volume (one narrow row per read, `audit_log` is append-only and retention-exempt; partitioning would be a migration).
@@ -100,3 +100,19 @@ Owner decision (binding): report reads are audited, both the successful ones and
 ## Real-component closure round
 
 See `docs/BACKEND_FINAL_ACCEPTANCE.md` section 12 for the counts and the executed-versus-simulated statement of this round (real FreeBayes, measured `bases_at_20x`, the real engine through the worker, the clinical decision register).
+
+## Final closure round (D1-D6, section-7 pipeline gaps)
+
+Detail and verdicts: `docs/BACKEND_FINAL_ACCEPTANCE.md` section 13; decisions: `docs/FOUNDER_ENGINEERING_DECISIONS.md`.
+
+Section-7 pipeline gaps, with what pins each:
+
+| Gap | Pinned by |
+|---|---|
+| FreeBayes pin, checksum, version | `docs/FREEBAYES_PIN.md`, `scripts/build_freebayes.sh`; the manifest records the caller version and binary hash |
+| SNV and indel calling, determinism | `kim_pipeline/tests/test_freebayes_real.py` (deletion and insertion called as indels; two runs give identical VCF records) |
+| FASTQ validation | `kim_pipeline/tests/test_fastq_validator.py` |
+| `bases_at_20x` against an independent computation | `kim_pipeline/tests/test_coverage_breadth.py` |
+| Checkpoint integrity, interrupted and resumed runs | `kim_pipeline/tests/test_checkpoint_input_integrity.py`, `test_stab_job01_checkpoint_input_binding.py`, `test_report_generated_vs_resume_moment.py`; a resumed run keeps its run id and the manifest it wrote (`bridge/tests/test_e2e_fastq_to_vcf_bridge.py`) |
+| Evidence-provider and model states (unavailable, partial, skipped, failed; never benign; no silent substitution) | the existing run-status / service-health suites (`geper/tests/test_service_health*.py`, `test_ai_model_orchestration.py`, `test_ba1_stand_alone_handling.py`); a degraded run is `analysis_incomplete` in the new classification. Not re-implemented here. No GPU result is claimed |
+| Worker paths: successful, empty, VUS-only, incomplete, QC-failed, crashed | success, empty-result, QC-failed, incomplete, retry after an engine hang and operator requeue: `geper/api/tests/test_e2e_fastq_to_report.py`; VUS-only: the classification and worker refusal are unit-tested (`test_findings_classification.py`), but there is **no worker end-to-end test with a real VUS call** |

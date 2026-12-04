@@ -126,7 +126,7 @@ above exercised the claim-side fail-closed path, not a counted-exception retry.
 | Quality length != sequence length | `Quality length (140) != sequence length (150)`; exit 1 |
 | Too few reads | QC failure, exit 1 |
 | Zero-variant VCF through the bridge | `GEPER pipeline aborted: ... contained no usable variant records.`; exit 1 |
-| Zero-variant VCF through the API | **superseded by the owner decision (docs/NEGATIVE_RESULT_REPORTS.md):** `vcf_no_variants` is kept unless QC (explicitly configured thresholds) and `variant_caller_completed` are established, in which case a negative-result DRAFT is recorded |
+| Zero-variant VCF through the API | **superseded by the owner decision (docs/NEGATIVE_RESULT_REPORTS.md):** `vcf_no_variants` is kept unless QC (explicitly configured thresholds) and a validated caller manifest (`docs/CALLER_MANIFEST.md`) are established, in which case a negative-result DRAFT is recorded |
 | Wrong `qc_metrics` shape through the API | worker refused (`qc_metrics['mean_coverage_depth'] must be a real number`), exception recorded |
 
 **Note on the empty VCF (superseded):** the product owner has since decided that a valid zero-variant sample is routed to the negative-result pathway when QC and
@@ -310,3 +310,52 @@ FreeBayes accuracy was checked on synthetic SNVs only. The full (non-slim) Docke
 
 **Acceptance.** The engineering criteria for this round are met. The backend is not cleared for clinical use: the QC thresholds, whether `bases_at_20x` is mandatory, caller-attestation
 evidence, reportable variant classes (including VUS-only), whether below-threshold blocks a LIMS-passed sample, and patient-portal read auditing are owner decisions (register D1-D6) and fail closed until decided.
+
+## 13. Final backend engineering closure (branch `backend-gaps-closure`, on top of 034cc47, local, not pushed)
+
+Scope: the six decisions D1-D6 of the closure brief and the section-7 pipeline gaps. Decision status and approvals: `docs/FOUNDER_ENGINEERING_DECISIONS.md` (nothing in it is marked approved because it is implemented). Security review: `docs/BACKEND_SECURITY_REVIEW.md`. Caller manifest: `docs/CALLER_MANIFEST.md`.
+
+| # | Item | Result |
+|---|---|---|
+| D1 | measured `bases_at_20x` mandatory | gate matrix (valid, missing, failed, invalid reference, below threshold, malformed, exact/just-below/just-above boundary, unconfigured threshold) in `geper/tests/test_qc_gating.py` (61 passed); Kim measures it from the real BAM and cross-checks against an independent computation (`kim_pipeline/tests/test_coverage_breadth.py`) |
+| D2 | versioned caller manifest | `shared/caller_manifest.py`; the boolean flag and `--variant-caller-completed` removed (422 / CLI error); 42 manifest unit tests; real FreeBayes writes it and every rejection class is tested; resumed runs keep their run id |
+| D3 | VUS reporting | `geper/report/findings_classification.py`; VUS-only, mixed, insufficient-evidence, incomplete and QC-failed are never negative-eligible; disclosure in JSON and both PDFs; covered by the content hash from version 3; the worker refuses a negative that lists a VUS; wording is an engineering draft |
+| D4 | QC/LIMS contradiction | both directions block; record holds both source values and the reason; resolution is the role-gated exception flow; repeated updates, override attempts and missing measurements tested; **no table or migration added** |
+| D5 | portal read audit | one append-only row per read (success and denied) under the caller's organisation, in the read's transaction; the D5 and D6 test files together are 28 tests, all passing; volume/index/retention proposals in `docs/PORTAL_READ_AUDIT_VOLUME.md` are not approved and not implemented |
+| D6 | review workflow | verified against existing tests (`docs/REVIEW_WORKFLOW_VERIFICATION.md`); one gap closed: an incomplete analysis cannot be approved (`_require_analysis_complete`) |
+
+### Defects found and fixed during this round
+
+* The committed 034cc47 was **red in GitHub CI** (`geper/ pytest`: 3 failed, 4 errors) while the earlier local "CI-equivalent" runs were green, because the local runs did not set the workflow's hygiene variables (`GEPER_REQUIRE_DEPS=1`, `GEPER_REQUIRE_REAL_HEAVY_DEPS=1`, `GEPER_BLOCK_NETWORK=1`). Reproduced locally with them; the runner scripts now set them.
+  * Fixed: `bridge/tests/conftest.py` sits outside pytest's rootdir, so its autouse fixture applied to every test in the combined session and used the shared `monkeypatch`, which delayed undoing a test's own `shutil.rmtree` patch past another fixture's teardown (two `test_signoff_publication_crash.py` teardown errors). The fixture now acts only on tests under `bridge/tests` and uses a private MonkeyPatch.
+  * **Open, needs your decision:** five tests in `geper/tests/test_model_capability.py::TestRealInference` (genuine model inference; opt-in, or need a CUDA GPU, or disabled by configuration) are skipped by design but fail under `GEPER_REQUIRE_DEPS=1` because their skip reasons are not on the allow-list. The proposed fix is to add the three reason patterns to `GEPER_ALLOWED_SKIP_PATTERNS` in `.github/workflows/pytest.yml`. That loosens a CI gate, so it was **not** applied. The same applies, on a host that has the real tools, to the opt-in `E2E_REAL_MODELS` worker test (it errors under the flag; run opt-in it passes, 6 of 6).
+* Slim image: the renderer imports the new `findings_classification.py`; it was added to `clinical/Dockerfile.slim` and its build-context allow-list (without it the renderer failed with `ModuleNotFoundError`; caught by the clinical suite).
+* `analysis_incompleteness_reasons` was a public DAO method without an `@auditable` declaration; made private (structural audit test).
+* A stale contract block (`GEPER_CLINICAL_PLATFORM_SPEC.md`) and the docs still described the removed boolean; migrated.
+
+### Final verification (software tests on synthetic data; not clinical validation)
+
+| Run | passed | failed | skipped | errors | note |
+|---|---|---|---|---|---|
+| GEPER CI-equivalent (`tests/ api/tests/ ../bridge/tests`), workflow hygiene env, private PostgreSQL, 18 pinned deselects | 6,660 | 3 | 4 | 3 | the 3 failures and 2 of the errors are the model-capability tests above; the third error is the opt-in real-model worker test under `GEPER_REQUIRE_DEPS`. An earlier run without the hygiene variables and before the bridge fixture fix: 6,660 passed, 0 failed, 10 skipped, 2 errors (the two teardown errors, since fixed) |
+| Kim suite (real aligner and FreeBayes on PATH) | 1,507 | 0 | 3 | 0 | skips: blastn missing (2), `build` package missing (1) |
+| Clinical (PostgreSQL 16) | 6,781 + 11 | 0 | 2 | 0 | the full run had 10 setup errors caused by a leftover scratch database from the image check; after dropping it the two affected files pass (11) |
+| `bridge/tests` | 123 | 0 | 0 | 0 | |
+| Real engine through the worker, `E2E_REAL_MODELS=1`, real FreeBayes | 6 | 0 | 0 | 0 | models from the local cache, CPU only |
+| `ruff` (changed files), `mypy` (strict 14 files, wide 187 files) | clean | | | | |
+
+### Docker
+
+* **Slim clinical image** (`clinical/Dockerfile.slim`): rebuilt from the current tree (sandbox-only CA shim, not committed) and passed `scripts/verify_slim_image.sh` against PostgreSQL 16: non-root, no model weights, renderer and negative-result modules import, offline render of signed JSON and both PDFs, bootstrap plus all migrations (schema version 25) and `/healthz` `/readyz` 200. The renderer input was the unit-test signing document, **not** a real engine document.
+* **Full image** (`Dockerfile`): **not built.** The build got through apt and the pinned dependencies and failed at builder step 10/14 (the model-stack `pip install`) with `No space left on device`; this sandbox has about 6 GB free. No image, no runtime check, no `/readyz` check exists for the full image. It must be built and checked in an environment with enough disk (CI's "deployment files" job builds the slim image only).
+* No migration was added in this round; the migration runner itself ran as part of the slim check.
+
+### Verdicts
+
+| Verdict | Status |
+|---|---|
+| Backend engineering | **Complete for D1-D6 and the verified pipeline gaps**, with two open engineering items that need a decision or an environment: the CI skip allow-list for the opt-in model tests, and the full-image build |
+| Synthetic end-to-end | **Complete** (stand-in aligner, caller and engine are named in `docs/E2E_VALIDATION.md`; the real-component runs use real minimap2/samtools/FreeBayes and the real engine on synthetic reads) |
+| Clinical validation | **Pending** (no thresholds approved, no real data, wording unapproved) |
+| Hospital validation | **Pending** |
+| Production-deployment readiness | **Pending** (full image unverified; signing, retention, dependency-advisory and access decisions open) |

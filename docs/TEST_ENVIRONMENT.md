@@ -73,3 +73,11 @@ others run with weights disabled or replayed from recorded fixtures). Skips are 
 * Real-engine subprocess tests: `geper/tests/test_negative_result_subprocess.py`; real-aligner integration: `bridge/tests/test_e2e_real_components.py`. Both skip with a
   reason on a host without torch (and minimap2/samtools).
 * Security: `bandit -ll` on the changed sources, `pip-audit -r clinical/requirements.lock`, `pip-audit --path <venv>/site-packages` for the resolved model stack.
+
+## 6. Lessons from the final closure round
+
+* **Run the suites with the workflow's hygiene variables**: `GEPER_REQUIRE_REAL_HEAVY_DEPS=1 GEPER_REQUIRE_DEPS=1 GEPER_BLOCK_NETWORK=1 GEPER_ALLOWED_SKIP_PATTERNS="Windows path feature,POSIX permission"`. A local run without them passed while GitHub CI on the same commit failed. Run `tests/ api/tests/ ../bridge/tests` in ONE session as CI does; a conftest outside the rootdir applies to every test.
+* The clinical suite and any other PostgreSQL user must not share a server concurrently (the clinical fixtures drop the public schema), and a scratch database left by an image check (`scripts/verify_slim_image.sh` creates `clinical`) must be dropped before the clinical suite runs.
+* Disk: about 6 GB free was enough for the slim image and not for the full image (the model-stack `pip install` failed with `No space left on device`). Clear `/tmp/pytest-of-root` (it grows to several GB) before building.
+* Docker in this sandbox: `dockerd --iptables=false --bridge=none` with `HTTPS_PROXY` in its environment, builds with `--network host`, and a throwaway Dockerfile copy that trusts the proxy CA and switches apt to HTTPS (never edit the repository Dockerfile for it).
+* New this round: ruff, bandit and pip-audit were installed into the test venv (`pip install ruff bandit pip-audit`); `mypy==2.3.0` and `pydantic>=2.13,<3` as CI does.

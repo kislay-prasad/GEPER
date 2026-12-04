@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from annotation.thousand_genomes_sas import DIASPORA_DISCLOSURE, SAMPLE_SIZE_DISCLOSURE
 from component_identity import SHORT_NAME
+from report.findings_classification import findings_disclosure_text
 from report.negative_result import negative_result_lines, qc_unresolved_caveat_text
 from report.clinical_report_builder import (
     candidate_interpretation_of,
@@ -417,6 +418,9 @@ class ReportGenerator:
         qc_caveat = qc_unresolved_caveat_text(json_document)
         if qc_caveat:
             attention.append(qc_caveat)
+        findings_caveat = findings_disclosure_text(json_document)
+        if findings_caveat:
+            attention.append(findings_caveat)
 
         if attention:
             lines.extend(f"- **!** {item}" for item in attention)

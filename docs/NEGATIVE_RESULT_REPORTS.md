@@ -1,8 +1,8 @@
 # Negative-result reports and QC gating
 
 Code: `geper/report/negative_result.py` (outcomes, `evaluate_qc`, `qc_gate`, `classify_outcome`); engine wiring:
-`GeperPipeline(negative_result_report=..., variant_caller_completed=...)` and the CLI flags `--negative-result-report` /
-`--variant-caller-completed` in `geper/main.py`; platform routing: `geper/api/submission_worker.py::_clinical_preflight` and
+`GeperPipeline(negative_result_report=..., caller_attestation=...)` and the CLI flags `--negative-result-report` /
+`--caller-manifest` in `geper/main.py` (the boolean `--variant-caller-completed` was removed: see `docs/CALLER_MANIFEST.md`); platform routing: `geper/api/submission_worker.py::_clinical_preflight` and
 `clinical/data_access.py::validate_order_for_submission` (steps 4b and 9). Owner decisions implemented here: a valid zero-variant
 sample is reported as a negative **only when QC and analysis completeness are established**; the report states its validated
 scope and limitations and never implies that a negative excludes all genetic conditions; invalid, incomplete or failed-QC samples
@@ -60,20 +60,21 @@ low-coverage sample through on the strength of a checkbox. A failing metric bloc
 
 ## How a zero-variant order is routed through the platform
 
-1. API: optional additive field `variant_caller_completed` (strict boolean) on `POST /interpretations`, stored in the geper/api
-   SQLite store (`submissions.variant_caller_completed`, added in place by a backward-compatible `ALTER TABLE ADD COLUMN`; the
-   CLINICAL PostgreSQL schema is untouched, so no clinical migration). **Absent, `null`, `false` and every pre-existing row = NOT
-   attested (fail closed).** A replay of a key with a different attestation is a `409` conflict like any other change of work.
-   `bridge/combined_pipeline.py::variant_caller_completed_from_kim_checkpoint` derives it from Kim's checkpoint for the combined
-   workflow (`variant_calling` in `completed_stages` and a recorded `filtered_vcf_path`; anything else is `False`);
-   `run_combined(negative_result_report=True)` passes it, default off.
+1. API: optional additive field `caller_manifest` (a `geper-caller-manifest/1` JSON object, `docs/CALLER_MANIFEST.md`) on
+   `POST /interpretations`, stored as JSON in the geper/api SQLite store (`submissions.caller_manifest`, added in place by a
+   backward-compatible `ALTER TABLE ADD COLUMN`; the CLINICAL PostgreSQL schema is untouched). **Absent, `null`, invalid and every
+   pre-existing row = NOT attested (fail closed).** The old boolean `variant_caller_completed` is refused with a 422: a
+   self-declared flag is never proof. A replay of a key with a different manifest is a `409` conflict like any other change of work.
+   `bridge/combined_pipeline.py::caller_manifest_for_geper` validates the manifest Kim's variant-calling stage wrote against Kim's
+   real files and run and derives the manifest for the engine's VCF copy; `run_combined(negative_result_report=True)` passes it,
+   default off.
 2. Preflight (`validate_order_for_submission`): consent, identity, order, LIMS QC, VCF file (intact gzip), header, build and sample
    column all still run first. At step 9 a zero-record VCF is let through **only if** the worker states the pathway is permitted (QC
    gate `resolved` AND completion attested) **and** `validate_vcf_zero_records_wellformed` proves the file is read to its end, has a
    `#CHROM` header and no record lines. Otherwise `vcf_no_variants` is raised exactly as before, now with the blocking reasons in the
    exception text (`variant_caller_completion_not_attested`, `qc_threshold_not_configured:<metric>`, ...). A malformed, headerless,
    truncated or wrong-sample VCF never qualifies and keeps its own earlier exception.
-3. Engine: the worker adds `--negative-result-report --variant-caller-completed` **only** on that proven path. The engine re-judges
+3. Engine: the worker adds `--negative-result-report --caller-manifest <file>` **only** on that proven path. The engine re-judges
    QC and completion itself; if either does not hold it still writes the audit document but exits **4**, and the worker would refuse
    it anyway (`validate_engine_output`: `negative_result_not_established` / `run_incomplete`).
 4. Persistence: the established negative is recorded by the unchanged `record_pipeline_result` as the interpretation's
@@ -97,7 +98,7 @@ low-coverage sample through on the strength of a checkbox. A failing metric bloc
 
 * Default `negative_result_report=False` / no CLI flag: a zero-record VCF still aborts with `PipelineError` (exit 1).
 * Malformed input (no `#CHROM`, bad records, truncated gzip) raises in the parser in both modes and never becomes a negative.
-* A plain VCF cannot prove the caller finished; completion must be attested (`--variant-caller-completed`, or the submission field).
+* A plain VCF cannot prove the caller finished; completion must be proven by a validated caller manifest (`--caller-manifest`, or the submission field `caller_manifest`).
 * Exit codes of the CLI with `--negative-result-report`: 0 established, 4 audit document written but no negative statement
   established, 1 aborted (unchanged), 3 degraded (unchanged).
 
@@ -113,7 +114,7 @@ low-coverage sample through on the strength of a checkbox. A failing metric bloc
   thresholds not configured); completion not attested; malformed, truncated-gzip and wrong-sample VCFs; contradicted LIMS pass for
   zero- and with-variants VCFs; variants unchanged. **Updated by the owner decision:** the earlier tests pinned "a zero-variant order is
   refused with `vcf_no_variants`" and "the platform accepts QC when LIMS passed"; they now assert the behaviour above.
-* `geper/api/tests/test_variant_caller_completed_field.py`, `clinical/tests/test_zero_variant_preflight.py`,
+* `geper/api/tests/test_caller_manifest_field.py`, `clinical/tests/test_zero_variant_preflight.py`,
   `bridge/tests/*`.
 
 ## Decisions still for the product / clinical owner
@@ -122,8 +123,8 @@ low-coverage sample through on the strength of a checkbox. A failing metric bloc
    then every zero-variant order is held with `vcf_no_variants` and a variant run is flagged "QC unresolved". Decide how Kim-produced
    runs should satisfy `bases_at_20x` (a producer, a different metric, or LIMS-supplied).
 2. Reportable classes (`REPORTABLE_CLASSES`: P, LP, VUS) and whether a VUS-only run is "negative".
-3. Whether the attestation `variant_caller_completed` from the submitter is an acceptable evidence of completeness for a LIMS
-   submission, or a stronger proof (a caller log / manifest) is required. It attests the caller finished, not callability.
+3. Whether the validated caller manifest is acceptable evidence of completeness for a LIMS submission, and whether it must be
+   signed (`GEPER_CALLER_MANIFEST_HMAC_KEY`; compliance/security decision). It proves the caller finished on this input, not callability.
 4. Per-region callability is not assessed; the wording of the limitations is a clinical text decision.
 5. The contradiction rule (a measurement below a configured threshold blocks a LIMS `passed`) applies to the variant pathway too;
    confirm that is the intended scope.

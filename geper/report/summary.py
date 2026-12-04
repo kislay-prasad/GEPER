@@ -60,6 +60,7 @@ from pipeline.models.status import SKIPPED as _STATUS_SKIPPED
 from pipeline.models.status import USED as _STATUS_USED
 from pipeline.provenance import EVIDENCE_SOURCE_TO_PROVENANCE_PREFIX, RETRIEVAL_MODE_LABELS
 from pipeline.stage_schemas import StageStatus as _StageStatus
+from report.findings_classification import findings_disclosure_text
 from report.negative_result import negative_result_lines, qc_unresolved_caveat_text
 from report.clinical_report_builder import (
     candidate_interpretation_of,
@@ -1768,6 +1769,9 @@ def _build_clinician_summary_flowables(
     qc_caveat = qc_unresolved_caveat_text(document)
     if qc_caveat:
         attention_lines.append(esc(qc_caveat))
+    findings_caveat = findings_disclosure_text(document)
+    if findings_caveat:
+        attention_lines.append(esc(findings_caveat))
 
     # Heading + its first line of content are wrapped in `KeepTogether` so
     # the heading can never be stranded alone at the bottom of a page with

@@ -30,6 +30,7 @@ wkhtmltopdf installed to run.
 
 from __future__ import annotations
 
+import pytest
 import subprocess
 import sys
 from pathlib import Path
@@ -54,6 +55,15 @@ class TestVariantCallingStageBcftoolsRouting:
     bcftools norm call must both go through spawn_tracked, not the
     `import subprocess as _sp; _sp.run(...)` alias that defeated the
     original audit's grep."""
+
+    @pytest.fixture(autouse=True)
+    def _manifest_step_is_out_of_scope(self, monkeypatch):
+        """These tests replace the caller and filter with doubles and check bcftools command routing with a placeholder BAM. The caller
+        manifest describes real input files and is covered with real files in test_caller_manifest_real.py; here only that step is
+        stubbed, so what is being tested (routing, argv) is unchanged."""
+        from pipeline.variant_calling.stage import VariantCallingStage as _VCS
+
+        monkeypatch.setattr(_VCS, "_write_caller_manifest", lambda self, **kw: "")
 
     def _run_stage(self, tmp_path, version_proc, norm_proc=None):
         from pipeline.variant_calling.stage import VariantCallingStage

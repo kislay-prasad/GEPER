@@ -10,14 +10,18 @@ and the other sibling `<Name>Stage` classes in this package.
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import shutil
 import subprocess
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Optional
 
-from geper.pipeline.fastq.pipeline import FastqPipelineError
+from shared import caller_manifest as _manifest
+from geper.pipeline.fastq.pipeline import FastqPipelineError, _run
 
 from shared.process_control import spawn_tracked, kill_process_tree_now
 
@@ -43,6 +47,8 @@ class VariantCallingResult:
     indels_pass: int = 0
     filter_thresholds: Dict = field(default_factory=dict)
     elapsed_seconds: float = 0.0
+    caller_manifest_path: str = ""
+    run_id: str = ""
 
     def to_dict(self) -> Dict:
         return {
@@ -58,6 +64,8 @@ class VariantCallingResult:
             "indels_pass": self.indels_pass,
             "filter_thresholds": self.filter_thresholds,
             "elapsed_seconds": self.elapsed_seconds,
+            "caller_manifest_path": self.caller_manifest_path,
+            "run_id": self.run_id,
         }
 
 
@@ -76,6 +84,64 @@ class VariantCallingStage:
     def __init__(self, cfg: Optional[Dict] = None):
         self._cfg = (cfg or {}).get("variant_calling", {}) or {}
 
+    def _write_caller_manifest(
+        self,
+        *,
+        run_id: str,
+        sample_id: str,
+        bam_path: str,
+        reference_fasta: str,
+        vcf_path: str,
+        output_dir: Path,
+        started_at: str,
+        finished_at: str,
+        thresholds: FilterThresholds,
+        threads: int,
+    ) -> str:
+        """Write the versioned caller manifest (shared/caller_manifest.py) next to the final VCF, AFTER every step that
+        changes that file (normalisation, filtering, tool-version stamp), so its checksum is of the file that is handed on. The
+        manifest is validated against the files before the stage returns; a manifest that does not validate is a stage failure,
+        never a file left on disk for a later step to trust."""
+        samtools = shutil.which("samtools")
+        header = ""
+        if samtools:
+            header = _run([samtools, "view", "-H", bam_path], stage="variant_calling.manifest").stdout
+        argv = ["freebayes"] + freebayes_runner.freebayes_args(
+            reference_fasta,
+            min_base_quality=int(self._cfg.get("min_base_quality", 20)),
+            min_mapping_quality=int(self._cfg.get("min_mapping_quality", 20)),
+            min_alternate_fraction=float(self._cfg.get("min_alternate_fraction", 0.2)),
+            min_alternate_count=int(self._cfg.get("min_alternate_count", 2)),
+        ) + ["-b", bam_path]
+        manifest = _manifest.build_manifest(
+            run_id=run_id,
+            sample_id=sample_id,
+            caller_name="freebayes",
+            caller_version=freebayes_runner.installed_version(),
+            caller_binary_path=shutil.which("freebayes"),
+            reference_fasta=reference_fasta,
+            alignment_path=bam_path,
+            alignment_header_sha256=hashlib.sha256(header.encode("utf-8")).hexdigest(),
+            command=argv + [f"# filter_min_qual={thresholds.min_qual}", f"# filter_min_depth={thresholds.min_depth}", f"# threads={threads}"],
+            started_at=started_at,
+            finished_at=finished_at,
+            exit_code=0,
+            vcf_path=vcf_path,
+        )
+        verdict = _manifest.validate_manifest(
+            manifest,
+            vcf_path=vcf_path,
+            expected_sample_id=sample_id,
+            expected_run_id=run_id,
+            reference_fasta=reference_fasta,
+        )
+        if not verdict.valid:
+            raise FastqPipelineError(
+                f"the caller manifest this stage just wrote does not validate: {', '.join(verdict.reasons)}",
+                stage="variant_calling.manifest",
+            )
+        return _manifest.write_manifest(manifest, str(output_dir / _manifest.MANIFEST_FILENAME))
+
     def run(
         self,
         bam_path: str,
@@ -84,8 +150,11 @@ class VariantCallingStage:
         sample_id: str = "SAMPLE",
         threads: Optional[int] = None,
         thresholds: Optional[FilterThresholds] = None,
+        run_id: Optional[str] = None,
     ) -> VariantCallingResult:
         t0 = time.time()
+        started_at = _manifest._utc_now()
+        run_id = run_id or uuid.uuid4().hex
 
         if not freebayes_runner.is_available():
             raise FastqPipelineError(
@@ -219,6 +288,20 @@ class VariantCallingStage:
         except Exception as _stamp_exc:  # noqa: BLE001
             logger.warning("[%s] tool-version stamp not written (%s)", sample_id, _stamp_exc)
 
+        finished_at = _manifest._utc_now()
+        manifest_path = self._write_caller_manifest(
+            run_id=run_id,
+            sample_id=sample_id,
+            bam_path=bam_path,
+            reference_fasta=reference_fasta,
+            vcf_path=filtered_vcf_path,
+            output_dir=out,
+            started_at=started_at,
+            finished_at=finished_at,
+            thresholds=thresholds,
+            threads=threads,
+        )
+
         result = VariantCallingResult(
             sample_id=sample_id,
             caller="freebayes",
@@ -232,6 +315,8 @@ class VariantCallingStage:
             indels_pass=filter_summary.indels_pass,
             filter_thresholds=filter_summary.thresholds_used,
             elapsed_seconds=round(time.time() - t0, 3),
+            caller_manifest_path=manifest_path,
+            run_id=run_id,
         )
 
         logger.info(

@@ -101,7 +101,9 @@ def worker(real_env, store, dao, output_root):
 
 
 class KimRun:
-    def __init__(self, base: Path, sample_id, result, error):
+    def __init__(self, base: Path, sample_id, result, error, reference=None):
+        self.base = base
+        self.reference = reference
         self.sample = str(sample_id)
         self.work = base / "kim" / self.sample
         self.result = result
@@ -135,7 +137,29 @@ def real_kim_run(base: Path, sample_id, n_pairs=400, snv_positions=()) -> KimRun
         )
     except BridgeError as exc:
         error = exc
-    return KimRun(base, sample_id, result, error)
+    return KimRun(base, sample_id, result, error, reference=ref)
+
+
+def kim_attestation(kim: KimRun) -> dict:
+    """The submission fields carrying the caller manifest the REAL Kim wrote, validated and derived by the REAL bridge for the
+    assembly-declared VCF (whose bytes are what the worker is handed)."""
+    from bridge.combined_pipeline import caller_manifest_for_geper
+
+    path, reasons = caller_manifest_for_geper(
+        str(kim.base / "kim"), kim.sample, str(kim.reference),
+        str(kim.vcf.with_name("filtered_variants.vcf")), str(kim.vcf), "GRCh38"
+    )
+    assert path is not None, reasons
+    return {"caller_manifest": json.loads(Path(path).read_text()), "sample_ref": kim.sample}
+
+
+def bad_attestation(vcf, tmp_path) -> dict:
+    """A manifest sealed over THESE bytes (the file really is what the caller wrote), so the preflight admits it and the
+    failure under test is the engine's own parser, not the manifest check."""
+    from tests.support_caller_manifest import make_manifest, vcf_sample
+
+    sample = vcf_sample(str(vcf))
+    return {"caller_manifest": make_manifest(str(vcf), str(tmp_path / "bad_manifest"), sample=sample), "sample_ref": sample}
 
 
 def put_vcf(vcf_root, org, source: Path, name="kim.vcf", text=None) -> str:
@@ -181,10 +205,9 @@ def test_real_kim_output_goes_through_the_real_worker_and_real_engine_to_a_persi
     assert {m["status"] for m in sidecar.values()} == {"found"}  # all three measured by real code (incl. bases_at_20x)
     assert kim.checkpoint["variant_calling"]["caller"] == "freebayes"
     # input hand-off: the QC the REAL Kim measured, and the attestation derived from Kim's real checkpoint
-    from bridge.combined_pipeline import variant_caller_completed_from_kim_checkpoint
-
-    assert variant_caller_completed_from_kim_checkpoint(kim.checkpoint) is True
-    sid = submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=sidecar, variant_caller_completed=True)
+    attestation = kim_attestation(kim)
+    assert attestation["caller_manifest"]["completion"]["status"] == "completed"
+    sid = submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=sidecar, **attestation)
     done = process(worker, store, sid)
     assert done.status == "complete" and done.interpretation_id, done.error_message
 
@@ -228,7 +251,7 @@ def test_incomplete_analysis_a_metric_that_was_not_measured_keeps_the_exception(
 ):
     kim, vcf = zero_vcf(vcf_root, org_a, tmp_path)
     qc = dict(kim.sidecar, bases_at_20x={"status": "not_run", "value": None, "reason": "not measured"})
-    done = process(worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=qc, variant_caller_completed=True))
+    done = process(worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=qc, **kim_attestation(kim)))
     assert done.status == "failed" and exception_codes(clinical_conn, org_a["order_id"]) == ["vcf_no_variants"]
     assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED
     assert not (output_root / done.id / "geper_results.json").exists()
@@ -240,7 +263,7 @@ def test_a_measured_value_below_the_configured_threshold_blocks_before_the_engin
     monkeypatch.setenv("GEPER_QC_BASES_AT_20X_PASS_MIN", "99")  # TEST-ONLY: Kim measured 91.5
     kim, vcf = zero_vcf(vcf_root, org_a, tmp_path)
     done = process(
-        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=kim.sidecar, variant_caller_completed=True)
+        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=kim.sidecar, **kim_attestation(kim))
     )
     assert done.status == "failed" and exception_codes(clinical_conn, org_a["order_id"]) == ["qc_failed"]
     assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED
@@ -257,7 +280,7 @@ def test_failed_analysis_a_vcf_the_real_engine_cannot_parse_propagates_as_a_fail
     bad_text = Path(vcf).read_text() + "chr17\tONE\t.\tA\tG\t50\tPASS\t.\tGT\t0/1\n"
     bad = put_vcf(vcf_root, org_a, None, text=bad_text, name="bad.vcf")
     done = process(
-        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, bad, qc_metrics=kim.sidecar, variant_caller_completed=True)
+        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, bad, qc_metrics=kim.sidecar, **bad_attestation(bad, tmp_path))
     )
     assert done.status == "failed" and done.interpretation_id is None
     assert "exit code" in (done.error_message or ""), done.error_message  # the ENGINE's failure, surfaced by the worker

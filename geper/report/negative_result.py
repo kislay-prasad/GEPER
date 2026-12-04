@@ -26,6 +26,8 @@ import os
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
+from report import findings_classification
+
 REPORT_TYPE = "negative_result"
 SCHEMA_VERSION = "geper-negative-result/1"
 
@@ -200,6 +202,7 @@ def classify_outcome(
     run_status: Optional[Mapping[str, Any]] = None,
     records_not_analysed: Optional[Mapping[str, Any]] = None,
     reportable_count: int = 0,
+    caller_attestation: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Deterministic outcome and its reason codes. Any unknown fact pushes towards ``analysis_incomplete``/``qc_failed``."""
     reasons: List[str] = []
@@ -210,6 +213,9 @@ def classify_outcome(
         incomplete.extend(f"qc_not_assessed:{m}" for m in qc.get("not_assessed", []))
     if variant_caller_completed is not True:
         incomplete.append("variant_caller_completion_not_attested")
+        # The manifest was supplied but did not validate: say exactly why (never a bare "not attested").
+        if isinstance(caller_attestation, Mapping) and caller_attestation.get("valid") is False:
+            incomplete.extend(f"caller_manifest_invalid:{r}" for r in (caller_attestation.get("reasons") or []))
     if isinstance(run_status, Mapping) and run_status.get("status") == "degraded":
         incomplete.extend(f"run_degraded:{r}" for r in (run_status.get("reasons") or ["unspecified"]))
     if isinstance(records_not_analysed, Mapping) and records_not_analysed:
@@ -260,6 +266,7 @@ def build_negative_result_document(
     variants: Optional[List[Mapping[str, Any]]] = None,
     provenance: Optional[List[Any]] = None,
     run_fingerprint: Optional[Mapping[str, Any]] = None,
+    caller_attestation: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """The JSON document for a run with no reportable finding. Never claims more than the facts passed in support."""
     variants = list(variants or [])
@@ -271,6 +278,7 @@ def build_negative_result_document(
         run_status=run_status,
         records_not_analysed=records_not_analysed,
         reportable_count=reportable_variant_count(variants),
+        caller_attestation=caller_attestation,
     )
     outcome = verdict["outcome"]
     limitations = [NOT_A_CLEARANCE] + _OUTCOME_LIMITATIONS[outcome]
@@ -289,6 +297,9 @@ def build_negative_result_document(
         # ONLY when the outcome is an established one; qc_failed / analysis_incomplete documents are written as an audit
         # trail but are never `run_complete`, so no consumer can mistake them for a finished, recordable result.
         "run_complete": outcome in (NO_VARIANTS_IN_VALIDATED_SCOPE, NO_REPORTABLE_VARIANTS),
+        "findings_classification": findings_classification.classify_findings(
+            variants, qc_assessment=qc, run_status=run_status, negative_outcome=outcome
+        ),
         "qc_metrics": dict(qc_metrics) if isinstance(qc_metrics, Mapping) else None,
         "negative_result": {
             "outcome": outcome,
@@ -301,6 +312,9 @@ def build_negative_result_document(
                 or "Variant records present in the supplied VCF; regions without coverage are not distinguished from regions without variants.",
                 "vcf_records_read": vcf_record_count,
                 "variant_caller_completion_attested": variant_caller_completed is True,
+                # What the attestation rests on: the validated manifest's identity (not the manifest itself), or None when no
+                # manifest was supplied. A bare completion flag is no longer accepted anywhere (docs/CALLER_MANIFEST.md).
+                "caller_attestation": dict(caller_attestation) if isinstance(caller_attestation, Mapping) else None,
                 "reference_build": assembly or assembly_note or "not specified",
                 "pipeline_version": pipeline_version,
             },

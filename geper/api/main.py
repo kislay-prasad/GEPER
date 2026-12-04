@@ -72,7 +72,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path as PathParam, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, StrictBool, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from component_identity import COMPONENT_NAME, SHORT_NAME
 from pipeline.alphafold.lookup import AlphaFoldLookup
@@ -357,10 +357,32 @@ class InterpretationSubmissionRequest(BaseModel):
     sample_id: uuid.UUID
     hpo_terms: Optional[Dict[str, Any]] = None
     qc_metrics: Optional[Dict[str, Any]] = None
-    # ATTESTATION (optional, additive) that the upstream variant caller ran to completion for this VCF. Absent/null/false = NOT
-    # attested (fail closed). Only a literal `true` lets a well-formed ZERO-record VCF with resolved QC reach the negative-result
-    # pathway; it has no effect on a VCF that carries variants. strict bool: "true"/1 are rejected, never coerced.
-    variant_caller_completed: Optional[StrictBool] = None
+    # The variant caller's completion MANIFEST (optional, additive; schema geper-caller-manifest/1, docs/CALLER_MANIFEST.md). It is
+    # EVIDENCE the worker validates against the VCF it was submitted with, not a verdict: only a zero-record VCF with resolved QC
+    # AND a manifest that validates reaches the negative-result pathway; it has no effect on a VCF that carries variants. Absent =
+    # not attested (fail closed).
+    caller_manifest: Optional[Dict[str, Any]] = None
+    # REMOVED: the boolean `variant_caller_completed` is a self-declaration, not evidence. Any value is refused with a pointer to
+    # `caller_manifest` so a client written against the old contract learns immediately instead of silently never reaching the
+    # negative pathway.
+    variant_caller_completed: Optional[Any] = None
+
+    @field_validator("variant_caller_completed")
+    @classmethod
+    def _boolean_attestation_is_removed(cls, value: Any) -> Any:
+        if value is not None:
+            raise ValueError(
+                "variant_caller_completed is no longer accepted: a completion flag is not evidence. Send caller_manifest "
+                "(geper-caller-manifest/1) produced by the variant-calling stage."
+            )
+        return value
+
+    @field_validator("caller_manifest")
+    @classmethod
+    def _manifest_is_bounded(cls, value: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if value is not None and len(json.dumps(value, default=str)) > 262144:
+            raise ValueError("caller_manifest is too large (limit 256 KiB)")
+        return value
 
     @field_validator("submission_key", "vcf_path", "sample_ref", "consent_ref")
     @classmethod
@@ -654,7 +676,7 @@ def post_interpretation(
             consent_ref=req.consent_ref,
             hpo_terms=req.hpo_terms,
             qc_metrics=req.qc_metrics,
-            variant_caller_completed=req.variant_caller_completed,
+            caller_manifest=req.caller_manifest,
         )
     except SubmissionKeyConflictError as exc:
         # JOB-05: a key replayed with DIFFERENT work is a client error, not an idempotent replay.

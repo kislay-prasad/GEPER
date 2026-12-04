@@ -46,7 +46,7 @@ class Submission:
         created_at: Optional[str] = None,
         updated_at: Optional[str] = None,
         sample_id: Optional[str] = None,
-        variant_caller_completed: Optional[bool] = None,
+        caller_manifest: Optional[dict] = None,
     ):
         self.id = id
         self.org_id = org_id
@@ -66,12 +66,23 @@ class Submission:
         self.error_message = error_message
         self.hpo_terms = hpo_terms or {}
         self.qc_metrics = qc_metrics or {}
-        # The submitter's ATTESTATION that the upstream variant caller ran to completion for this VCF. None (absent, and every
-        # row written before the column existed) and False both mean NOT attested; only True is an attestation. Fail closed:
-        # it is what lets a zero-record VCF reach the negative-result pathway, and nothing is ever inferred into it.
-        self.variant_caller_completed = variant_caller_completed
+        # The variant caller's completion MANIFEST as submitted (shared/caller_manifest.py). It is evidence to be validated against
+        # the VCF by the worker, never a verdict: None (absent, and every row written before the column existed) means no
+        # attestation. A bare boolean is no longer accepted; the legacy `variant_caller_completed` column is ignored.
+        self.caller_manifest = caller_manifest if isinstance(caller_manifest, dict) else None
         self.created_at = created_at or datetime.utcnow().isoformat()
         self.updated_at = updated_at or datetime.utcnow().isoformat()
+
+
+def _loads_or_none(raw):
+    """The caller manifest stored as JSON text, or None when absent or not a JSON object (never raises)."""
+    if raw is None:
+        return None
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
 
 
 class SubmissionKeyConflictError(Exception):
@@ -155,9 +166,11 @@ class SubmissionStore:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(submissions)")}
             if "sample_id" not in columns:
                 conn.execute("ALTER TABLE submissions ADD COLUMN sample_id TEXT")
-            # variant_caller_completed: NULL (older rows, absent field) / 0 / 1. Added in place; NULL reads as NOT attested.
-            if "variant_caller_completed" not in columns:
-                conn.execute("ALTER TABLE submissions ADD COLUMN variant_caller_completed INTEGER")
+            # caller_manifest: the submitted caller-completion manifest as JSON (NULL = none supplied = not attested). Added in
+            # place. The earlier `variant_caller_completed` INTEGER column, if present in an existing file, is left untouched and
+            # unused: a boolean never attests completion.
+            if "caller_manifest" not in columns:
+                conn.execute("ALTER TABLE submissions ADD COLUMN caller_manifest TEXT")
             # Retry/claim bookkeeping (added in place, like sample_id; older rows read as NULL / 0):
             #   failure_code  the clinical exception reason code of the last failure (what makes a retry eligible)
             #   claimed_by    the worker that holds (or last held) the job
@@ -222,7 +235,7 @@ class SubmissionStore:
         hpo_terms: Optional[dict] = None,
         qc_metrics: Optional[dict] = None,
         sample_id: Optional[str] = None,
-        variant_caller_completed: Optional[bool] = None,
+        caller_manifest: Optional[dict] = None,
     ) -> Submission:
         """Create a new submission or return existing if submission_key is known.
 
@@ -245,7 +258,7 @@ class SubmissionStore:
             hpo_terms=hpo_terms,
             qc_metrics=qc_metrics,
             sample_id=sample_id,
-            variant_caller_completed=variant_caller_completed,
+            caller_manifest=caller_manifest,
         )
         return submission
 
@@ -261,7 +274,7 @@ class SubmissionStore:
         hpo_terms: Optional[dict] = None,
         qc_metrics: Optional[dict] = None,
         sample_id: Optional[str] = None,
-        variant_caller_completed: Optional[bool] = None,
+        caller_manifest: Optional[dict] = None,
     ) -> Tuple[Submission, bool]:
         """Same as `create_submission`, but also says WHICH of the two things
         happened: `(submission, replayed)` where `replayed` is True when this
@@ -295,7 +308,7 @@ class SubmissionStore:
                 """
                 SELECT id, order_id, status, interpretation_id, error_message, sample_id,
                        vcf_path, assembly, sample_ref, consent_ref, hpo_terms, qc_metrics,
-                       variant_caller_completed
+                       caller_manifest
                 FROM submissions
                 WHERE org_id = ? AND submission_key = ?
                 """,
@@ -316,7 +329,7 @@ class SubmissionStore:
                     stored_consent_ref,
                     stored_hpo,
                     stored_qc,
-                    stored_completed,
+                    stored_manifest,
                 ) = existing
                 # JOB-05: a replay must be the SAME request. Compare what is stored with what was sent.
                 differences = [
@@ -330,8 +343,7 @@ class SubmissionStore:
                         ("sample_id", existing_sample_id, sample_id),
                         ("hpo_terms", json.loads(stored_hpo or "{}"), hpo_terms or {}),
                         ("qc_metrics", json.loads(stored_qc or "{}"), qc_metrics or {}),
-                        # None/0 are both "not attested": only a genuine change of attestation is a difference.
-                        ("variant_caller_completed", stored_completed == 1, variant_caller_completed is True),
+                        ("caller_manifest", _loads_or_none(stored_manifest), caller_manifest),
                     )
                     if stored != sent
                 ]
@@ -356,7 +368,7 @@ class SubmissionStore:
                         error_message=error_msg,
                         hpo_terms=hpo_terms,
                         qc_metrics=qc_metrics,
-                        variant_caller_completed=(stored_completed == 1) if stored_completed is not None else None,
+                        caller_manifest=_loads_or_none(stored_manifest),
                     ),
                     True,
                 )
@@ -367,7 +379,7 @@ class SubmissionStore:
                 INSERT INTO submissions (
                     id, org_id, order_id, submission_key, vcf_path, assembly, sample_ref,
                     consent_ref, status, hpo_terms, qc_metrics, created_at, updated_at,
-                    sample_id, variant_caller_completed
+                    sample_id, caller_manifest
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
@@ -386,7 +398,7 @@ class SubmissionStore:
                     now,
                     now,
                     sample_id,
-                    None if variant_caller_completed is None else (1 if variant_caller_completed is True else 0),
+                    None if caller_manifest is None else json.dumps(caller_manifest, sort_keys=True),
                 ),
             )
             conn.commit()
@@ -407,7 +419,7 @@ class SubmissionStore:
                 qc_metrics=qc_metrics,
                 created_at=now,
                 updated_at=now,
-                variant_caller_completed=variant_caller_completed,
+                caller_manifest=caller_manifest,
             ),
             False,
         )
@@ -420,7 +432,7 @@ class SubmissionStore:
                 SELECT id, org_id, order_id, submission_key, vcf_path, assembly, sample_ref,
                        consent_ref, status, interpretation_id, run_document_ref,
                        error_message, hpo_terms, qc_metrics, created_at, updated_at,
-                       sample_id, variant_caller_completed
+                       sample_id, caller_manifest
                 FROM submissions
                 WHERE id = ?
                 """,
@@ -449,7 +461,7 @@ class SubmissionStore:
             created_at=row[14],
             updated_at=row[15],
             sample_id=row[16],
-            variant_caller_completed=(None if row[17] is None else row[17] == 1),
+            caller_manifest=_loads_or_none(row[17]),
         )
 
     def get_queued_submissions(self, limit: int = 10) -> list[Submission]:
@@ -468,7 +480,7 @@ class SubmissionStore:
                 SELECT id, org_id, order_id, submission_key, vcf_path, assembly, sample_ref,
                        consent_ref, status, interpretation_id, run_document_ref,
                        error_message, hpo_terms, qc_metrics, created_at, updated_at,
-                       sample_id, variant_caller_completed
+                       sample_id, caller_manifest
                 FROM (
                     SELECT *, ROW_NUMBER() OVER (PARTITION BY org_id ORDER BY created_at ASC, id ASC) AS org_rank
                     FROM submissions
@@ -490,7 +502,7 @@ class SubmissionStore:
                 SELECT id, org_id, order_id, submission_key, vcf_path, assembly, sample_ref,
                        consent_ref, status, interpretation_id, run_document_ref,
                        error_message, hpo_terms, qc_metrics, created_at, updated_at,
-                       sample_id, variant_caller_completed
+                       sample_id, caller_manifest
                 FROM submissions
                 WHERE status = ?
                 ORDER BY created_at ASC
@@ -522,7 +534,7 @@ class SubmissionStore:
             created_at=row[14],
             updated_at=row[15],
             sample_id=row[16],
-            variant_caller_completed=(None if row[17] is None else row[17] == 1),
+            caller_manifest=_loads_or_none(row[17]),
         )
 
     def update_status(

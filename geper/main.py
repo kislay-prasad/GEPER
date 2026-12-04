@@ -219,12 +219,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--caller-manifest",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Path to the variant caller's completion MANIFEST (schema geper-caller-manifest/1, shared/caller_manifest.py). It is "
+            "validated against --vcf (checksum, size, record count, the sample in the VCF header), the schema, its integrity "
+            "digest/signature and the --assembly; the caller's completion is attested ONLY if it validates. Only meaningful with "
+            "--negative-result-report. Absent or invalid = not attested (fail closed)."
+        ),
+    )
+    parser.add_argument(
         "--variant-caller-completed",
         action="store_true",
-        help=(
-            "ATTEST that the upstream variant caller ran to completion for this VCF (a plain VCF cannot prove it). Only "
-            "meaningful with --negative-result-report. Absent = not attested (fail closed)."
-        ),
+        help=argparse.SUPPRESS,  # REMOVED: a self-declared flag is not evidence; refused with a pointer to --caller-manifest
     )
     return parser
 
@@ -257,6 +265,29 @@ def main() -> int:
         parser.error("--blast-db is required when --blast-mode is 'local' (or set GEPER_BLAST_DATABASE).")
     if args.max_variants is not None and args.max_variants <= 0:
         parser.error("--max-variants must be a positive integer.")
+    if args.variant_caller_completed:
+        parser.error(
+            "--variant-caller-completed has been removed: a self-declared completion flag is not evidence of variant calling. "
+            "Supply the caller's manifest with --caller-manifest PATH (docs/CALLER_MANIFEST.md)."
+        )
+    caller_attestation = None
+    caller_completed = None
+    if args.caller_manifest:
+        try:
+            from shared import caller_manifest as _caller_manifest
+        except ModuleNotFoundError:  # run as `python main.py` from geper/ without PYTHONPATH: the repository root holds shared/
+            sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            from shared import caller_manifest as _caller_manifest
+
+        verdict = _caller_manifest.validate_manifest(
+            _caller_manifest.load_manifest(args.caller_manifest),
+            vcf_path=args.vcf,
+            expected_assembly=args.assembly,
+        )
+        caller_attestation = verdict.to_dict()
+        caller_completed = True if verdict.valid else None
+        if not verdict.valid:
+            logger.error(f"caller manifest NOT accepted: {', '.join(verdict.reasons)}")
 
     phenotype_result = build_phenotype_result(args.hpo_terms, args.phenotype_file, logger=logger)
 
@@ -282,7 +313,8 @@ def main() -> int:
             qc_metrics_path=args.qc_metrics_json,
             phenotype_result=phenotype_result,
             negative_result_report=args.negative_result_report,
-            variant_caller_completed=(True if args.variant_caller_completed else None),
+            variant_caller_completed=caller_completed,
+            caller_attestation=caller_attestation,
         )
 
         HEALTH.run_startup_checks(default_service_checks())

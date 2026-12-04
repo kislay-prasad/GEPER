@@ -42,9 +42,11 @@ def status() -> dict:
             "measured_by": "kim_pipeline/pipeline/alignment/coverage_breadth.py (percent of non-N reference bases, or a target BED, at depth >= 20)",
         },
         "D3_caller_completion_attestation": {
-            "behaviour": "boolean attestation required for the negative pathway; the bridge derives it from Kim's checkpoint "
-            "(variant_calling completed + non-empty filtered VCF) and Kim validates the caller VCF before recording completion",
-            "log_or_manifest_required": False,
+            "behaviour": "a validated, versioned caller manifest (geper-caller-manifest/1) is required for the negative pathway; a "
+            "self-declared boolean is refused. Kim writes it after the VCF is final; the bridge, the engine and the worker validate it",
+            "log_or_manifest_required": True,
+            "signature_required": False,
+            "signature_decision": "open (compliance/security): GEPER_CALLER_MANIFEST_HMAC_KEY enables it",
         },
         "D4_reportable_classes": {
             "reportable": sorted(nr.REPORTABLE_CLASSES),
@@ -56,8 +58,9 @@ def status() -> dict:
         },
         "D6_portal_report_read_auditing": {
             "staff_report_reads": "audited (success and denied)",
-            "patient_portal_successful_reads": "not audited",
-            "row_volume_controls": "none (every read writes one narrow row; audit_log is append-only)",
+            "patient_portal_reads": "audited (success and denied; one append-only row per read, written in the read's own transaction)",
+            "row_volume_controls": "none in the database (the audit must not drop events); retention, partitioning and indexing are "
+            "not decided: docs/PORTAL_READ_AUDIT_VOLUME.md",
         },
     }
 

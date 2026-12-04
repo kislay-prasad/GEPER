@@ -30,6 +30,7 @@ from pathlib import Path
 GEPER_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(GEPER_DIR))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))  # for `api.tests` and the repo root
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # the repository root, for `shared`
 
 from api.tests import standin_engine  # noqa: E402
 
@@ -103,6 +104,14 @@ def _negative_result_run(args, parser) -> int:
     from report import negative_result
     from report.summary import _parse_qc_metrics
 
+    # As geper/main.py does: the caller's completion is attested ONLY if its manifest validates against the VCF (REAL validator).
+    attestation = None
+    if getattr(args, "caller_manifest", None):
+        from shared import caller_manifest as _cm
+
+        attestation = _cm.validate_manifest(
+            _cm.load_manifest(args.caller_manifest), vcf_path=args.vcf, expected_assembly=args.assembly
+        ).to_dict()
     document = negative_result.build_negative_result_document(
         input_vcf=args.vcf,
         assembly=args.assembly,
@@ -110,7 +119,8 @@ def _negative_result_run(args, parser) -> int:
         vcf_samples=parser.samples,
         vcf_record_count=0,
         qc_metrics=_parse_qc_metrics(args.qc_metrics_json) if getattr(args, "qc_metrics_json", None) else None,
-        variant_caller_completed=True if getattr(args, "variant_caller_completed", False) else None,
+        variant_caller_completed=True if attestation and attestation["valid"] else None,
+        caller_attestation=attestation,
         pipeline_version=CODE_VERSION,
         records_not_analysed=parser.unanalysed_summary(),
     )

@@ -137,6 +137,7 @@ class JSONResultBuilder:
         # QC gate assessment (report/negative_result.py::evaluate_qc) of this run's upstream QC against EXPLICITLY configured
         # thresholds; None = key omitted. Reviewer-visible "QC unresolved" flag source; never blocks a variant run.
         self.qc_assessment: Optional[Dict[str, Any]] = None
+        self.findings_classification: Optional[Dict[str, Any]] = None  # D3, report/findings_classification.py
         # DPDP Act 2023 consent metadata (minimal, capture-only -- see
         # report/summary.py::_parse_consent's docstring for exactly
         # what this is and, more importantly, is NOT: no storage
@@ -270,6 +271,8 @@ class JSONResultBuilder:
             document["negative_result"] = self.negative_result
         if self.qc_assessment is not None:
             document["qc_assessment"] = self.qc_assessment
+        if self.findings_classification is not None:
+            document["findings_classification"] = self.findings_classification
         return document
 
     def _build_base_document(self) -> Dict[str, Any]:

@@ -104,10 +104,11 @@ WHAT IS NOT HERE, AND WHY EACH ABSENCE IS DELIBERATE:
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import List, Literal, Optional, Union
 
-from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Response, status
+from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -124,6 +125,18 @@ from clinical.data_access import (
 from clinical.endpoints import _anonymous_refusal, _clear_session_cookie, _credential, _get_data_access
 
 router = APIRouter(prefix="/portal", tags=["portal"])
+
+_CORRELATION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def _correlation_id(request: Request) -> str:
+    """D5: the id that ties an audit row to the request that caused it. The caller's `X-Request-ID` / `X-Correlation-ID` is used only
+    if it is a short token of safe characters (it ends up in an append-only row); anything else, or none, gets a fresh id."""
+    for name in ("x-request-id", "x-correlation-id"):
+        value = request.headers.get(name)
+        if value and _CORRELATION_ID_RE.match(value):
+            return value
+    return uuid.uuid4().hex
 
 # A DISTINCT COOKIE NAME. The staff cookie is `clinical_session`. The two id
 # spaces are different TABLES, so presenting one where the other is expected
@@ -454,6 +467,7 @@ def list_my_tests(
     summary="The authenticated patient's own RELEASED reports (a withdrawn report is a notice item)",
 )
 def list_my_reports(
+    request: Request,
     patient_session: PatientSession = Depends(_get_patient_session),
     dao: DataAccess = Depends(_get_data_access),
 ) -> List[Union[PortalReportItem, PortalWithdrawnReportItem]]:
@@ -471,7 +485,7 @@ def list_my_reports(
     "released" and "mine" mean.
     """
     try:
-        reports = dao.list_my_released_reports(patient_session)
+        reports = dao.list_my_released_reports(patient_session, correlation_id=_correlation_id(request))
     except AuthorizationError:
         # `_anonymous_refusal()` and the literal HTTPException used by
         # `list_my_tests` above produce the same object; this one is named so
@@ -509,6 +523,7 @@ def list_my_reports(
 )
 def get_my_report(
     report_id: str,
+    request: Request,
     patient_session: PatientSession = Depends(_get_patient_session),
     dao: DataAccess = Depends(_get_data_access),
 ) -> Union[PortalReportItem, JSONResponse]:
@@ -547,7 +562,7 @@ def get_my_report(
         raise _anonymous_refusal()
 
     try:
-        report = dao.get_my_released_report(patient_session, wanted)
+        report = dao.get_my_released_report(patient_session, wanted, correlation_id=_correlation_id(request))
     except (NotFoundError, AuthorizationError):
         raise _anonymous_refusal()
 

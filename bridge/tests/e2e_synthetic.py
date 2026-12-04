@@ -64,12 +64,22 @@ def write_reference(directory: Path, name: str = "ref.fasta") -> str:
     return str(path)
 
 
-def sample_sequence(snv_positions: Sequence[int] = ()) -> str:
+def sample_sequence(
+    snv_positions: Sequence[int] = (), deletions: Sequence[int] = (), insertions: Sequence[int] = ()
+) -> str:
     """The synthetic SAMPLE genome: the reference with a transition substituted at each 1-based position (homozygous
-    alternate: every read carries it). Empty = the sample equals the reference."""
+    alternate: every read carries it). `deletions`: 1-based positions of one reference base removed. `insertions`: 1-based
+    positions after which one base (the transition of the base there) is inserted. Indels are applied last, highest position
+    first, so every position still refers to the REFERENCE. Empty = the sample equals the reference."""
     seq = list(reference_sequence())
     for pos in snv_positions:
         seq[int(pos) - 1] = _TRANSITION[seq[int(pos) - 1]]
+    edits = [(int(p), "del") for p in deletions] + [(int(p), "ins") for p in insertions]
+    for pos, kind in sorted(edits, reverse=True):
+        if kind == "del":
+            del seq[pos - 1]
+        else:
+            seq.insert(pos, _TRANSITION[seq[pos - 1]])
     return "".join(seq)
 
 
@@ -79,11 +89,13 @@ def write_paired_fastq(
     quality_char: str = "I",
     tag: str = "SIM",
     snv_positions: Sequence[int] = (),
+    deletions: Sequence[int] = (),
+    insertions: Sequence[int] = (),
 ) -> Tuple[str, str]:
     """Paired FASTQ of `n_pairs` x READ_LEN reads drawn from the synthetic sample (the reference, plus a transition at each
     1-based `snv_positions`, which a REAL caller can then be asked to recover). `quality_char` is the Phred+33 character
     of every base ('I' = Q40, ':' = Q25, '+' = Q10). Deterministic: the same arguments give byte-identical files."""
-    seq = sample_sequence(snv_positions)
+    seq = sample_sequence(snv_positions, deletions, insertions)
     r1, r2 = Path(directory) / "sample_R1.fastq", Path(directory) / "sample_R2.fastq"
     qual = quality_char * READ_LEN
     with open(r1, "w") as f1, open(r2, "w") as f2:
@@ -157,7 +169,7 @@ class StandInVariantCallingStage:
     def __init__(self, cfg=None):
         self._cfg = cfg or {}
 
-    def run(self, bam_path, reference_fasta, output_dir, sample_id="SAMPLE"):
+    def run(self, bam_path, reference_fasta, output_dir, sample_id="SAMPLE", run_id=None):
         out = Path(output_dir)
         out.mkdir(parents=True, exist_ok=True)
         ref = "".join(line.strip() for line in open(reference_fasta) if not line.startswith(">"))
@@ -179,10 +191,34 @@ class StandInVariantCallingStage:
             lines.append(f"{CONTIG}\t{pos_text}\t.\t{ref_base}\t{alt}\t60\tPASS\t.\tGT\t0/1")
         vcf = out / "filtered_variants.vcf"
         vcf.write_text("\n".join(lines) + "\n")
+        # The manifest is REAL in structure and integrity (sealed over this file's actual bytes, validated by the same code), but
+        # it names the SIMULATED caller: nothing here claims FreeBayes ran. Same run_id contract as the real stage.
+        import hashlib
+
+        from shared import caller_manifest as cm
+
+        manifest = cm.build_manifest(
+            run_id=run_id or "standin-run",
+            sample_id=sample_id,
+            caller_name=STANDIN_LABEL,
+            caller_version="simulated",
+            caller_binary_path=None,
+            reference_fasta=reference_fasta,
+            alignment_path=bam_path,
+            alignment_header_sha256=hashlib.sha256(b"simulated").hexdigest(),
+            command=[STANDIN_LABEL],
+            started_at="1970-01-01T00:00:00Z",
+            finished_at="1970-01-01T00:00:01Z",
+            exit_code=0,
+            vcf_path=str(vcf),
+        )
+        manifest_path = cm.write_manifest(manifest, str(out / cm.MANIFEST_FILENAME))
         return _Result(
             {
                 "sample_id": sample_id,
                 "caller": STANDIN_LABEL,
+                "caller_manifest_path": str(manifest_path),
+                "run_id": run_id,
                 "bam_path": bam_path,
                 "reference_fasta": reference_fasta,
                 "raw_vcf_path": str(vcf),

@@ -44,6 +44,7 @@ import json
 import logging
 import os
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -556,6 +557,9 @@ class PipelineRunner:
         # _save_checkpoint call) so a crash before stage 1 completes
         # doesn't lose it -- see _ensure_analysis_started_at's docstring.
         _ensure_analysis_started_at(checkpoint)
+        # The identity of THIS run (kept across a resume of the same inputs, new for a fresh run). The variant-caller manifest
+        # records it, and the bridge refuses a manifest that belongs to a different run.
+        checkpoint.setdefault("run_id", uuid.uuid4().hex)
         _save_checkpoint(work_dir, checkpoint)
 
         logger.info(
@@ -724,6 +728,7 @@ class PipelineRunner:
                     reference_fasta=reference_fasta,
                     output_dir=vc_out,
                     sample_id=sample_id,
+                    run_id=checkpoint["run_id"],
                 )
                 result.variant_calling = vc_result.to_dict()
                 completed_stages.add("variant_calling")

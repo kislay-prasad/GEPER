@@ -178,21 +178,26 @@ def _doc(world, vcf, qc, attested=True):
 
 
 def test_opt_in_run_combined_derives_the_attestation_from_kims_checkpoint_and_stops_at_the_engines_exit_4(world, monkeypatch):
-    """`run_combined(negative_result_report=True)` passes `--negative-result-report` and, because Kim's checkpoint records the
-    variant_calling stage as completed with an output, `--variant-caller-completed`. This module uses the stand-in alignment, which measures nothing, so Kim's checkpoint has no bases_at_20x measurement record and the
+    """`run_combined(negative_result_report=True)` passes `--negative-result-report` and, because Kim's variant-calling stage wrote a
+    validated caller manifest, `--caller-manifest`. This module uses the stand-in alignment, which measures nothing, so Kim's checkpoint has no bases_at_20x measurement record and the
     engine (stand-in shell around the REAL negative-result builder) writes an audit document and exits 4: the bridge fails
     closed at stage `geper`, and the audit document says exactly why (QC, not attestation)."""
-    from bridge.combined_pipeline import variant_caller_completed_from_kim_checkpoint
+    from bridge.combined_pipeline import caller_manifest_for_geper
 
     _set_records(monkeypatch, [])
     with pytest.raises(BridgeError) as exc:
         world.run(negative_result_report=True)
     assert exc.value.stage == "geper" and "exited with code 4" in str(exc.value)
-    assert variant_caller_completed_from_kim_checkpoint(world.checkpoint()) is True
+    kim_vcf = Path(world.kim_out) / SAMPLE / "variant_calling" / "filtered_variants.vcf"
+    derived, reasons = caller_manifest_for_geper(
+        world.kim_out, SAMPLE, world.ref, str(kim_vcf), str(kim_vcf.with_name("filtered_variants.assembly.vcf")), "GRCh38"
+    )
+    assert derived is not None and reasons == []  # the manifest the stand-in caller wrote validates against its real files
+    assert world.checkpoint()["run_id"]  # Kim persisted the run id the manifest is bound to
     audit = json.loads((Path(world.geper_out) / "geper_results.json").read_text())
     neg = audit["negative_result"]
     assert neg["outcome"] == nr.ANALYSIS_INCOMPLETE and audit["run_complete"] is False
-    assert neg["analysis"]["variant_caller_completion_attested"] is True  # derived from the checkpoint
+    assert neg["analysis"]["variant_caller_completion_attested"] is True  # derived from the validated manifest
     assert neg["reasons"] == ["qc_not_assessed:bases_at_20x"]  # the ONLY blocker is the metric the stand-in alignment never measured
 
 
@@ -377,6 +382,29 @@ def test_resume_with_unchanged_inputs_reuses_every_stage(world, capfd):
     out = capfd.readouterr().out
     assert second.success and second.filtered_vcf_path == first.filtered_vcf_path
     assert "Skipped: fastq_validation, qc, alignment, variant_calling (checkpoint)" in " ".join(out.split())
+
+
+def test_a_resumed_run_keeps_its_run_id_and_the_caller_manifest_it_wrote(world, capfd):
+    """An interrupted-and-resumed run is the SAME run: Kim persists the run id in its checkpoint, the variant-calling stage is
+    skipped, and the manifest it wrote earlier (bound to that id) still validates against the files."""
+    from bridge.combined_pipeline import caller_manifest_for_geper
+    from shared import caller_manifest as cm
+
+    world.run()
+    run_id = world.checkpoint()["run_id"]
+    vc = Path(world.kim_out) / SAMPLE / "variant_calling"
+    manifest_before = (vc / cm.MANIFEST_FILENAME).read_bytes()
+    capfd.readouterr()
+    world.run()  # resume
+    assert world.checkpoint()["run_id"] == run_id
+    assert (vc / cm.MANIFEST_FILENAME).read_bytes() == manifest_before  # the skipped stage did not rewrite its evidence
+    kim_vcf = vc / "filtered_variants.vcf"
+    path, reasons = caller_manifest_for_geper(
+        world.kim_out, SAMPLE, world.ref, str(kim_vcf), str(vc / "filtered_variants.assembly.vcf"), "GRCh38"
+    )
+    assert path is not None and reasons == []
+    fresh = world.run(no_resume=True)  # a deliberate restart is a NEW run with a new id
+    assert fresh.success and world.checkpoint()["run_id"] != run_id
 
 
 @pytest.mark.parametrize("what", ["r1", "r2", "reference"])

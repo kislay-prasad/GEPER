@@ -376,6 +376,11 @@ def _extract_clinical_content(document: Dict[str, Any], version: int = LEGACY_CO
     if version >= PATIENT_BINDING_HASH_VERSION and isinstance(document.get("negative_result"), dict):
         clinical_content["negative_result"] = document["negative_result"]
 
+    # Findings classification (version 3+, only when present): the P/LP / VUS / unclassified split and the statement a reader sees
+    # about it (D3). Editing it after sign-off must invalidate the signature, like the negative-result statement above.
+    if version >= PATIENT_BINDING_HASH_VERSION and isinstance(document.get("findings_classification"), dict):
+        clinical_content["findings_classification"] = document["findings_classification"]
+
     # Assembly matters for variant interpretation
     if "assembly" in document:
         clinical_content["assembly"] = document["assembly"]

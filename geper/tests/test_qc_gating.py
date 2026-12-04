@@ -273,3 +273,67 @@ def test_variant_run_pdf_carries_the_qc_unresolved_flag(unconfigured, tmp_path):
     _signed(tmp_path, doc)
     assert "QC unresolved" in _pdf_text(tmp_path / "full.pdf").replace("\n", " ")
     assert "QC unresolved" in _pdf_text(tmp_path / "short.pdf").replace("\n", " ")
+
+
+# ── D1: bases_at_20x boundary and malformed-value matrix (threshold 90 here is TEST-ONLY, not an approved clinical value) ──
+
+
+@pytest.mark.parametrize(
+    "value, verdict",
+    [
+        (89.9999, "fail"),  # just below
+        (90.0, "pass"),  # exactly at the threshold: inclusive
+        (90.0001, "pass"),  # just above
+        (0.0, "fail"),
+        (100.0, "pass"),
+    ],
+)
+def test_bases_at_20x_boundary_values(configured, value, verdict):
+    qc = nr.evaluate_qc(dict(GOOD, bases_at_20x=found(value)))
+    assert qc["metrics"]["bases_at_20x"]["verdict"] == verdict
+    assert (nr.qc_gate(dict(GOOD, bases_at_20x=found(value)))["state"] == "resolved") is (verdict == "pass")
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"status": "found", "value": float("nan"), "reason": None},
+        {"status": "found", "value": float("inf"), "reason": None},
+        {"status": "found", "value": float("-inf"), "reason": None},
+        {"status": "found", "value": True, "reason": None},  # a bool is not a measurement
+        {"status": "found", "value": "99", "reason": None},  # a string is not a measurement
+        {"status": "found", "value": None, "reason": None},
+        {"status": "error", "value": 99.0, "reason": "samtools failed"},  # a number beside a failed status is never trusted
+        {"status": "not_run", "value": 99.0, "reason": "x"},
+        {"status": "unverified", "value": 99.0, "reason": "x"},
+        {"status": "FOUND", "value": 99.0, "reason": None},  # status vocabulary is exact
+        {"value": 99.0},  # no status at all
+        [],
+        "99",
+        99.0,
+    ],
+)
+def test_a_malformed_or_unverified_bases_at_20x_never_passes_and_is_never_assumed(configured, entry):
+    qc = dict(GOOD, bases_at_20x=entry)
+    judged = nr.evaluate_qc(qc)["metrics"]["bases_at_20x"]
+    assert judged["verdict"] == "not_assessed" and judged["value"] is None
+    gate = nr.qc_gate(qc)
+    assert gate["state"] == "unresolved" and gate["reasons"]
+
+
+def test_a_missing_bases_at_20x_key_fails_closed_even_when_the_other_two_pass(configured):
+    qc = {k: v for k, v in GOOD.items() if k != "bases_at_20x"}
+    gate = nr.qc_gate(qc)
+    assert gate["state"] == "unresolved" and "qc_not_assessed:bases_at_20x" in gate["reasons"]
+
+
+def test_bases_at_20x_below_threshold_blocks_and_outranks_a_missing_metric(configured):
+    qc = {"bases_at_20x": found(10.0), "q30_score": {"status": "not_run", "value": None, "reason": "r"}}
+    gate = nr.qc_gate(qc, lims_status_passed=True)
+    assert gate["state"] == "blocked" and "qc_metric_below_threshold:bases_at_20x" in gate["reasons"]
+
+
+def test_without_an_explicit_threshold_a_perfect_bases_at_20x_still_does_not_pass(unconfigured):
+    judged = nr.evaluate_qc(dict(GOOD, bases_at_20x=found(100.0)))["metrics"]["bases_at_20x"]
+    assert judged["verdict"] == "not_assessed" and judged["reason"] == "threshold_not_explicitly_configured"
+    assert nr.qc_gate(GOOD)["state"] == "unresolved"

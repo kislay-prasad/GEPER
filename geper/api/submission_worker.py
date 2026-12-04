@@ -60,7 +60,9 @@ from typing import Any, Optional
 from component_identity import SHORT_NAME
 from pipeline.hpo.utils import is_well_formed_hpo_id
 from report import negative_result as _negative_result
+from report import findings_classification as _findings
 from report.clinical_report_builder import _QC_METRIC_ORDER
+from shared import caller_manifest as _caller_manifest
 from shared.process_control import spawn_tracked, kill_process_tree_now, request_termination_async
 
 from .bounded_capture import open_capture
@@ -172,6 +174,9 @@ def validate_engine_output(document, vcf_path: str) -> list:
                                     (qc_failed / analysis_incomplete / unknown): an audit document, never recorded
       negative_result_inconsistent  a clean `no_variants_in_validated_scope` that lists variants or whose completion
                                     attestation is not true
+      negative_result_contradicts_findings  an established negative whose own variants (re-classified here, not read from the
+                                    document's claim) include a pathogenic, likely pathogenic, uncertain-significance or
+                                    unclassified variant (D3: a VUS is never a negative)
     """
     if not isinstance(document, dict):
         return ["output_not_an_object"]
@@ -211,6 +216,8 @@ def validate_engine_output(document, vcf_path: str) -> list:
             isinstance(variants, list) and variants or not (isinstance(neg.get("analysis"), dict) and neg["analysis"].get("variant_caller_completion_attested") is True)
         ):
             problems.append("negative_result_inconsistent")
+        elif isinstance(variants, list) and not _findings.classify_findings(variants)["negative_eligible"]:
+            problems.append("negative_result_contradicts_findings")
     named = document.get("input_vcf_absolute_path")
     if not isinstance(named, str) or not named:
         problems.append("input_vcf_missing")
@@ -233,6 +240,10 @@ class _ClinicalLink:
     # True ONLY when the preflight proved a well-formed zero-record VCF AND resolved QC AND an attested caller completion: the
     # engine is then run with the negative-result pathway. False for every other submission (the default pathway).
     negative_pathway: bool = False
+    # The validated caller manifest (a plain dict) the negative pathway was permitted on, and the verdict of validating it. None
+    # on every other submission. The engine is handed the manifest file and re-validates it itself.
+    caller_manifest: Optional[dict] = None
+    caller_attestation: Optional[dict] = None
 
 
 def _sha256_file(path: str) -> str:
@@ -750,11 +761,22 @@ class InterpretationWorker:
         # the order on the existing `qc_failed` code; `unresolved` stops the NEGATIVE pathway and adds a reviewer flag to a
         # variant run's document; `resolved` + an attested caller completion is what permits the negative pathway.
         gate = self._qc_gate_for(submission)
-        attested = getattr(submission, "variant_caller_completed", None) is True
+        # The completion attestation is a validated MANIFEST (shared/caller_manifest.py), never a flag: it must match this VCF's
+        # bytes, the sample the VCF names and the submission's sample reference. No manifest, or one that does not validate = not
+        # attested, with the exact reasons recorded.
+        caller_verdict = _caller_manifest.validate_manifest(
+            getattr(submission, "caller_manifest", None),
+            vcf_path=submission.vcf_path,
+            expected_sample_id=submission.sample_ref,
+            expected_assembly=submission.assembly,
+        )
+        attested = caller_verdict.valid
         permitted = gate["state"] == "resolved" and attested
         blocked_reasons = [] if permitted else list(gate["reasons"])
         if not attested:
             blocked_reasons.append("variant_caller_completion_not_attested")
+            if getattr(submission, "caller_manifest", None) is not None:
+                blocked_reasons.extend(f"caller_manifest_invalid:{r}" for r in caller_verdict.reasons)
         if gate["state"] == "unresolved" and not gate["reasons"]:
             blocked_reasons.append("qc_unresolved")
         passed, exception_id = self.data_access.validate_order_for_submission(
@@ -806,6 +828,8 @@ class InterpretationWorker:
             vcf_hash=vcf_hash,
             submission_key=interpretation_submission_key(vcf_hash, sample_id),
             negative_pathway=negative,
+            caller_manifest=submission.caller_manifest if negative else None,
+            caller_attestation=caller_verdict.to_dict() if negative else None,
         )
 
     @staticmethod
@@ -1125,10 +1149,12 @@ class InterpretationWorker:
                 "--no-resume",
             ]
             if getattr(link, "negative_pathway", False) is True:
-                # Owner decision: a valid zero-variant sample goes to the negative-result pathway. Both flags are added ONLY
-                # on the proven path (see _clinical_preflight); the engine re-judges QC and completion itself and exits 4 with
+                # Owner decision: a valid zero-variant sample goes to the negative-result pathway. The flag and the manifest are added ONLY
+                # on the proven path (see _clinical_preflight); the engine re-judges QC and re-validates the manifest itself and exits 4 with
                 # an audit document, never a recordable one, if either does not hold.
-                cmd.extend(["--negative-result-report", "--variant-caller-completed"])
+                manifest_path = os.path.join(output_dir, _caller_manifest.MANIFEST_FILENAME)
+                _caller_manifest.write_manifest(link.caller_manifest or {}, manifest_path)
+                cmd.extend(["--negative-result-report", "--caller-manifest", manifest_path])
             # --sample-ref / --consent-ref DELIBERATELY DROPPED (2026-09-08
             # ruling): geper/main.py's build_arg_parser() has never accepted
             # either flag. They exist on the Submission/API/DB so the

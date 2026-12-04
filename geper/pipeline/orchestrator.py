@@ -123,7 +123,7 @@ from pipeline.router import HYENADNA, SequenceRouter
 from pipeline.sequence_context import SequenceContextGenerator
 from pipeline.uniprot.lookup import UniProtLookup
 from pipeline.vcf_parser import Variant, VCFParser
-from report import negative_result
+from report import findings_classification, negative_result
 from report.json_builder import JSONResultBuilder, build_variant_result
 from report.summary import _parse_patient_meta, _parse_qc_metrics, generate_pdf
 from report.summary_short import generate_short_pdf
@@ -263,6 +263,7 @@ class GeperPipeline:
         phenotype_result: Optional[Dict[str, Any]] = None,
         negative_result_report: bool = False,
         variant_caller_completed: Optional[bool] = None,
+        caller_attestation: Optional[Dict[str, Any]] = None,
     ):
         log_environment_versions()
 
@@ -420,6 +421,9 @@ class GeperPipeline:
         # upstream variant caller finished (a plain VCF cannot prove it) -- None/False never yields a clean negative.
         self.negative_result_report = bool(negative_result_report)
         self.variant_caller_completed = variant_caller_completed
+        # The verdict of validating the caller manifest (shared/caller_manifest.py): recorded in the document so a reader can see
+        # what the completion attestation rests on. `variant_caller_completed` is derived from it by the CLI, never self-declared.
+        self.caller_attestation = caller_attestation
 
         # Patient-observed HPO phenotype terms (see pipeline/hpo/utils.py::
         # build_phenotype_result), the input ACMG's PP4 rule
@@ -1134,6 +1138,15 @@ class GeperPipeline:
 
         json_document = result_builder.build()
 
+        # D3: P/LP, VUS, unclassified and benign kept distinct, and a VUS never read as a negative. Always computed (not only
+        # on the opt-in negative pathway): the classification is what the report discloses.
+        result_builder.findings_classification = findings_classification.classify_findings(
+            json_document.get("variants", []),
+            qc_assessment=result_builder.qc_assessment,
+            run_status=result_builder.run_status,
+        )
+        json_document["findings_classification"] = result_builder.findings_classification
+
         if self.negative_result_report and max_variants is None and negative_result.reportable_variant_count(json_document.get("variants", [])) == 0:
             # Records were analysed but none is reportable: attach the distinct negative-result block (additive key).
             neg_doc = self._negative_document(vcf_path, parser, json_document.get("variants", []), len(variants))
@@ -1260,6 +1273,7 @@ class GeperPipeline:
             vcf_record_count=record_count,
             qc_metrics=_parse_qc_metrics(self.qc_metrics_path) if self.qc_metrics_path else None,
             variant_caller_completed=self.variant_caller_completed,
+            caller_attestation=self.caller_attestation,
             pipeline_version=self.geper_code_version,
             run_status=None,
             records_not_analysed=parser.unanalysed_summary(),

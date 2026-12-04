@@ -253,6 +253,16 @@ def unconfigured_thresholds(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+
+def attest(vcf, tmp_path, **kw):
+    """The submission fields that carry a REAL caller manifest for `vcf` (sealed over its actual bytes). The manifest's sample is
+    the sample the VCF names, and `sample_ref` is set to that same name (the worker requires them equal)."""
+    from tests.support_caller_manifest import make_manifest, vcf_sample
+
+    sample = vcf_sample(str(vcf))
+    return {"caller_manifest": make_manifest(str(vcf), str(tmp_path / "manifest"), sample=sample, **kw), "sample_ref": sample}
+
+
 def zero_vcf(vcf_root, org, tmp_path, monkeypatch, name="kim.vcf"):
     """Kim chain up to a REAL zero-record VCF (the default engine aborts after Kim finished); returns (kim, vcf path)."""
     kim = kim_run(tmp_path / "run", org["sample_id"], monkeypatch, positions=())
@@ -268,7 +278,7 @@ def test_a_valid_zero_variant_sample_is_persisted_as_a_negative_draft_awaiting_s
     api, worker, store, dao, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch, configured_thresholds, service
 ):
     kim, vcf = zero_vcf(vcf_root, org_a, tmp_path, monkeypatch)
-    sid = submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=GOOD_QC, variant_caller_completed=True)
+    sid = submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=GOOD_QC, **attest(vcf, tmp_path))
     done = process(worker, store, sid)
     assert done.status == "complete" and done.interpretation_id, done.error_message
     ((report_id, state, interpretation_id, document, recorded_path, recorded_hash),) = persisted(
@@ -329,28 +339,28 @@ def test_the_negative_pathway_flags_are_passed_to_the_engine_only_for_the_proven
         return real_spawn(cmd, **kw)
 
     monkeypatch.setattr(submission_worker, "spawn_tracked", spy)
-    process(worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=GOOD_QC, variant_caller_completed=True))
-    assert len(seen) == 1 and "--negative-result-report" in seen[0] and "--variant-caller-completed" in seen[0]
+    process(worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=GOOD_QC, **attest(vcf, tmp_path)))
+    assert len(seen) == 1 and "--negative-result-report" in seen[0] and "--caller-manifest" in seen[0] and "--variant-caller-completed" not in seen[0]
 
 
 @pytest.mark.parametrize(
     "extra, why",
     [
         ({"qc_metrics": GOOD_QC}, "completion not attested (field absent)"),
-        ({"qc_metrics": GOOD_QC, "variant_caller_completed": False}, "completion explicitly not attested"),
-        ({"variant_caller_completed": True}, "no QC measurements at all"),
-        ({"qc_metrics": {"mean_coverage_depth": 40.0}, "variant_caller_completed": True}, "two metrics missing"),
+        ({"qc_metrics": GOOD_QC, "attested": False}, "completion explicitly not attested"),
+        ({"attested": True}, "no QC measurements at all"),
+        ({"qc_metrics": {"mean_coverage_depth": 40.0}, "attested": True}, "two metrics missing"),
         (
             {
                 "qc_metrics": dict(GOOD_QC, bases_at_20x={"status": "not_run", "value": None, "reason": "never computed"}),
-                "variant_caller_completed": True,
+                "attested": True,
             },
             "a metric not run",
         ),
         (
             {
                 "qc_metrics": dict(GOOD_QC, q30_score={"status": "error", "value": None, "reason": "stage failed"}),
-                "variant_caller_completed": True,
+                "attested": True,
             },
             "a metric errored",
         ),
@@ -360,7 +370,9 @@ def test_qc_unresolved_or_completion_not_attested_keeps_the_exception_and_record
     api, worker, store, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch, output_root, configured_thresholds, extra, why
 ):
     kim, vcf = zero_vcf(vcf_root, org_a, tmp_path, monkeypatch)
-    done = process(worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, **extra))
+    extra = dict(extra)
+    fields = attest(vcf, tmp_path) if extra.pop("attested", False) else {}
+    done = process(worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, **extra, **fields))
     assert done.status == "failed" and done.interpretation_id is None, why
     assert exception_codes(clinical_conn, org_a["order_id"]) == ["vcf_no_variants"], why
     assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED
@@ -373,7 +385,7 @@ def test_kims_own_qc_sidecar_can_never_establish_a_negative_because_bases_at_20x
     kim, vcf = zero_vcf(vcf_root, org_a, tmp_path, monkeypatch)
     assert kim.sidecar["bases_at_20x"]["status"] == "not_run"
     done = process(
-        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=kim.sidecar, variant_caller_completed=True)
+        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=kim.sidecar, **attest(vcf, tmp_path))
     )
     assert done.status == "failed" and exception_codes(clinical_conn, org_a["order_id"]) == ["vcf_no_variants"]
     assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED
@@ -386,7 +398,7 @@ def test_with_no_explicitly_configured_threshold_no_negative_is_ever_produced(
     and a placeholder default is never used to decide that. UNRESOLVED."""
     kim, vcf = zero_vcf(vcf_root, org_a, tmp_path, monkeypatch)
     done = process(
-        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=GOOD_QC, variant_caller_completed=True)
+        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=GOOD_QC, **attest(vcf, tmp_path))
     )
     assert done.status == "failed" and exception_codes(clinical_conn, org_a["order_id"]) == ["vcf_no_variants"]
     assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED
@@ -400,7 +412,7 @@ def test_a_measurement_below_a_configured_threshold_contradicts_lims_passed_and_
     done = process(
         worker,
         store,
-        submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=dict(GOOD_QC, **{bad: 1.0}), variant_caller_completed=True),
+        submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=dict(GOOD_QC, **{bad: 1.0}), **attest(vcf, tmp_path)),
     )
     assert done.status == "failed" and exception_codes(clinical_conn, org_a["order_id"]) == ["qc_failed"]
     assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED
@@ -428,7 +440,7 @@ def test_the_lims_qc_status_failed_still_blocks_a_zero_variant_sample(
     org = make_org(dao, clinical_conn, "Org Zero QC Failed", qc="failed")
     kim, vcf = zero_vcf(vcf_root, org, tmp_path, monkeypatch)
     done = process(
-        worker, store, submit(api(org["org_id"], KEY_A), org, vcf, qc_metrics=GOOD_QC, variant_caller_completed=True)
+        worker, store, submit(api(org["org_id"], KEY_A), org, vcf, qc_metrics=GOOD_QC, **attest(vcf, tmp_path))
     )
     assert done.status == "failed" and exception_codes(clinical_conn, org["order_id"]) == ["qc_failed"]
     assert clinical_counts(clinical_conn, org["org_id"]) == NOTHING_RECORDED
@@ -443,7 +455,7 @@ def test_a_headerless_zero_record_vcf_never_gets_a_negative_report(
     no_header = "\n".join(line for line in text.splitlines() if not line.startswith("#CHROM")) + "\n"
     bad = put_vcf(vcf_root, org_a, None, text=no_header, name="noheader.vcf")
     done = process(
-        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, bad, qc_metrics=GOOD_QC, variant_caller_completed=True)
+        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, bad, qc_metrics=GOOD_QC, **attest(bad, tmp_path))
     )
     assert done.status == "failed" and done.interpretation_id is None
     codes = exception_codes(clinical_conn, org_a["order_id"])
@@ -467,7 +479,7 @@ def test_a_truncated_gzip_zero_record_vcf_never_gets_a_negative_report(
     done = process(
         worker,
         store,
-        submit(api(org_a["org_id"], KEY_A), org_a, target, qc_metrics=GOOD_QC, variant_caller_completed=True),
+        submit(api(org_a["org_id"], KEY_A), org_a, target, qc_metrics=GOOD_QC, **attest(target, tmp_path)),
     )
     assert done.status == "failed" and done.interpretation_id is None
     assert exception_codes(clinical_conn, org_a["order_id"]) == ["vcf_unreadable"]
@@ -482,7 +494,7 @@ def test_a_zero_record_vcf_for_another_sample_never_gets_a_negative_report(
         vcf_root, org_a, None, text=Path(vcf).read_text().replace(str(org_a["sample_id"]), str(uuid.uuid4())), name="w.vcf"
     )
     done = process(
-        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, wrong, qc_metrics=GOOD_QC, variant_caller_completed=True)
+        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, wrong, qc_metrics=GOOD_QC, **attest(wrong, tmp_path))
     )
     assert done.status == "failed" and exception_codes(clinical_conn, org_a["order_id"]) == ["vcf_sample_mismatch"]
     assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED
@@ -496,7 +508,7 @@ def test_attesting_completion_changes_nothing_for_a_vcf_that_has_variants(
     kim = kim_run(tmp_path / "run", org_a["sample_id"], monkeypatch)
     vcf = put_vcf(vcf_root, org_a, kim.vcf)
     done = process(
-        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=GOOD_QC, variant_caller_completed=True)
+        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=GOOD_QC, **attest(vcf, tmp_path))
     )
     assert done.status == "complete"
     ((_r, state, _i, document, _p, _h2),) = persisted(clinical_conn, org_a["org_id"])
@@ -780,3 +792,164 @@ def test_audit_has_no_foreign_data_and_no_phi_and_pipeline_writes_are_recorded_a
     dump = json.dumps(new, default=str)
     for secret in (t["interpretation"], "SIMULATED-ENGINE", "chr17", "Test Patient"):
         assert secret not in dump, secret
+
+
+# ═══ D4: QC / LIMS contradiction -- both sources preserved, blocked, never silently reconciled ═══
+
+CONTRADICTION = "QC_CONTRADICTION_RECORD "
+
+
+def _contradiction_records(conn, order_id):
+    """Every contradiction record on the order's exceptions: the exception itself, and each event in its append-only history."""
+    out = []
+    for (msg,) in q(conn, "SELECT error_message FROM exceptions WHERE order_id = %s ORDER BY created_at", (order_id,)):
+        out += _parse_records(msg)
+    for (note,) in q(
+        conn,
+        "SELECT e.action_note FROM exception_events e JOIN exceptions x ON x.org_id = e.org_id AND x.id = e.exception_id "
+        "WHERE x.order_id = %s ORDER BY e.timestamp, e.id",
+        (order_id,),
+    ):
+        out += _parse_records(note)
+    return out
+
+
+def _parse_records(text):
+    if not text or CONTRADICTION not in text:
+        return []
+    return [json.loads(text[text.index(CONTRADICTION) + len(CONTRADICTION):])]
+
+
+def test_lims_passed_measured_failed_records_both_sources_and_blocks(
+    api, worker, store, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch, configured_thresholds, output_root
+):
+    kim, vcf = zero_vcf(vcf_root, org_a, tmp_path, monkeypatch)
+    done = process(
+        worker,
+        store,
+        submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=dict(GOOD_QC, bases_at_20x=12.5), **attest(vcf, tmp_path)),
+    )
+    assert done.status == "failed" and exception_codes(clinical_conn, org_a["order_id"]) == ["qc_failed"]
+    assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED  # no negative-result report, no record
+    assert not (output_root / done.id / "geper_results.json").exists()  # never reached the engine
+    records = _contradiction_records(clinical_conn, org_a["order_id"])
+    assert records, "the contradiction must be recorded, not only blocked"
+    rec = records[0]
+    assert rec["direction"] == "lims_passed_measured_failed" and rec["lims_qc_status"] == "passed"
+    assert rec["failed_metrics"] == ["bases_at_20x"] and rec["resolution"] == "blocked_pending_authorized_review"
+    # the MEASUREMENT is preserved with its threshold and verdict, next to the LIMS status; nothing is averaged or replaced
+    bases = rec["measured"]["bases_at_20x"]
+    assert bases["value"] == 12.5 and bases["verdict"] == "fail" and bases["threshold"] == 90.0
+    assert rec["measured"]["q30_score"]["verdict"] == "pass"
+    # no variant content, no identity, no credentials in the record
+    flat = json.dumps(rec)
+    assert str(org_a["org_id"]) not in flat and "chr" not in flat and "password" not in flat.lower()
+
+
+def test_lims_failed_measured_passed_is_also_a_recorded_contradiction_and_still_blocks(
+    api, worker, store, dao, clinical_conn, vcf_root, tmp_path, monkeypatch, configured_thresholds
+):
+    org = make_org(dao, clinical_conn, "Org Contradict Reverse", qc="failed")
+    kim, vcf = zero_vcf(vcf_root, org, tmp_path, monkeypatch)
+    done = process(
+        worker, store, submit(api(org["org_id"], KEY_A), org, vcf, qc_metrics=GOOD_QC, **attest(vcf, tmp_path))
+    )
+    assert done.status == "failed" and exception_codes(clinical_conn, org["order_id"]) == ["qc_failed"]
+    assert clinical_counts(clinical_conn, org["org_id"]) == NOTHING_RECORDED
+    (rec, *_) = _contradiction_records(clinical_conn, org["order_id"])
+    assert rec["direction"] == "lims_failed_measured_passed" and rec["lims_qc_status"] == "failed"
+    assert rec["measured_overall"] == "pass" and rec["measured"]["bases_at_20x"]["value"] == 95.0
+
+
+def test_missing_measurements_are_not_a_contradiction_and_are_never_read_as_agreement(
+    api, worker, store, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch, configured_thresholds
+):
+    kim, vcf = zero_vcf(vcf_root, org_a, tmp_path, monkeypatch)
+    qc = {"mean_coverage_depth": 40.0, "q30_score": 90.0}  # bases_at_20x not measured
+    done = process(
+        worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, qc_metrics=qc, **attest(vcf, tmp_path))
+    )
+    assert done.status == "failed" and exception_codes(clinical_conn, org_a["order_id"]) == ["vcf_no_variants"]
+    assert _contradiction_records(clinical_conn, org_a["order_id"]) == []  # nothing to contradict, nothing to reconcile
+    assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED
+
+
+def test_repeated_updates_append_one_record_each_and_never_rewrite_the_earlier_ones(
+    api, worker, store, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch, configured_thresholds
+):
+    kim, vcf = zero_vcf(vcf_root, org_a, tmp_path, monkeypatch)
+    fields = attest(vcf, tmp_path)
+    for n, value in enumerate((12.5, 40.0)):
+        done = process(
+            worker,
+            store,
+            submit(api(org_a["org_id"], KEY_A), org_a, vcf, key=f"k-rep-{n}", qc_metrics=dict(GOOD_QC, bases_at_20x=value), **fields),
+        )
+        assert done.status == "failed"
+    assert exception_codes(clinical_conn, org_a["order_id"]) == ["qc_failed"]  # one open exception, reopened
+    records = _contradiction_records(clinical_conn, org_a["order_id"])
+    values = [r["measured"]["bases_at_20x"]["value"] for r in records if r["direction"] == "lims_passed_measured_failed"]
+    # the exception text keeps the FIRST measurement; the append-only events keep EVERY update, including the first
+    assert values.count(12.5) >= 1 and values.count(40.0) >= 1
+    events = [r[0] for r in q(clinical_conn, "SELECT action FROM exception_events WHERE org_id = %s ORDER BY timestamp, id", (org_a["org_id"],))]
+    assert events.count("open") == 1 and events.count("reopen") == 1
+
+
+def test_resolving_the_exception_does_not_override_the_measurement_the_gate_blocks_again(
+    api, worker, store, dao, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch, configured_thresholds
+):
+    """The authorized-review resolution state is the exception's own (role-gated `resolve_exception`, recorded with actor and
+    note). Resolving it records a decision about the exception; it never turns a failed measurement into a pass: the next
+    attempt is judged from the measurements again, so an unchanged failing value is blocked again."""
+    kim, vcf = zero_vcf(vcf_root, org_a, tmp_path, monkeypatch)
+    fields = attest(vcf, tmp_path)
+    qc = dict(GOOD_QC, bases_at_20x=12.5)
+    process(worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, key="k-res-1", qc_metrics=qc, **fields))
+    ((exception_id, _code, _status),) = q(
+        clinical_conn, "SELECT id, reason_code, status FROM exceptions WHERE order_id = %s", (org_a["order_id"],)
+    )
+    admin = _h.admin_session(dao, org_a)
+    dao.resolve_exception(admin, exception_id, "retry_check", "reviewed the contradiction; re-run requested", str(admin.user_id))
+    ((status, resolver, note),) = q(
+        clinical_conn, "SELECT status, last_resolved_by, resolution_note FROM exceptions WHERE id = %s", (exception_id,)
+    )
+    assert status == "resolved" and resolver == str(admin.user_id) and "reviewed" in note  # who decided, what, when
+    done = process(worker, store, submit(api(org_a["org_id"], KEY_A), org_a, vcf, key="k-res-2", qc_metrics=qc, **fields))
+    assert done.status == "failed"  # still blocked: the resolution did not change the measurement
+    rows = q(clinical_conn, "SELECT reason_code, status FROM exceptions WHERE order_id = %s ORDER BY created_at", (org_a["order_id"],))
+    assert [r[0] for r in rows] == ["qc_failed", "qc_failed"] and rows[-1][1] == "open"
+    assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"lims_status": "passed"},
+        {"qc_override": True},
+        {"qc_status": "passed", "force": True},
+    ],
+)
+def test_a_submission_cannot_override_the_measured_qc_through_extra_fields(
+    api, worker, store, clinical_conn, org_a, vcf_root, tmp_path, monkeypatch, configured_thresholds, override
+):
+    """The API does not reject unknown fields; it ignores them, and nothing downstream reads them. No input a submitter can add
+    makes a LIMS-side claim outrank the measurement: the order is still blocked on the measured value."""
+    kim, vcf = zero_vcf(vcf_root, org_a, tmp_path, monkeypatch)
+    client = api(org_a["org_id"], KEY_A)
+    vcf = _h._in_callers_directory(client, vcf)
+    body = {
+        "submission_key": "k-ovr",
+        "vcf_path": str(vcf),
+        "assembly": "GRCh38",
+        "sample_ref": "sample-ref",
+        "consent_ref": "consent-ref",
+        "order_id": str(org_a["order_id"]),
+        "sample_id": str(org_a["sample_id"]),
+        "qc_metrics": dict(GOOD_QC, bases_at_20x=1.0),
+        **override,
+    }
+    response = client.post("/interpretations", json=body)
+    assert response.status_code == 202, response.text
+    done = process(worker, store, store.get_submission(response.json()["id"]).id)
+    assert done.status == "failed" and exception_codes(clinical_conn, org_a["order_id"]) == ["qc_failed"]
+    assert clinical_counts(clinical_conn, org_a["org_id"]) == NOTHING_RECORDED

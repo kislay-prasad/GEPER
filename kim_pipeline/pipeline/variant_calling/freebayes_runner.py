@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+import subprocess
 from pathlib import Path
 from typing import List
 
@@ -55,6 +56,43 @@ def _ensure_bam_index(bam_path: str, threads: int) -> None:
         return
     logger.info("BAM index missing for %s — building with samtools index", bam_path)
     bam_utils.index_bam(bam_path, threads=threads)
+
+
+def freebayes_args(
+    reference_fasta: str,
+    *,
+    min_base_quality: int = 20,
+    min_mapping_quality: int = 20,
+    min_alternate_fraction: float = 0.2,
+    min_alternate_count: int = 2,
+) -> List[str]:
+    """The FreeBayes arguments (without the binary and ``-b``): one definition, used both to run the caller and to record
+    exactly what ran in the caller manifest."""
+    return [
+        "-f",
+        reference_fasta,
+        "--min-base-quality",
+        str(min_base_quality),
+        "--min-mapping-quality",
+        str(min_mapping_quality),
+        "--min-alternate-fraction",
+        str(min_alternate_fraction),
+        "--min-alternate-count",
+        str(min_alternate_count),
+    ]
+
+
+def installed_version() -> str:
+    """The version string FreeBayes reports about itself (e.g. ``v1.3.10``), or "" when it cannot be determined."""
+    binary = shutil.which("freebayes")
+    if binary is None:
+        return ""
+    try:
+        proc = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    text = (proc.stdout or proc.stderr or "").strip()
+    return text.split()[-1] if text else ""
 
 
 def run_freebayes(
@@ -91,18 +129,13 @@ def run_freebayes(
 
     Path(output_vcf_path).parent.mkdir(parents=True, exist_ok=True)
 
-    base_args = [
-        "-f",
+    base_args = freebayes_args(
         reference_fasta,
-        "--min-base-quality",
-        str(min_base_quality),
-        "--min-mapping-quality",
-        str(min_mapping_quality),
-        "--min-alternate-fraction",
-        str(min_alternate_fraction),
-        "--min-alternate-count",
-        str(min_alternate_count),
-    ]
+        min_base_quality=min_base_quality,
+        min_mapping_quality=min_mapping_quality,
+        min_alternate_fraction=min_alternate_fraction,
+        min_alternate_count=min_alternate_count,
+    )
 
     use_parallel = (
         threads > 1

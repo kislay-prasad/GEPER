@@ -147,15 +147,57 @@ def test_without_explicit_thresholds_even_a_perfect_complete_sidecar_is_unresolv
     assert nr.qc_gate(produced)["state"] == "unresolved"
 
 
-def test_kims_completion_attestation_is_derived_only_from_the_variant_calling_stage():
-    from bridge.combined_pipeline import variant_caller_completed_from_kim_checkpoint as attested
+def test_kims_completion_attestation_is_derived_only_from_a_validated_manifest(tmp_path):
+    """The old boolean ("the stage name is in the checkpoint") is gone. The bridge derives an attestation only from a manifest that
+    validates against the real files and Kim's own run; every other state returns no manifest and a reason."""
+    import json
 
-    done = {"completed_stages": ["fastq_validation", "qc", "alignment", "variant_calling"], "variant_calling": {"filtered_vcf_path": "/x/f.vcf"}}
-    assert attested(done) is True
-    assert attested(dict(done, completed_stages=["qc", "alignment"])) is False  # stage not completed
-    assert attested(dict(done, variant_calling={})) is False  # no recorded output
-    assert attested(dict(done, variant_calling={"filtered_vcf_path": "  "})) is False
-    assert attested(dict(done, variant_calling=None)) is False
-    assert attested({"completed_stages": "variant_calling", "variant_calling": done["variant_calling"]}) is False  # not a list
-    for junk in ({}, None, [], "x", 0):
-        assert attested(junk) is False
+    from bridge.combined_pipeline import caller_manifest_for_geper
+    from shared import caller_manifest as cm
+
+    sample, run_id = "S1", "run-aaaa"
+    out = tmp_path / "kim"
+    vc = out / sample / "variant_calling"
+    vc.mkdir(parents=True)
+    ref = tmp_path / "ref.fa"
+    ref.write_text(">chr1\nACGT\n")
+    (tmp_path / "ref.fa.fai").write_text("chr1\t4\t6\t4\t5\n")
+    bam = tmp_path / "in.bam"
+    bam.write_bytes(b"BAM")
+    vcf = vc / "filtered_variants.vcf"
+    vcf.write_text("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS1\n")
+    manifest = cm.build_manifest(
+        run_id=run_id, sample_id=sample, caller_name="freebayes", caller_version="v1.3.10", caller_binary_path=None,
+        reference_fasta=str(ref), alignment_path=str(bam), alignment_header_sha256="0" * 64, command=["freebayes"],
+        started_at="2026-01-01T00:00:00Z", finished_at="2026-01-01T00:00:05Z", exit_code=0, vcf_path=str(vcf),
+    )
+    mpath = cm.write_manifest(manifest, str(vc / cm.MANIFEST_FILENAME))
+    ckpt = out / sample / "checkpoint.json"
+
+    def write_ckpt(**over):
+        doc = {"run_id": run_id, "completed_stages": ["fastq_validation", "qc", "alignment", "variant_calling"],
+               "variant_calling": {"filtered_vcf_path": str(vcf), "caller_manifest_path": mpath}}
+        doc.update(over)
+        ckpt.write_text(json.dumps(doc))
+
+    asm = str(vc / "filtered_variants.assembly.vcf")
+    Path(asm).write_text(vcf.read_text())
+
+    def derive(sample_id=sample):
+        return caller_manifest_for_geper(str(out), sample_id, str(ref), str(vcf), asm, "GRCh38")
+
+    write_ckpt()
+    path, reasons = derive()
+    assert path is not None and reasons == []
+    write_ckpt(completed_stages=["qc", "alignment"])
+    assert derive()[0] is None  # stage not completed
+    write_ckpt(run_id="run-bbbb")
+    assert derive()[0] is None  # manifest belongs to another run
+    write_ckpt()
+    assert derive("S2")[0] is None  # another sample
+    Path(mpath).unlink()
+    assert derive()[0] is None  # no manifest: a completed stage name alone is not proof
+    cm.write_manifest(manifest, mpath)
+    vcf.write_text(vcf.read_text() + "chr1\t1\t.\tA\tG\t50\tPASS\t.\tGT\t0/1\n")
+    path, reasons = derive()
+    assert path is None and "vcf_checksum_mismatch" in reasons  # tampered output

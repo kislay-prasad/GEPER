@@ -51,5 +51,6 @@ def test_the_current_behaviours_the_register_documents_are_what_the_code_does():
     assert doc["D4_reportable_classes"]["vus_only_run_is_negative"] is False
     assert "Uncertain Significance" in doc["D4_reportable_classes"]["reportable"]
     assert doc["D2_bases_at_20x"]["required_metrics"] == ["mean_coverage_depth", "bases_at_20x", "q30_score"]
-    assert doc["D3_caller_completion_attestation"]["log_or_manifest_required"] is False
+    assert doc["D3_caller_completion_attestation"]["log_or_manifest_required"] is True
+    assert doc["D3_caller_completion_attestation"]["signature_required"] is False  # signing is an open decision, not enforced
     assert doc["D5_below_threshold_vs_lims_passed"]["configurable"] is False

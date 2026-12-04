@@ -44,11 +44,11 @@ def _records(vcf: str):
     return out
 
 
-def _align(tmp: Path, snvs, sample=SAMPLE, tag="a"):
+def _align(tmp: Path, snvs, sample=SAMPLE, tag="a", **indels):
     d = tmp / tag
     d.mkdir(parents=True)
     ref = syn.write_reference(d)
-    r1, r2 = syn.write_paired_fastq(d, n_pairs=400, snv_positions=snvs)
+    r1, r2 = syn.write_paired_fastq(d, n_pairs=400, snv_positions=snvs, **indels)
     res = AlignmentStage({"alignment": {"aligner": "bwa", "threads": 2}}).run(
         r1, ref, str(d / "aln"), fastq_r2=r2, sample_id=sample
     )
@@ -150,3 +150,74 @@ def test_validator_accepts_header_only_and_well_formed_files(tmp_path):
     assert validate_caller_vcf(str(p), "S1", _LEN).records == 1
     with pytest.raises(FastqPipelineError, match="does not exist"):
         validate_caller_vcf(str(tmp_path / "missing.vcf"), "S1", _LEN)
+
+
+# ─── the caller manifest (shared/caller_manifest.py, docs/CALLER_MANIFEST.md) written by the REAL stage ───
+
+import json  # noqa: E402
+
+from shared import caller_manifest as cm  # noqa: E402
+
+RUN_ID = "run-real-0001"
+
+
+def _call(tmp_path, snvs=SNVS, sample=SAMPLE, **indels):
+    ref, bam = _align(tmp_path, snvs, sample=sample, **indels)
+    res = VariantCallingStage({"variant_calling": {"threads": 1}}).run(
+        bam, ref, str(tmp_path / "vc"), sample_id=sample, run_id=RUN_ID
+    )
+    return ref, bam, res
+
+
+def test_the_real_stage_writes_a_manifest_that_validates_against_its_own_output(tmp_path):
+    ref, bam, res = _call(tmp_path)
+    assert res.run_id == RUN_ID and Path(res.caller_manifest_path).name == cm.MANIFEST_FILENAME
+    manifest = cm.load_manifest(res.caller_manifest_path)
+    verdict = cm.validate_manifest(
+        manifest, vcf_path=res.filtered_vcf_path, expected_sample_id=SAMPLE, expected_run_id=RUN_ID, reference_fasta=ref
+    )
+    assert verdict.valid, verdict.reasons
+    assert manifest["caller"]["name"] == "freebayes" and manifest["caller"]["version"] == freebayes_runner.installed_version()
+    assert manifest["caller"]["binary_sha256"], "the binary that ran is identified by its checksum"
+    assert manifest["completion"]["status"] == "completed" and manifest["execution"]["exit_code"] == 0
+    assert manifest["output"]["record_count"] == 3
+    assert manifest["output"]["vcf_sha256"] == cm.sha256_file(res.filtered_vcf_path)
+
+
+def test_the_real_manifest_is_refused_for_another_run_sample_reference_or_an_edited_vcf(tmp_path):
+    ref, bam, res = _call(tmp_path)
+    manifest = cm.load_manifest(res.caller_manifest_path)
+    vcf = res.filtered_vcf_path
+    assert "run_mismatch" in cm.validate_manifest(manifest, vcf_path=vcf, expected_run_id="another-run").reasons
+    assert "sample_mismatch" in cm.validate_manifest(manifest, vcf_path=vcf, expected_sample_id="SOMEONE-ELSE").reasons
+    other_ref = tmp_path / "other.fa"
+    other_ref.write_text(">chr17\nACGTACGT\n")
+    (tmp_path / "other.fa.fai").write_text("chr17\t8\t7\t8\t9\n")
+    assert not cm.validate_manifest(manifest, vcf_path=vcf, reference_fasta=str(other_ref)).valid
+    Path(vcf).write_text(Path(vcf).read_text() + "chr17\t1\t.\tA\tG\t50\tPASS\t.\tGT\t1/1\n")  # edited after completion
+    edited = cm.validate_manifest(manifest, vcf_path=vcf)
+    assert not edited.valid and "vcf_checksum_mismatch" in edited.reasons
+    # a self-edited manifest (claims a different run) breaks its own seal
+    forged = json.loads(json.dumps(manifest))
+    forged["run_id"] = "forged"
+    assert "integrity_digest_mismatch" in cm.validate_manifest(forged, vcf_path=vcf).reasons
+
+
+def test_real_freebayes_calls_a_deletion_and_an_insertion_as_indels(tmp_path):
+    """Indels, not only SNVs: one base deleted at 600 and one inserted after 1200, homozygous in every read. The real caller
+    must report each as an indel (left-aligned by bcftools norm, so the exact position may shift in repeats: the test pins the
+    TYPE and COUNT, and that the VCF validates)."""
+    ref, bam, res = _call(tmp_path, snvs=[], deletions=[600], insertions=[1200])
+    recs = _records(res.filtered_vcf_path)
+    assert res.indels_pass == 2 and res.snvs_pass == 0, recs
+    lengths = sorted(len(a) - len(r) for _c, _p, r, a, _g in recs)
+    assert lengths == [-1, 1], recs
+    summary = validate_caller_vcf(res.filtered_vcf_path, SAMPLE, read_fai_lengths(ref))
+    assert summary.records == 2
+
+
+def test_real_freebayes_output_is_deterministic_for_identical_input(tmp_path):
+    first = _call(tmp_path / "one")[2]
+    second = _call(tmp_path / "two")[2]
+    body = lambda p: [ln for ln in Path(p).read_text().splitlines() if not ln.startswith("##") or ln.startswith("##contig")]  # noqa: E731
+    assert body(first.filtered_vcf_path) == body(second.filtered_vcf_path)  # records and header, excluding path/time stamped lines

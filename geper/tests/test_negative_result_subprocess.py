@@ -18,6 +18,8 @@ import sys
 
 import pytest
 
+from tests.support_caller_manifest import write_manifest_for
+
 _GEPER_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 if importlib.util.find_spec("torch") is None:
@@ -81,7 +83,8 @@ def _run(tmp_path, vcf_text=HEADER, *, qc=GOOD_QC, negative=True, attested=True,
     if negative:
         argv.append("--negative-result-report")
     if attested:
-        argv.append("--variant-caller-completed")
+        manifest_path, _ = write_manifest_for(str(vcf), str(tmp_path / "manifest"))
+        argv += ["--caller-manifest", manifest_path]
     proc = subprocess.run(argv, env=_env(tmp_path, thresholds), cwd=tmp_path, capture_output=True, text=True, timeout=600)
     doc_path = out / "geper_results.json"
     document = json.loads(doc_path.read_text()) if doc_path.exists() else None

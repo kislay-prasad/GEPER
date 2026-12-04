@@ -1130,6 +1130,15 @@ class TestBcftoolsNormIntegration:
     argv IS the command production actually built -- not a copy of it.
     """
 
+    @pytest.fixture(autouse=True)
+    def _manifest_step_is_out_of_scope(self, monkeypatch):
+        """These tests replace the caller and filter with doubles and check bcftools command routing with a placeholder BAM. The caller
+        manifest describes real input files and is covered with real files in test_caller_manifest_real.py; here only that step is
+        stubbed, so what is being tested (routing, argv) is unchanged."""
+        from pipeline.variant_calling.stage import VariantCallingStage as _VCS
+
+        monkeypatch.setattr(_VCS, "_write_caller_manifest", lambda self, **kw: "")
+
     def _run_stage_and_capture_norm_cmd(self, tmp_path, reference_fasta="/path/to/hg38.fa"):
         """Drives VariantCallingStage.run() for real and returns the exact
         argv list passed to the real `bcftools norm` subprocess call."""

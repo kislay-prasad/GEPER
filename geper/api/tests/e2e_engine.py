@@ -42,6 +42,13 @@ def main() -> int:
     from report.json_builder import JSONResultBuilder
     from report.summary import _parse_qc_metrics
 
+    hang_once = os.environ.get("E2E_ENGINE_HANG_ONCE")  # a marker path: the FIRST run hangs (a transient fault), later runs proceed
+    if hang_once and not os.path.exists(hang_once):
+        Path(hang_once).write_text("hung once", encoding="utf-8")
+        import time
+
+        time.sleep(120)
+        return 1
     parser = VCFParser(args.vcf)
     try:
         variants = list(parser.iter_variants())

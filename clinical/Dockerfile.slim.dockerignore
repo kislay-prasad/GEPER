@@ -34,6 +34,8 @@
 !geper/pipeline/gnomad/models.py
 !geper/pipeline/gnomad/provider.py
 !geper/pipeline/gnomad/utils.py
+!geper/pipeline/mtdna/__init__.py
+!geper/pipeline/mtdna/population.py
 !geper/pipeline/hgvs_utils.py
 !geper/pipeline/interpretation_outcome.py
 !geper/pipeline/models/__init__.py

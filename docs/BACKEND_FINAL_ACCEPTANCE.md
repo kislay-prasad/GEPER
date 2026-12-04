@@ -126,11 +126,11 @@ above exercised the claim-side fail-closed path, not a counted-exception retry.
 | Quality length != sequence length | `Quality length (140) != sequence length (150)`; exit 1 |
 | Too few reads | QC failure, exit 1 |
 | Zero-variant VCF through the bridge | `GEPER pipeline aborted: ... contained no usable variant records.`; exit 1 |
-| Zero-variant VCF through the API | job `failed`, exception `validation_failure / vcf_no_variants`, no interpretation |
+| Zero-variant VCF through the API | **superseded by the owner decision (docs/NEGATIVE_RESULT_REPORTS.md):** `vcf_no_variants` is kept unless QC (explicitly configured thresholds) and `variant_caller_completed` are established, in which case a negative-result DRAFT is recorded |
 | Wrong `qc_metrics` shape through the API | worker refused (`qc_metrics['mean_coverage_depth'] must be a real number`), exception recorded |
 
-**Note on the empty VCF:** a sample with no variants cannot produce a "negative" report today; it is rejected with an explicit exception. That is the
-safe behaviour, but whether a negative-result report is a product requirement is a clinical-product decision, not something I invented a path for.
+**Note on the empty VCF (superseded):** the product owner has since decided that a valid zero-variant sample is routed to the negative-result pathway when QC and
+analysis completeness are established; see `docs/NEGATIVE_RESULT_REPORTS.md`. Everything else is still rejected with an explicit exception.
 
 **Note on QC shape:** the bridge's `qc_metrics.json` sidecar is the rich `{status,value,reason}` form; the API contract is a flat `{metric: number}`.
 An integrator posting the sidecar verbatim is rejected (correctly). The bridge/API contract is not documented in one place; this is a documentation

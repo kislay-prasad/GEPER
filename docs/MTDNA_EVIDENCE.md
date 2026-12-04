@@ -66,13 +66,25 @@ because the evidence GEPER can actually obtain is population frequency alone: re
 (cybrid / single-fibre), de novo, phenotype (PP4) and case-count (PS4) evidence that is not integrated and, for several, requires clinician-supplied data.
 That is the correct fail-safe, not a defect, but it means GEPER cannot yet classify an mtDNA pathogenic variant on its own.
 
+## Owner decisions (recorded 2026-12-04)
+
+1. **gnomAD-mt is population evidence only.** It supplies PM2_Supporting, BA1 and BS1 inputs and nothing else. It is **not** sufficient evidence for a definitive pathogenic
+   classification, and the code cannot produce one from it: `TestPopulationEvidenceAloneNeverReachesPathogenic` sweeps absent / rare / observed-at-every-band / filtered /
+   unavailable population states and asserts the class is only Uncertain Significance, Likely Benign or Benign, with at most one pathogenic point (PM2_Supporting).
+2. **Insufficient evidence stays VUS.** There is no code path that raises a class for want of other evidence.
+3. **MITOMAP and HelixMTdb remain integration blockers** (table above): MITOMAP is behind a Cloudflare bot challenge (needs a human-obtained export under MITOMAP's terms, or MITOMAP's
+   agreement to automated access); HelixMTdb's data-release page returns 404 (availability, format and licence unverified). No parser was written against an unverified format.
+4. **Provenance is preserved**: every mtDNA criterion's `details` carries source, release, snapshot body hash, counts and filters; `variant["mtdna"]` carries the population block, the
+   heteroplasmy context and the assembly (`GRCh38 chrM (rCRS)`). A missing/tampered snapshot is `not_evaluated` with its reason, never "absent".
+5. **mtDNA-specific interpretation** stays separate from nuclear assumptions (compartment gate; the nuclear gnomAD lookup never queries chrM).
+
 ## Known limitations and decisions needed
 
 1. **Haplogroup**: the individual's haplogroup is not determined. The specification treats a haplogroup-defining variant as benign in that haplogroup and
    as an ordinary variant in another; GEPER therefore records the callset's `hap_defining_variant` flag as context and decides BA1 on frequency only.
 2. **MITOMAP and HelixMTdb** are not read (blocked above); the specification's frequency evidence is GenBank/MITOMAP- and HelixMTdb-based. gnomAD-mt
-   (about 56,000 genomes) is a different, differently-biased cohort (it under-represents several lineages). A clinical owner must decide whether gnomAD-mt
-   alone is an acceptable "reliable mitochondrial database" for production reporting.
+   (about 56,000 genomes) is a different, differently-biased cohort (it under-represents several lineages). The owner has accepted it as population evidence only (above);
+   whether it is adequate as the sole frequency source for production reporting remains a clinical-owner question.
 3. **No pathogenic-direction criteria beyond PM2_Supporting** are computable (no PS3/PS4/PP1/PP4/PM6 data path for mtDNA exists).
 4. **Heteroplasmy** is context, not a criterion; BP2/BP5 (alternate cause) are not evaluated.
 5. **Validation**: unit tests on real frequency data are not a clinical validation. Validation against curated mtDNA variant sets (for example the

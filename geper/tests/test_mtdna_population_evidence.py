@@ -271,3 +271,43 @@ class TestMtdnaStage:
     def test_the_orchestrator_delegates_to_it(self):
         src = (Path(__file__).parent.parent / "pipeline" / "orchestrator.py").read_text()
         assert "run_mtdna_stage(variant, timer=self._timer)" in src and "mtdna_population_result=(mtdna_result or {}).get(\"population\")" in src
+
+
+class TestPopulationEvidenceAloneNeverReachesPathogenic:
+    """Owner decision: gnomAD-mt is population evidence only and is not sufficient for definitive pathogenicity.
+
+    Exhaustive over a grid of population states (absent, rare, observed at each frequency band, filtered, unavailable): the class
+    can only be Uncertain Significance, Likely Benign or Benign -- never Pathogenic / Likely Pathogenic.
+    """
+
+    @staticmethod
+    def _population(af_hom, af_total, filters=()):
+        return {
+            "available": True,
+            "found": af_total is not None,
+            "filters": list(filters),
+            "af_hom": af_hom,
+            "af_het": 0.0,
+            "af_total": af_total,
+            "an": 56000,
+            "ac_hom": 0,
+            "ac_het": 0,
+            "hap_defining_variant": False,
+            "max_hl": None,
+            "source": "gnomAD v3.1 chrM",
+            "release": "grid",
+            "snapshot_body_sha256": "grid",
+        }
+
+    def test_no_population_state_can_classify_pathogenic(self):
+        states = [None, {"available": False, "reason": "snapshot not configured"}]
+        for af in (None, 0.0, 0.000001, 0.00002, 0.0001, 0.004, 0.005, 0.0099, 0.011, 0.5, 1.0):
+            for filt in ((), ("artifact_prone_site",), ("indel_stack",)):
+                states.append(self._population(af if af is not None else 0.0, af, filt))
+        seen = set()
+        for population in states:
+            acmg = _evaluate(population, 100, "A", "G")
+            seen.add(acmg["classification"])
+            assert acmg["classification"] in ("Uncertain Significance", "Likely Benign", "Benign"), (population, acmg["classification"])
+            assert (acmg["pathogenic_points"] or 0) <= 1, population  # PM2_Supporting is the only pathogenic-direction criterion reachable
+        assert "Uncertain Significance" in seen and "Benign" in seen

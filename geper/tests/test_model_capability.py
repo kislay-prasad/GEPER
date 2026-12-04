@@ -488,3 +488,46 @@ class TestRealInference(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class TestCpuIsResearchTestingOnlyMockedHardware(unittest.TestCase):
+    """Owner decision: CPU execution of Enformer/Borzoi is a research/testing capability behind the explicit opt-in. Technical
+    execution capability is reported separately from clinical-use eligibility, and a CPU run is never GPU validation.
+    MOCKED hardware: this proves the labelling and the opt-in gate, not that any model executed."""
+
+    def test_cpu_run_is_labelled_research_testing_and_never_clinical_or_gpu_validated(self):
+        for key in ("enformer", "borzoi"):
+            out = assess_model(key, NO_GPU_16GB, enabled=True, package_present=ALL_PRESENT, cpu_opt_in=True)
+            self.assertTrue(out.supported, key)
+            self.assertEqual(out.device, "cpu")
+            self.assertEqual(out.execution_class, "cpu_research_testing")
+            self.assertFalse(out.clinical_use_eligible)
+            self.assertFalse(out.gpu_validated)
+            self.assertIn("research/testing", out.reason)
+            self.assertIn("not GPU validation", out.reason)
+
+    def test_cpu_without_the_explicit_opt_in_does_not_run(self):
+        for key in ("enformer", "borzoi"):
+            out = assess_model(key, NO_GPU_16GB, enabled=True, package_present=ALL_PRESENT, cpu_opt_in=False)
+            self.assertFalse(out.supported, key)
+            self.assertIsNone(out.execution_class)
+            self.assertEqual(out.blocker, "cpu_opt_in")
+
+    def test_gpu_capability_is_still_not_clinical_eligibility(self):
+        out = assess_model("enformer", A100, enabled=True, package_present=ALL_PRESENT, cpu_opt_in=False)
+        self.assertTrue(out.supported)
+        self.assertEqual(out.execution_class, "gpu")
+        self.assertFalse(out.clinical_use_eligible)
+        self.assertFalse(out.gpu_validated)
+
+    def test_no_model_is_ever_reported_clinically_eligible(self):
+        for hw in (NO_GPU_16GB, NO_GPU_4GB, T4, A100):
+            for out in assess_all(hw, enabled=True, package_present=ALL_PRESENT, cpu_opt_in=True).values():
+                self.assertFalse(out.clinical_use_eligible)
+                self.assertFalse(out.gpu_validated)
+
+    def test_evo2_has_no_cpu_path_and_nothing_is_substituted(self):
+        out = assess_model("evo2", NO_GPU_16GB, enabled=True, package_present=ALL_PRESENT, cpu_opt_in=True)
+        self.assertFalse(out.supported)
+        self.assertEqual(out.model, "evo2")
+        self.assertIsNone(out.execution_class)

@@ -333,6 +333,15 @@ class ModelCapability:
     cpu_policy: str = "default"
     hardware_source: str = "detected"
     notes: List[str] = field(default_factory=list)
+    #: TECHNICAL execution capability only. `execution_class` is "gpu" (CUDA device), "cpu_research_testing" (CPU: a
+    #: research/testing capability behind the explicit opt-in where one applies) or None (cannot run). It says nothing about
+    #: clinical use.
+    execution_class: Optional[str] = None
+    #: Clinical-use eligibility is a SEPARATE question from whether a model can execute, and nothing in this repository
+    #: establishes it for any model: always False here. A CPU run is never GPU validation (`gpu_validated` is always False:
+    #: no GPU measurement or validation exists in this repository) and never clinical validation.
+    clinical_use_eligible: bool = False
+    gpu_validated: bool = False
 
     def as_dict(self) -> Dict[str, object]:
         return asdict(self)
@@ -535,8 +544,19 @@ def assess_model(
             blocker="disk",
             notes=notes,
         )
-    why = "CUDA GPU available" if device == "cuda" else "CPU inference (opt-in or default for this model)"
-    return result(True, device, why, missing_weights=missing_weights, notes=notes)
+    why = (
+        "CUDA GPU available (technical capability only; not a clinical-use determination)"
+        if device == "cuda"
+        else "CPU execution: research/testing capability only -- not GPU validation and not clinical-use eligibility"
+    )
+    return result(
+        True,
+        device,
+        why,
+        missing_weights=missing_weights,
+        notes=notes,
+        execution_class="gpu" if device == "cuda" else "cpu_research_testing",
+    )
 
 
 def assess_all(hardware: Optional[HardwareProbe] = None, **kwargs) -> Dict[str, ModelCapability]:

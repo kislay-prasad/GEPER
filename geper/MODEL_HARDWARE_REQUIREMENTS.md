@@ -105,3 +105,15 @@ of metadata, not legal advice.
 * CPU timings are for 4 vCPU and one pair at a time; other CPUs will differ.
 * Enformer/Borzoi RAM was measured at their fixed input lengths; peak RSS includes the Python/torch baseline (~0.7 GB).
 * A GPU's real VRAM need for Enformer/Borzoi was not measured; `min_vram_gb` is `None` for them rather than a guess.
+
+## 7. Technical execution capability is not clinical-use eligibility (owner decision, 2026-12-04)
+
+* Enformer and Borzoi CPU execution is accepted **only as a research/testing capability**, behind the existing explicit opt-in (`GEPER_ALLOW_CPU_LARGE_MODELS=1`) and the RAM
+  preflight. Without the opt-in a CPU-only host does not run them: the model status is `disabled` with the reason `cpu_opt_in`.
+* `assess_model()` reports `execution_class` (`gpu` | `cpu_research_testing` | `None`) as a *technical* fact, and reports `clinical_use_eligible = False` and
+  `gpu_validated = False` for every model on every hardware profile: nothing in this repository validates any model clinically, and no GPU measurement or GPU validation exists here.
+  A CPU run is never represented as GPU validation. (`TestCpuIsResearchTestingOnlyMockedHardware`, mocked hardware: proves the labelling and the gate, not that a model ran.)
+* No model is silently substituted: a model that cannot run is reported `disabled`/`failed` with its own reason; Evo2 has no CPU path and is never replaced by another model.
+* Clinical-use eligibility of any AI model is a separate decision that needs validation evidence (analytical validity on the intended use, GPU/CPU numeric equivalence if both are to be
+  used, version pinning) that this repository does not contain.
+* Resource requirements and measured limits are in sections 1-2; CPU timings are for 4 vCPU only (about 1 to 1.5 minutes per variant for Enformer/Borzoi).

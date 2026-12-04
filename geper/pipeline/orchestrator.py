@@ -1904,6 +1904,7 @@ class GeperPipeline:
             functional_evidence_result=functional_evidence_result,
             spliceformer_result=spliceformer_result,
             splicebert_result=splicebert_result,
+            mtdna_population_result=(mtdna_result or {}).get("population"),
         )
 
         context_dict = (
@@ -1928,7 +1929,6 @@ class GeperPipeline:
             ensemble_result=ensemble_result,
             spliceformer_result=spliceformer_result,
             splicebert_result=splicebert_result,
-            mtdna_population_result=(mtdna_result or {}).get("population"),
         )
 
         self._capture_stage_provenance(

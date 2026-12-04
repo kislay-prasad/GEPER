@@ -311,3 +311,52 @@ class TestPopulationEvidenceAloneNeverReachesPathogenic:
             assert acmg["classification"] in ("Uncertain Significance", "Likely Benign", "Benign"), (population, acmg["classification"])
             assert (acmg["pathogenic_points"] or 0) <= 1, population  # PM2_Supporting is the only pathogenic-direction criterion reachable
         assert "Uncertain Significance" in seen and "Benign" in seen
+
+
+class TestOrchestratorWiring:
+    """Regression: the population result was once passed to `_build_ai_model_status` (which has no such
+    parameter -> TypeError on EVERY variant) and never reached the ACMG engine. Checked by AST so the heavy
+    orchestrator import is not needed."""
+
+    @staticmethod
+    def _calls_in_process_variant():
+        import ast
+
+        src = (Path(__file__).resolve().parents[1] / "pipeline" / "orchestrator.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        for cls in tree.body:
+            if isinstance(cls, ast.ClassDef) and cls.name == "GeperPipeline":
+                for fn in cls.body:
+                    if isinstance(fn, ast.FunctionDef) and fn.name == "_process_variant":
+                        return [n for n in ast.walk(fn) if isinstance(n, ast.Call)], cls
+        raise AssertionError("GeperPipeline._process_variant not found")
+
+    def test_population_result_goes_to_interpret_and_nowhere_else(self):
+        import ast
+
+        calls, _cls = self._calls_in_process_variant()
+        carriers = [
+            ast.unparse(c.func)
+            for c in calls
+            if any(k.arg == "mtdna_population_result" for k in c.keywords)
+        ]
+        assert carriers == ["self.interpretation_engine.interpret"], carriers
+
+    def test_every_keyword_passed_to_the_status_builder_is_a_real_parameter(self):
+        import ast
+
+        calls, cls = self._calls_in_process_variant()
+        method = next(f for f in cls.body if isinstance(f, ast.FunctionDef) and f.name == "_build_ai_model_status")
+        accepted = {a.arg for a in method.args.args} | {a.arg for a in method.args.kwonlyargs}
+        for c in calls:
+            if ast.unparse(c.func) == "self._build_ai_model_status":
+                passed = {k.arg for k in c.keywords}
+                assert passed <= accepted, passed - accepted
+
+    def test_interpret_accepts_the_keyword_and_forwards_it_to_evaluate(self):
+        import inspect
+
+        from pipeline.interpretation import InterpretationEngine
+
+        assert "mtdna_population_result" in inspect.signature(InterpretationEngine.interpret).parameters
+        assert "mtdna_population_result" in inspect.signature(ACMGRuleEngine.evaluate).parameters

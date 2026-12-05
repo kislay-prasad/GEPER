@@ -132,6 +132,12 @@ class JSONResultBuilder:
         # `pipeline/run_status.py`). Set by the orchestrator before the final write; None on a checkpoint and on any
         # document from before this key, which a consumer must read as "not stated", never as "complete".
         self.run_status: Optional[Dict[str, Any]] = None
+        # Negative-result block (report/negative_result.py); None (default) = key omitted, so existing documents are unchanged.
+        self.negative_result: Optional[Dict[str, Any]] = None
+        # QC gate assessment (report/negative_result.py::evaluate_qc) of this run's upstream QC against EXPLICITLY configured
+        # thresholds; None = key omitted. Reviewer-visible "QC unresolved" flag source; never blocks a variant run.
+        self.qc_assessment: Optional[Dict[str, Any]] = None
+        self.findings_classification: Optional[Dict[str, Any]] = None  # D3, report/findings_classification.py
         # DPDP Act 2023 consent metadata (minimal, capture-only -- see
         # report/summary.py::_parse_consent's docstring for exactly
         # what this is and, more importantly, is NOT: no storage
@@ -260,6 +266,16 @@ class JSONResultBuilder:
         return document
 
     def _build_document(self) -> Dict[str, Any]:
+        document = self._build_base_document()
+        if self.negative_result is not None:
+            document["negative_result"] = self.negative_result
+        if self.qc_assessment is not None:
+            document["qc_assessment"] = self.qc_assessment
+        if self.findings_classification is not None:
+            document["findings_classification"] = self.findings_classification
+        return document
+
+    def _build_base_document(self) -> Dict[str, Any]:
         return {
             "geper_version": "1.0.0",
             "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -499,6 +515,7 @@ def build_variant_result(
     interpretation_result: Dict[str, Any] = None,
     ai_splicing_ensemble_result: Dict[str, Any] = None,
     ai_model_status: Dict[str, Dict[str, str]] = None,
+    mtdna_result: Dict[str, Any] = None,
 ) -> Dict[str, Any]:
     """Assemble a single variant's full multi-stage result into one record."""
     resolved_interpretation_result = (
@@ -687,6 +704,8 @@ def build_variant_result(
         # comment covers only this one instance; the mutation-vs-
         # assignment class as a whole has no census.
         "normalization": normalization_result if normalization_result is not None else {"skipped": True},
+        # Additive key, present only for a mitochondrial variant: gnomAD-mt population evidence and the sample's heteroplasmy context.
+        **({"mtdna": mtdna_result} if mtdna_result is not None else {}),
         # New, additive keys (standalone SpliceFormer/SpliceBERT
         # splice-prediction plugins for BP7 -- see pipeline/acmg_rules.py::
         # ACMGRuleEngine._bp7 and pipeline/orchestrator.py::

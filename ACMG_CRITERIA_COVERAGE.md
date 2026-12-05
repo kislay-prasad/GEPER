@@ -5,7 +5,7 @@ ACMG/AMP criteria explicitly in its output — including the ones it has no
 basis to evaluate, so a reader sees an accounted-for gap rather than a
 silent omission. Nine of the 28 always return `"not_evaluated"`, for every
 variant, regardless of what evidence GEPER does hold for that variant.
-`_NEVER_INTEGRATED_ACMG_CODES` (`acmg_rules.py:308`) names exactly these
+`_NEVER_INTEGRATED_ACMG_CODES` (`acmg_rules.py:309`) names exactly these
 nine and is cross-checked against a real rule-engine run by
 `tests/test_round16_not_evaluated_categories.py::test_never_integrated_constant_matches_the_real_rule_set`,
 so this list cannot silently drift from the code that implements it.
@@ -35,21 +35,21 @@ the brief did not settle it.*
 
 | Criterion | Strength / direction | Reason (quoted from `acmg_rules.py`) | Data type needed | Source |
 |---|---|---|---|---|
-| **PS2** | Strong, pathogenic | "requires confirmed de novo trio (parental) sequencing data; not integrated." | Trio (parent-child) sequencing data confirming de novo origin | `acmg_rules.py:965-969` |
-| **PS4** | Strong, pathogenic | "PS4 requires comparing this variant's prevalence in affected (case) individuals against its prevalence in unaffected/control populations. GEPER integrates only the control side (gnomAD); no case-frequency source ... is integrated, so the case-control comparison PS4 requires cannot be computed, and this criterion can never be triggered by this pipeline as currently built." | A disease-specific case cohort/registry, or a published case-control study, giving case-side prevalence | `acmg_rules.py:1683-1789` (method `_ps4`, called at `:907`) |
-| **PM3** | Moderate, pathogenic | "requires trans-phase data for a recessive disorder; not integrated." | Phasing data establishing a second pathogenic variant is in *trans* (recessive disorders) | `acmg_rules.py:970-974` |
-| **PM6** | Moderate, pathogenic | "requires confirmed (non-parentally-tested) de novo status; not integrated." | De novo status asserted without parental confirmatory sequencing | `acmg_rules.py:975-979` |
-| **PP2** | Supporting, pathogenic | "requires a gene-level missense-constraint metric (e.g. gnomAD missense Z-score); not integrated." | A gene-level missense-constraint metric (e.g. gnomAD's missense Z-score) | `acmg_rules.py:980-984` |
-| **PP5** | Supporting, pathogenic | "recommended against by ClinGen's SVI Working Group (Biesecker & Harrison 2018) as circular with respect to an independent ACMG/AMP evaluation; not applied." | **N/A — see note below** | `acmg_rules.py:985-990` |
-| **BS2** | Strong, benign | "requires observation in unaffected individuals at the expected penetrance age; not integrated." | Case-level observation of the variant in individuals unaffected at the disorder's expected penetrance age | `acmg_rules.py:991-995` |
-| **BP2** | Supporting, benign | "requires trans/cis phase data; not integrated." | Phasing data (trans with a known pathogenic variant, or cis in a dominant disorder) | `acmg_rules.py:996-998` |
-| **BP5** | Supporting, benign | "requires case-level data on an alternate molecular cause; not integrated." | Case-level data establishing an alternate molecular basis for the same phenotype | `acmg_rules.py:999-1003` |
+| **PS2** | Strong, pathogenic | "requires confirmed de novo trio (parental) sequencing data; not integrated." | Trio (parent-child) sequencing data confirming de novo origin | `acmg_rules.py:970-974` |
+| **PS4** | Strong, pathogenic | "PS4 requires comparing this variant's prevalence in affected (case) individuals against its prevalence in unaffected/control populations. GEPER integrates only the control side (gnomAD); no case-frequency source ... is integrated, so the case-control comparison PS4 requires cannot be computed, and this criterion can never be triggered by this pipeline as currently built." | A disease-specific case cohort/registry, or a published case-control study, giving case-side prevalence | `acmg_rules.py:1766-1872` (method `_ps4`, called at `:912`) |
+| **PM3** | Moderate, pathogenic | "requires trans-phase data for a recessive disorder; not integrated." | Phasing data establishing a second pathogenic variant is in *trans* (recessive disorders) | `acmg_rules.py:975-979` |
+| **PM6** | Moderate, pathogenic | "requires confirmed (non-parentally-tested) de novo status; not integrated." | De novo status asserted without parental confirmatory sequencing | `acmg_rules.py:980-984` |
+| **PP2** | Supporting, pathogenic | "requires a gene-level missense-constraint metric (e.g. gnomAD missense Z-score); not integrated." | A gene-level missense-constraint metric (e.g. gnomAD's missense Z-score) | `acmg_rules.py:985-989` |
+| **PP5** | Supporting, pathogenic | "recommended against by ClinGen's SVI Working Group (Biesecker & Harrison 2018) as circular with respect to an independent ACMG/AMP evaluation; not applied." | **N/A — see note below** | `acmg_rules.py:990-995` |
+| **BS2** | Strong, benign | "requires observation in unaffected individuals at the expected penetrance age; not integrated." | Case-level observation of the variant in individuals unaffected at the disorder's expected penetrance age | `acmg_rules.py:996-1000` |
+| **BP2** | Supporting, benign | "requires trans/cis phase data; not integrated." | Phasing data (trans with a known pathogenic variant, or cis in a dominant disorder) | `acmg_rules.py:1001-1003` |
+| **BP5** | Supporting, benign | "requires case-level data on an alternate molecular cause; not integrated." | Case-level data establishing an alternate molecular basis for the same phenotype | `acmg_rules.py:1004-1008` |
 
 ## PP5 is not shaped like the other eight, and the table format says so
 
 Eight of the nine are `NOT_INTEGRATED` in the honest sense that category
 name intends (`NotEvaluatedReason.NOT_INTEGRATED`'s own docstring,
-`acmg_rules.py:532-534`): a real data source GEPER could in principle
+`acmg_rules.py:533-535`): a real data source GEPER could in principle
 integrate, and has not. Any of the eight becomes evaluable the day that
 source is added.
 
@@ -68,7 +68,7 @@ category value is not technically wrong (PP5 is, in fact, not integrated)
 but it invites the same reading as the other eight — "add the data source
 and this closes" — which is false for PP5 specifically. Flagging this
 distinction here rather than changing the category enum: the five-category
-`NotEvaluatedReason` design (`acmg_rules.py:514-573`) was a deliberate,
+`NotEvaluatedReason` design (`acmg_rules.py:515-574`) was a deliberate,
 tested piece of work in its own right (round 16), and adding a sixth
 category is a larger decision than this documentation task, not something
 to fold in silently.
@@ -81,7 +81,7 @@ the 2015 ACMG/AMP guideline update" — an impossible claim, since PP5 was
 *created* by that same 2015 guideline, not deprecated by it. Kelly
 corrected the citation to Biesecker & Harrison 2018 in commit `e037e9f`;
 the current source text quoted in the table above already reflects that
-fix, verified by reading `acmg_rules.py:953-957` directly at this
+fix, verified by reading `acmg_rules.py:958-962` directly at this
 worktree's HEAD (`c548f807af03d9c4b7a6f786354f1c6f79b66711`) rather than
 trusting the card. `kim_pipeline`'s own PP5/BP6 handling was checked
 separately and found already correct (states both the 2015 origin and the

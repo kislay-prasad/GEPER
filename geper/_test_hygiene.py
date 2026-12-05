@@ -31,7 +31,7 @@ BLOCK_NETWORK_ENV = "GEPER_BLOCK_NETWORK"
 ALLOWED_HOSTS_ENV = "GEPER_NETWORK_ALLOWED_HOSTS"
 REQUIRE_DEPS_ENV = "GEPER_REQUIRE_DEPS"
 ALLOWED_SKIP_ENV = "GEPER_ALLOWED_SKIP_PATTERNS"
-EXEMPT_MARKERS = ("live_network", "real_pip")
+EXEMPT_MARKERS = ("live_network", "real_pip", "real_model")
 
 # Skips that are legitimate: an OPTIONAL, config-gated integration or a model checkpoint that is deliberately not
 # downloaded by a unit test. A missing REQUIRED package is not on this list.

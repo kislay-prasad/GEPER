@@ -56,6 +56,8 @@ class AlignmentMetrics:
     mean_baseq: Optional[float] = None
     mean_mapq: Optional[float] = None
     duplicate_pct: Optional[float] = None
+    # bases_at_20x: {status: found|error, value (percent), reason, definition...}; None = never attempted (older checkpoints)
+    coverage_breadth: Optional[Dict] = None
 
     def to_dict(self) -> Dict:
         return asdict(self)

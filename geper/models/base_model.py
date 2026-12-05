@@ -29,6 +29,7 @@ from typing import Any, Dict
 
 import torch
 
+from pipeline.models.capability import is_out_of_memory, oom_reason
 from utils.device_utils import get_device
 from utils.exceptions import ModelInferenceError, ModelLoadError
 from utils.logger import get_logger
@@ -227,6 +228,19 @@ class BaseGenomicModel(abc.ABC):
             # per-variant/per-model isolation in the orchestrator keeps
             # every other model and every other variant running.
             msg = str(exc)
+            if is_out_of_memory(exc):
+                # Out of memory is a resource limit, not a corrupted CUDA context: free the cache, keep the
+                # weights loaded, and report the real cause instead of the generic "Inference failed".
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                self.logger.error(
+                    f"'{self.cache_key()}' ran out of memory on a sequence of length {len(sequence)}; "
+                    "not executed for this input."
+                )
+                raise ModelInferenceError(
+                    f"Inference not executed for '{self.cache_key()}' on sequence of length {len(sequence)}: "
+                    f"{oom_reason(self.cache_key(), exc)}"
+                ) from exc
             if "CUDA" in msg or "device-side assert" in msg:
                 self.logger.error(
                     f"CUDA error during '{self.cache_key()}' inference on a "

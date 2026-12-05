@@ -34,12 +34,16 @@ from component_identity import COMPONENT_NAME, SHORT_NAME  # noqa: E402
 from config import CONFIG  # noqa: E402
 from pipeline.hpo.utils import build_phenotype_result  # noqa: E402
 from pipeline.orchestrator import GeperPipeline  # noqa: E402
+from report import negative_result  # noqa: E402
 from pipeline.run_status import EXIT_OK, degraded_reasons, exit_code_for_document  # noqa: E402
 from utils.exceptions import PipelineError  # noqa: E402
 from utils.logger import get_logger  # noqa: E402
 from utils.service_health import HEALTH, default_service_checks  # noqa: E402
 
 logger = get_logger(__name__)
+
+# `--negative-result-report`: the run finished and wrote its audit document, but no negative statement is established.
+EXIT_NEGATIVE_NOT_ESTABLISHED = 4
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -202,6 +206,34 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "malformed file is logged as a warning, never fatal."
         ),
     )
+    parser.add_argument(
+        "--negative-result-report",
+        action="store_true",
+        help=(
+            "Opt in to the negative-result pathway (docs/NEGATIVE_RESULT_REPORTS.md): a well-formed VCF with ZERO variant "
+            "records produces a distinct negative-result document instead of aborting. The outcome is "
+            "`no_variants_in_validated_scope` ONLY when QC (every metric measured against an EXPLICITLY configured "
+            "GEPER_QC_*_PASS_MIN threshold) AND the caller's completion attestation both hold; otherwise the document is "
+            "written for audit as `qc_failed`/`analysis_incomplete` (never run_complete) and the process exits 4. "
+            "Default off: a zero-record VCF still aborts. Malformed/truncated VCFs always abort."
+        ),
+    )
+    parser.add_argument(
+        "--caller-manifest",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Path to the variant caller's completion MANIFEST (schema geper-caller-manifest/1, shared/caller_manifest.py). It is "
+            "validated against --vcf (checksum, size, record count, the sample in the VCF header), the schema, its integrity "
+            "digest/signature and the --assembly; the caller's completion is attested ONLY if it validates. Only meaningful with "
+            "--negative-result-report. Absent or invalid = not attested (fail closed)."
+        ),
+    )
+    parser.add_argument(
+        "--variant-caller-completed",
+        action="store_true",
+        help=argparse.SUPPRESS,  # REMOVED: a self-declared flag is not evidence; refused with a pointer to --caller-manifest
+    )
     return parser
 
 
@@ -233,6 +265,29 @@ def main() -> int:
         parser.error("--blast-db is required when --blast-mode is 'local' (or set GEPER_BLAST_DATABASE).")
     if args.max_variants is not None and args.max_variants <= 0:
         parser.error("--max-variants must be a positive integer.")
+    if args.variant_caller_completed:
+        parser.error(
+            "--variant-caller-completed has been removed: a self-declared completion flag is not evidence of variant calling. "
+            "Supply the caller's manifest with --caller-manifest PATH (docs/CALLER_MANIFEST.md)."
+        )
+    caller_attestation = None
+    caller_completed = None
+    if args.caller_manifest:
+        try:
+            from shared import caller_manifest as _caller_manifest
+        except ModuleNotFoundError:  # run as `python main.py` from geper/ without PYTHONPATH: the repository root holds shared/
+            sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            from shared import caller_manifest as _caller_manifest
+
+        verdict = _caller_manifest.validate_manifest(
+            _caller_manifest.load_manifest(args.caller_manifest),
+            vcf_path=args.vcf,
+            expected_assembly=args.assembly,
+        )
+        caller_attestation = verdict.to_dict()
+        caller_completed = True if verdict.valid else None
+        if not verdict.valid:
+            logger.error(f"caller manifest NOT accepted: {', '.join(verdict.reasons)}")
 
     phenotype_result = build_phenotype_result(args.hpo_terms, args.phenotype_file, logger=logger)
 
@@ -257,6 +312,9 @@ def main() -> int:
             patient_meta_path=args.patient_meta,
             qc_metrics_path=args.qc_metrics_json,
             phenotype_result=phenotype_result,
+            negative_result_report=args.negative_result_report,
+            variant_caller_completed=caller_completed,
+            caller_attestation=caller_attestation,
         )
 
         HEALTH.run_startup_checks(default_service_checks())
@@ -279,6 +337,19 @@ def main() -> int:
     # PIPE-13: a run that finished but is degraded (a required source offline, failed variants, a report that could not be
     # rendered) is not a success at the process boundary. The outputs stay on disk as an audit trail.
     exit_code = exit_code_for_document(document)
+    neg = document.get("negative_result") if isinstance(document, dict) else None
+    if (
+        args.negative_result_report
+        and isinstance(neg, dict)
+        and neg.get("outcome") in (negative_result.QC_FAILED, negative_result.ANALYSIS_INCOMPLETE)
+    ):
+        # The audit document is on disk, but a negative statement was NOT established (QC failed/unresolved or completion not
+        # attested): not a success at the process boundary, so no caller can record it as a finished result.
+        logger.error(
+            f"{SHORT_NAME}: negative result NOT established ({neg.get('outcome')}: {', '.join(neg.get('reasons') or [])}) "
+            f"-> exit code {EXIT_NEGATIVE_NOT_ESTABLISHED}."
+        )
+        return EXIT_NEGATIVE_NOT_ESTABLISHED
     if exit_code != EXIT_OK:
         logger.error(
             f"{SHORT_NAME} run finished DEGRADED -> exit code {exit_code}: {', '.join(degraded_reasons(document))}"

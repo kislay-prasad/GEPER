@@ -376,6 +376,83 @@ def derive_order_stages(
 # ─── Errors ──────────────────────────────────────────────────────────────────
 
 
+
+
+PORTAL_AUDIT_LIST_IDS_CAP = 100
+
+
+def _portal_read_details(surface: str):
+    """D5: the audit `details` of a patient-portal report read. The ACTING PATIENT (its own login and patient id, from the session),
+    the surface, the correlation id, and for a list the report ids and their count. Identifiers and a count only: no report
+    content, no variant, no hash, no credential. Built from the caller's own parameters, so it is safe on a denied row too."""
+
+    def build(params: dict[str, Any], result: Any) -> dict[str, Any]:
+        ps = params.get("patient_session")
+        out: dict[str, Any] = {
+            "surface": surface,
+            "actor": f"patient_login:{getattr(ps, 'patient_login_id', None)}",
+            "patient_id": str(getattr(ps, "patient_id", None)),
+            "correlation_id": params.get("correlation_id"),
+        }
+        if surface == "list" and isinstance(result, list):
+            ids = [str(r.get("report_id")) for r in result if isinstance(r, dict)]
+            out["report_count"] = len(ids)
+            out["report_ids"] = ids[:PORTAL_AUDIT_LIST_IDS_CAP]
+            out["report_ids_truncated"] = len(ids) > PORTAL_AUDIT_LIST_IDS_CAP
+        elif surface == "detail" and isinstance(result, dict):
+            out["withdrawn_notice_served"] = result.get("status") == PORTAL_REPORT_WITHDRAWN
+        return out
+
+    return build
+
+QC_CONTRADICTION_MARKER = "QC_CONTRADICTION_RECORD"
+
+
+def qc_contradiction_record(lims_status: str, qc_gate: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """D4: the structured record of a disagreement between the LIMS `qc_status` and the MEASURED QC, or None when they do not
+    contradict each other.
+
+    Two directions, both blocking, neither reconciled by code:
+    * ``lims_passed_measured_failed`` -- LIMS says `passed`, a found metric violates an explicitly configured threshold.
+    * ``lims_failed_measured_passed`` -- LIMS says `failed`, every metric is measured, configured and met.
+    Both source facts are kept side by side (the LIMS status, and each metric's value, threshold and verdict), so a reviewer sees
+    exactly what disagreed. No value is averaged, rounded into agreement or preferred silently: the order is blocked and a
+    person with the authority to review decides. The record carries measurements and statuses only -- no variants, no identity."""
+    if not isinstance(qc_gate, dict) or not isinstance(qc_gate.get("assessment"), dict):
+        return None
+    assessment = qc_gate["assessment"]
+    overall = assessment.get("overall")
+    if lims_status == "passed" and overall == "fail":
+        direction = "lims_passed_measured_failed"
+    elif lims_status == "failed" and overall == "pass":
+        direction = "lims_failed_measured_passed"
+    else:
+        return None
+    measured = {}
+    for name, info in sorted((assessment.get("metrics") or {}).items()):
+        if isinstance(info, dict):
+            measured[name] = {
+                "status": info.get("status"),
+                "value": info.get("value"),
+                "threshold": info.get("threshold"),
+                "verdict": info.get("verdict"),
+            }
+    return {
+        "kind": "qc_lims_contradiction",
+        "direction": direction,
+        "lims_qc_status": lims_status,
+        "measured_overall": overall,
+        "measured": measured,
+        "failed_metrics": list(assessment.get("failed") or []),
+        "resolution": "blocked_pending_authorized_review",
+    }
+
+
+def _contradiction_note(record: dict[str, Any]) -> str:
+    import json as _json
+
+    return f"{QC_CONTRADICTION_MARKER} {_json.dumps(record, sort_keys=True, separators=(',', ':'))}"
+
 class AuthenticationError(Exception):
     """Raised for every failed authentication, always with GENERIC_AUTH_ERROR."""
 
@@ -412,6 +489,12 @@ class OpenDisagreementError(ValueError):
     """RPT-06 (founder decision): a report with an OPEN clinical disagreement (a 'disagree' claim that has not been
     acknowledged and resolved) cannot be approved. A ValueError, so the routes answer 400 with this message; it names the
     count only, never a claim or a variant."""
+
+
+class AnalysisIncompleteError(ValueError):
+    """D6: a report whose analysis is incomplete -- the document says the run did not complete, was degraded, failed QC, or carries a
+    negative-result block that does not establish a negative -- cannot be approved. A ValueError, so the routes answer 400 with this
+    message; it names the reason codes only, never content."""
 
 
 class ReportBindingMismatchError(ValueError):
@@ -2210,9 +2293,31 @@ def auditable(
     resource_id_transform: Any = None,
     atomic: bool | None = None,
     skip_error_audit_for: tuple[type[BaseException], ...] = (),
+    denied_when_none: bool = False,
+    success_outcome: str = "success",
+    denied_on: tuple[type[BaseException], ...] = (),
+    denied_details: bool = False,
 ):
     """
     Decorator that wraps a DataAccess method to capture audit outcomes.
+
+    denied_when_none: AUD-OUTCOME. For a by-id lookup that answers None when the row is not in the caller's organisation
+        (foreign, absent and malformed read the same, by design: the caller must not be able to tell them apart). The
+        call returned NOTHING, so its row is `denied`, not `success`. Under the caller's own org_id, with the id the
+        caller supplied (resource_id_param) and no details -- never anything about the foreign row, which the DAO
+        never reads. The HTTP answer is untouched (the route still maps None to 404).
+
+    denied_on: RRA-01. Exception types that mean "nothing in the caller's organisation answered" for a by-id lookup that RAISES instead of
+        returning None (NotFoundError for an unknown, malformed or foreign report id: all one refusal, by design). The row is `denied`
+        (not `error`), under the caller's own org_id, with the id the caller supplied (resource_id_param) and no details -- the same shape
+        `denied_when_none` writes. The exception still propagates unchanged, so the HTTP answer is untouched. Needs resource_id_param.
+
+    denied_details: D5. With `denied_on`, also write the `details_builder` output on the `denied` row (built from the CALLER'S OWN
+        parameters and no result, so nothing about a foreign row can reach it). Default False keeps RRA-01's "no details" rows
+        exactly as they were. The portal report reads use it so a denied read names the acting patient and the correlation id.
+
+    success_outcome: the outcome written when the method returns normally. `log_failed_login` records a FAILED
+        authentication, so its row is `denied` rather than the `success` of having written the record.
 
     skip_error_audit_for: IDN-09. Exception types the METHOD ITSELF has already put on the record, so the generic
         `error` row is not written for them (it would duplicate the method's own row under the method's success
@@ -2352,6 +2457,9 @@ def auditable(
             "@auditable: resource_id_param and resource_id_from_result both declared. "
             "An audit row has one subject; declare one source for it."
         )
+
+    if denied_on and resource_id_param is None:
+        raise ConfigurationError("@auditable: denied_on records the id the caller supplied, so it needs resource_id_param.")
 
     # DBP-01: the effective atomicity, fixed once per decoration. None means atomic; a denials-only wrapper never is.
     atomic_effective = (True if atomic is None else bool(atomic)) and not audit_denials_only
@@ -2559,7 +2667,7 @@ def auditable(
                     action_name,
                     resource_type,
                     resource_id=str(identifier) if identifier else "<none>",
-                    outcome="success",
+                    outcome="denied" if (denied_when_none and result is None) else success_outcome,
                     org_id=write_org_id,
                     user_id=write_user_id,
                     actor_role=self._get_actor_role(session) if session else None,
@@ -2607,6 +2715,22 @@ def auditable(
             except Exception as error:
                 if owns_tx:
                     self._DataAccess__connection.rollback()
+                if denied_on and isinstance(error, denied_on) and not audit_denials_only:
+                    # RRA-01: a by-id lookup that found nothing in the caller's organisation is a refusal, recorded like one.
+                    if _rebind_for_audit(self, args, kwargs):
+                        self._write_audit_entry(
+                            action if isinstance(action, str) else action.get("denied", next(iter(action.values()))),
+                            resource_type,
+                            resource_id=str(bound_params.get(resource_id_param) or "<denied>"),
+                            outcome="denied",
+                            org_id=principal_org_id,
+                            user_id=principal_user_id,
+                            actor_role=self._get_actor_role(session) if session else None,
+                            details=(details_builder(bound_params, None) or None) if (denied_details and details_builder) else None,
+                            ip_address=bound_params.get("ip_address"),
+                        )
+                        self._DataAccess__connection.commit()
+                    raise
                 if audit_denials_only:
                     # The delegate has already recorded an ordinary error.
                     raise
@@ -2929,6 +3053,7 @@ class DataAccess:
         action="login_failed",
         resource_type="session",
         requires_session=False,
+        success_outcome="denied",
         details_builder=lambda params, result: {
             # AUTH-06: whatever reaches this method, at most an address-sized string is stored in the append-only log.
             # DATA-14: a well-formed address is kept; anything else (a typed password, a sentence, a huge string) is written as
@@ -7962,15 +8087,20 @@ class DataAccess:
     # `is_retracted` as a plain boolean beside the row. No reason, no
     # retractor, no timestamp, no `replacement_report_id`.
 
+    # D5: EVERY patient-portal report read is audited, atomically with the read (the default @auditable atomicity: the audit row and
+    # the read share one transaction, so a read cannot be served without its row and a failed audit write fails the read -- it is
+    # never silently dropped). Repeated reads are separate events. The rows hold identifiers and a count, never content.
     @auditable(
         action="portal_reports_read",
         resource_type="report",
         requires_session=False,
-        auditable=False,
-        reason="see get_my_patient_record -- the same open ruling covers this method",
+        resource_id_from_result=lambda _result: "list",
+        details_builder=_portal_read_details("list"),
     )
     @transactional
-    def list_my_released_reports(self, patient_session: "PatientSession") -> list[dict[str, Any]]:
+    def list_my_released_reports(
+        self, patient_session: "PatientSession", correlation_id: Optional[str] = None
+    ) -> list[dict[str, Any]]:
         """
         Every RELEASED report belonging to the authenticated patient. TAKES NO
         PATIENT IDENTIFIER, and takes no identifier of any other kind either.
@@ -8056,11 +8186,18 @@ class DataAccess:
         action="portal_report_read",
         resource_type="report",
         requires_session=False,
-        auditable=False,
-        reason="see get_my_patient_record -- the same open ruling covers this method",
+        resource_id_param="report_id",
+        details_builder=_portal_read_details("detail"),
+        # A miss (another patient's, another organisation's, an unreleased or an invented id: ONE refusal by design) is a `denied`
+        # row under the CALLER'S organisation, with the id the caller supplied and the acting patient; nothing about the row that
+        # was not found, because the query never read one.
+        denied_on=(NotFoundError,),
+        denied_details=True,
     )
     @transactional
-    def get_my_released_report(self, patient_session: "PatientSession", report_id: uuid.UUID) -> dict[str, Any]:
+    def get_my_released_report(
+        self, patient_session: "PatientSession", report_id: uuid.UUID, correlation_id: Optional[str] = None
+    ) -> dict[str, Any]:
         """
         ONE released report of the authenticated patient's, by its id.
 
@@ -10771,7 +10908,11 @@ class DataAccess:
     # -- patients --------------------------------------------------------------------------------------
 
     @auditable(
-        action="staff_patient_read", resource_type="patient", requires_session=True, resource_id_param="patient_id"
+        action="staff_patient_read",
+        resource_type="patient",
+        requires_session=True,
+        resource_id_param="patient_id",
+        denied_when_none=True,
     )
     @transactional
     def read_patient(self, session: Session, patient_id: uuid.UUID) -> Optional[dict[str, Any]]:
@@ -10860,7 +11001,13 @@ class DataAccess:
     def _staff_holds(self, session: Session, roles: Sequence[str]) -> bool:
         return bool({a.role for a in self._user_roles_rows(session)}.intersection(roles))
 
-    @auditable(action="staff_order_read", resource_type="order", requires_session=True, resource_id_param="order_id")
+    @auditable(
+        action="staff_order_read",
+        resource_type="order",
+        requires_session=True,
+        resource_id_param="order_id",
+        denied_when_none=True,
+    )
     @transactional
     def read_order(self, session: Session, order_id: uuid.UUID) -> Optional[dict[str, Any]]:
         """One order of the caller's organisation, or None."""
@@ -10958,7 +11105,11 @@ class DataAccess:
         }
 
     @auditable(
-        action="staff_consent_read", resource_type="consent", requires_session=True, resource_id_param="consent_id"
+        action="staff_consent_read",
+        resource_type="consent",
+        requires_session=True,
+        resource_id_param="consent_id",
+        denied_when_none=True,
     )
     @transactional
     def read_consent(self, session: Session, consent_id: uuid.UUID) -> Optional[dict[str, Any]]:
@@ -10974,7 +11125,11 @@ class DataAccess:
     }
 
     @auditable(
-        action="staff_consent_list", resource_type="patient", requires_session=True, resource_id_param="patient_id"
+        action="staff_consent_list",
+        resource_type="patient",
+        requires_session=True,
+        resource_id_param="patient_id",
+        denied_when_none=True,
     )
     @transactional
     def list_patient_consents(
@@ -11039,7 +11194,13 @@ class DataAccess:
             "qc_reason": row.get("qc_reason") if reason else None,
         }
 
-    @auditable(action="staff_sample_read", resource_type="sample", requires_session=True, resource_id_param="sample_id")
+    @auditable(
+        action="staff_sample_read",
+        resource_type="sample",
+        requires_session=True,
+        resource_id_param="sample_id",
+        denied_when_none=True,
+    )
     @transactional
     def read_sample(self, session: Session, sample_id: uuid.UUID) -> Optional[dict[str, Any]]:
         """One sample of the caller's organisation, or None."""
@@ -11184,7 +11345,13 @@ class DataAccess:
         ]
         return {"items": items, "total": total, "limit": lim, "offset": off}
 
-    @auditable(action="staff_user_read", resource_type="user", requires_session=True, resource_id_param="user_id")
+    @auditable(
+        action="staff_user_read",
+        resource_type="user",
+        requires_session=True,
+        resource_id_param="user_id",
+        denied_when_none=True,
+    )
     @transactional
     def read_staff_user(self, session: Session, user_id: uuid.UUID) -> Optional[dict[str, Any]]:
         """One staff member of the caller's organisation with their CURRENT role assignments, or None (foreign,
@@ -12209,8 +12376,8 @@ class DataAccess:
         action="report_status_read",
         resource_type="report",
         requires_session=True,
-        auditable=False,
-        reason="read is not a resource action; the sign-off or export that uses it is itself audited",
+        resource_id_param="report_id",
+        denied_when_none=True,
     )
     @transactional
     def read_report_status(self, session: Session, report_id: uuid.UUID) -> Optional[dict[str, Any]]:
@@ -12223,8 +12390,8 @@ class DataAccess:
         action="report_revision_read",
         resource_type="report",
         requires_session=True,
-        auditable=False,
-        reason="read is not a resource action; the sign-off or export that uses it is itself audited",
+        resource_id_param="report_id",
+        denied_on=(NotFoundError,),
     )
     @transactional
     def read_report_revision(self, session: Session, report_id: uuid.UUID) -> dict[str, Any]:
@@ -12239,9 +12406,8 @@ class DataAccess:
         action="signoff_state_read",
         resource_type="report",
         requires_session=True,
-        auditable=False,
-        reason="read is not a resource action; it writes nothing, and recovery from an interrupted sign-off "
-        "is itself audited when it acts",
+        resource_id_param="report_id",
+        denied_when_none=True,
     )
     @transactional
     def read_signoff_state(self, session: Session, report_id: uuid.UUID) -> Optional[dict[str, Any]]:
@@ -13118,6 +13284,42 @@ class DataAccess:
         except Exception:
             return "vcf_no_variants"
 
+    @auditable(
+        auditable=False,
+        action="validate_vcf",
+        resource_type="vcf",
+        requires_session=False,
+        reason="reads VCF files, not clinical data",
+    )
+    def validate_vcf_zero_records_wellformed(self, vcf_path: str) -> str:
+        """
+        Is this a WELL-FORMED VCF that genuinely contains zero variant records (the only input the negative-result pathway
+        may accept)? Stricter than `validate_vcf_variant_count`, which answers `vcf_no_variants` for ANY failure to read.
+
+        The file is read to its END: an intact gzip stream (a truncated or corrupt one raises while reading), a `#CHROM`
+        header line seen, no data line of any kind (a blank line counts as a data line, as in `validate_vcf_variant_count`).
+
+        Returns a reason string (enum):
+          - "zero_records_wellformed": readable to the end, `#CHROM` header present, no record lines
+          - "vcf_has_records": at least one non-header line (this is NOT a zero-variant VCF)
+          - "vcf_header_missing": readable, but no `#CHROM` header line
+          - "vcf_unreadable": the file cannot be read to its end (truncated/corrupt gzip, I/O or decoding error)
+        """
+        import gzip
+
+        try:
+            opener = gzip.open if vcf_path.endswith(".gz") else open
+            seen_header = False
+            with opener(Path(vcf_path), "rt", encoding="utf-8", errors="strict", newline=None) as f:
+                for line in f:
+                    if line.startswith("#CHROM"):
+                        seen_header = True
+                    elif not line.startswith("#"):
+                        return "vcf_has_records"
+            return "zero_records_wellformed" if seen_header else "vcf_header_missing"
+        except Exception:
+            return "vcf_unreadable"
+
     # ── Phase 5d: Orchestration layer (validates all 5a checks, wires exceptions) ──
 
     @auditable(action="validate_order_for_submission", resource_type="order")
@@ -13131,9 +13333,26 @@ class DataAccess:
         expected_assembly: str,
         consent_scope: str,
         actor: str,
+        qc_gate: Optional[dict[str, Any]] = None,
+        zero_variant_pathway_permitted: bool = False,
+        zero_variant_blocked_reasons: Optional[list[str]] = None,
     ) -> tuple[bool, Optional[uuid.UUID]]:
         """
         Orchestration layer: run all Phase 5a checks and wire exceptions on failure.
+
+        Optional QC / negative-result inputs (additive; defaults reproduce the earlier behaviour exactly):
+
+        * `qc_gate`: the result of `report.negative_result.qc_gate` (the caller's measurements judged against EXPLICITLY
+          configured thresholds). When its `state` is "blocked" -- a measured value violates a configured threshold, which
+          for a LIMS `passed` sample is a contradiction -- step 4 raises the existing `qc_failed` exception: a submitted
+          "passed" is never trusted over a measurement. "resolved"/"unresolved"/None never block here.
+        * `zero_variant_pathway_permitted`: the caller attests that QC is resolved AND the variant caller's completion is
+          attested. Only then, and only for a VCF that `validate_vcf_zero_records_wellformed` proves is intact and has zero
+          records, does step 9 let a zero-record VCF through (to the engine's negative-result pathway). In every other case
+          a zero-record or unreadable VCF still raises `vcf_no_variants`.
+        * `zero_variant_blocked_reasons`: why the pathway is NOT permitted (QC unresolved, completion not attested, ...);
+          only text added to the `vcf_no_variants` exception so the operator can see why a zero-variant sample was held.
+
 
         Runs checks in order:
         1. check_consent (precondition)
@@ -13241,12 +13460,34 @@ class DataAccess:
         qc_result = self.check_qc_passed(session, order_id, sample_id)
         if qc_result != "qc_ok":
             reason_code = qc_result
+            message = f"QC check failed: {reason_code}"
+            # D4: LIMS says failed while every measurement passes -> keep both sources side by side; still blocked.
+            contradiction = qc_contradiction_record("failed", qc_gate) if qc_result == "qc_failed" else None
+            if contradiction is not None:
+                message += " (LIMS qc_status is failed but the measurements pass) " + _contradiction_note(contradiction)
             exc_id = self.create_or_reopen_exception(
                 session,
                 order_id,
                 REASON_CODE_TO_CATEGORY[reason_code].value,
                 reason_code,
-                f"QC check failed: {reason_code}",
+                message,
+                REASON_CODE_TO_OWNER[reason_code],
+                actor,
+            )
+            return False, exc_id
+
+        # 4b. A LIMS `passed` is never trusted over a measurement: a found metric below an explicitly configured threshold
+        # blocks the order on the existing `qc_failed` code, whichever pathway the VCF would take.
+        if isinstance(qc_gate, dict) and qc_gate.get("state") == "blocked":
+            reason_code = "qc_failed"
+            exc_id = self.create_or_reopen_exception(
+                session,
+                order_id,
+                REASON_CODE_TO_CATEGORY[reason_code].value,
+                reason_code,
+                "QC check failed: sample QC status is passed but the measurements do not support it "
+                f"({', '.join(qc_gate.get('reasons') or [])}). "
+                + _contradiction_note(qc_contradiction_record("passed", qc_gate) or {"kind": "qc_lims_contradiction"}),
                 REASON_CODE_TO_OWNER[reason_code],
                 actor,
             )
@@ -13314,6 +13555,12 @@ class DataAccess:
 
         # 9. Validate VCF variant count
         variants_result = self.validate_vcf_variant_count(vcf_path)
+        if variants_result == "vcf_no_variants" and zero_variant_pathway_permitted:
+            # Owner decision: a VALID zero-variant sample goes to the negative-result pathway -- only for an intact, well-formed
+            # VCF with zero records (steps 5-8 above have already passed: header, build, sample column). Unreadable, truncated
+            # or headerless input never qualifies and keeps the exception.
+            if self.validate_vcf_zero_records_wellformed(vcf_path) == "zero_records_wellformed":
+                variants_result = "variants_ok"
         if variants_result != "variants_ok":
             reason_code = variants_result
             exc_id = self.create_or_reopen_exception(
@@ -13321,7 +13568,12 @@ class DataAccess:
                 order_id,
                 REASON_CODE_TO_CATEGORY[reason_code].value,
                 reason_code,
-                f"VCF variant count validation failed: {reason_code}",
+                f"VCF variant count validation failed: {reason_code}"
+                + (
+                    f" (negative-result pathway not permitted: {', '.join(zero_variant_blocked_reasons)})"
+                    if reason_code == "vcf_no_variants" and zero_variant_blocked_reasons
+                    else ""
+                ),
                 REASON_CODE_TO_OWNER[reason_code],
                 actor,
             )
@@ -14296,6 +14548,7 @@ class DataAccess:
         requires_session=True,
         auditable=True,
         reason="retrieve single exception with full event history",
+        denied_when_none=True,
     )
     def get_exception_by_id(self, session: Session, exception_id: uuid.UUID) -> Optional[ExceptionDTO]:
         """Get a single exception by ID with full event history (org-scoped)."""
@@ -15459,6 +15712,9 @@ class DataAccess:
         # FOUNDER DECISION (RPT-06): an open clinical disagreement blocks approval until acknowledged and resolved.
         self._require_no_open_disagreements(session, report_id)
 
+        # D6: an incomplete analysis is never approved, whatever else has been done to the report.
+        self._require_analysis_complete(session, interpretation_id)
+
         # FOUNDER DECISION (RPT-01): when the caller presents the hash of the document it rendered, the server verifies it
         # against its own stored document BEFORE accepting the sign-off. The HTTP route always supplies it.
         if expected_document_sha256 is not None:
@@ -16330,6 +16586,50 @@ class DataAccess:
         'ORDER BY c."timestamp", c.id'
     )
 
+    @staticmethod
+    def _analysis_incompleteness_reasons(document: Any) -> list[str]:
+        """D6. The reason codes for which a stored run document is NOT an approvable, complete analysis; empty when no explicit
+        signal says it is incomplete. Signals: `run_complete` present and not exactly true; `run_status.status` == "degraded";
+        `qc_assessment.overall` == "fail"; a `negative_result` block whose outcome is not an established negative
+        (`no_variants_in_validated_scope` / `no_reportable_variants`); a `findings_classification` of `qc_failed` or
+        `analysis_incomplete`. Limit, stated plainly: a document with NONE of these keys (one written before they existed, or
+        inserted directly) is not refused here -- the worker only stores documents that carry `run_complete` true
+        (`validate_engine_output`), so completeness is enforced at ingestion; this gate is the second, independent line."""
+        if isinstance(document, str):
+            try:
+                document = json.loads(document)
+            except ValueError:
+                return ["run_document_unreadable"]
+        if not isinstance(document, dict):
+            return ["run_document_not_an_object"]
+        reasons: list[str] = []
+        if "run_complete" in document and document["run_complete"] is not True:
+            reasons.append("run_incomplete")
+        run_status = document.get("run_status")
+        if isinstance(run_status, dict) and run_status.get("status") == "degraded":
+            reasons.append("run_degraded")
+        qc = document.get("qc_assessment")
+        if isinstance(qc, dict) and qc.get("overall") == "fail":
+            reasons.append("qc_failed")
+        neg = document.get("negative_result")
+        if isinstance(neg, dict) and neg.get("outcome") not in ("no_variants_in_validated_scope", "no_reportable_variants"):
+            reasons.append(f"negative_result_not_established:{neg.get('outcome')}")
+        findings = document.get("findings_classification")
+        if isinstance(findings, dict) and findings.get("category") in ("qc_failed", "analysis_incomplete"):
+            reasons.append(f"findings_{findings.get('category')}")
+        return reasons
+
+    def _require_analysis_complete(self, session: Session, interpretation_id: uuid.UUID) -> None:
+        """D6. Read-only; raises `AnalysisIncompleteError` listing the reason codes (see `_analysis_incompleteness_reasons`)."""
+        row = self._query_one(
+            "SELECT run_document FROM interpretations WHERE id = %s AND org_id = %s", (interpretation_id, session.org_id)
+        )
+        reasons = self._analysis_incompleteness_reasons(row[0]) if row is not None else ["interpretation_missing"]
+        if reasons:
+            raise AnalysisIncompleteError(
+                "This report cannot be approved: its analysis is incomplete (" + ", ".join(reasons) + ")."
+            )
+
     def _require_no_open_disagreements(self, session: Session, report_id: uuid.UUID) -> None:
         """RPT-06. Read-only; raises `OpenDisagreementError` (a count, nothing else). A disagreement is OPEN until it has a
         `resolved` row; one superseded by a later claim of its author is no longer the claim in force and does not block."""
@@ -16344,8 +16644,8 @@ class DataAccess:
         action="disagreements_listed",
         resource_type="report",
         requires_session=True,
-        auditable=False,
-        reason="read is not a resource action: reading the open disagreements of a report writes nothing",
+        resource_id_param="report_id",
+        denied_on=(NotFoundError,),
     )
     def list_open_disagreements(self, session: Session, report_id: uuid.UUID) -> list[dict[str, Any]]:
         """RPT-06: the disagreements still blocking approval of one report (no reason text), oldest first."""
@@ -16520,8 +16820,8 @@ class DataAccess:
         action="review_history_read",
         resource_type="report",
         requires_session=True,
-        auditable=False,
-        reason="read is not a resource action: reading the returns and resolutions of a report writes nothing",
+        resource_id_param="report_id",
+        denied_on=(NotFoundError,),
     )
     def get_report_review_history(self, session: Session, report_id: uuid.UUID) -> dict[str, list[dict[str, Any]]]:
         """RPT-21 / RPT-06: the whole review history of one report, oldest first: every return (who, when, why, what to
@@ -17226,8 +17526,7 @@ class DataAccess:
         resource_type="report",
         resource_id_param="report_id",
         requires_session=True,
-        auditable=False,
-        reason="read is not a resource action: reading the integrity record of a final report writes nothing",
+        denied_when_none=True,
     )
     def get_final_report_record(self, session: Session, report_id: uuid.UUID) -> Optional[dict[str, Any]]:
         """RPT-01: the hashes of the stored final artefacts and the canonical pre-sign-off document hash (no bytes), or None."""
@@ -17239,6 +17538,7 @@ class DataAccess:
         resource_type="report",
         resource_id_param="report_id",
         requires_session=True,
+        denied_on=(NotFoundError,),
         auditable=True,
         reason="RPT-01: a final signed artefact was served; what is served is exactly the stored bytes",
         details_builder=lambda params, result: {"report_id": str(params.get("report_id")), "kind": params.get("kind")},
@@ -17276,6 +17576,7 @@ class DataAccess:
         resource_type="report",
         resource_id_param="report_id",
         requires_session=True,
+        denied_on=(NotFoundError,),
         auditable=True,
         reason="RPT-13: the original signed bytes of a RETRACTED report were read for internal audit (never an export)",
         details_builder=lambda params, result: {"report_id": str(params.get("report_id")), "kind": params.get("kind")},

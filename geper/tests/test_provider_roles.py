@@ -148,10 +148,13 @@ class DisagreementsStayVisibleTest(unittest.TestCase):
             "either correct for its purpose or a defect, and nobody has ruled",
         )
 
-    def test_nine_providers_reach_the_engine_but_not_the_bundle(self):
+    def test_ten_providers_reach_the_engine_but_not_the_bundle(self):
         reaches = set(keys_with_role(ProviderRole.REACHES_EVALUATE))
         bundle = set(keys_with_role(ProviderRole.IN_RAW_EVIDENCE_BUNDLE))
-        self.assertEqual(len(reaches - bundle), 9)
+        # Nine pre-existing, plus mtdna_population (gnomAD-mt snapshot evidence, chrM only,
+        # added with the mtDNA population-evidence work; deliberately not a raw-bundle field).
+        self.assertEqual(len(reaches - bundle), 10)
+        self.assertIn("mtdna_population", reaches - bundle)
 
     def test_dbsnp_reaches_evaluate_but_no_criterion_reads_it(self):
         """The defect no container over providers could have caught."""

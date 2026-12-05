@@ -1130,11 +1130,21 @@ class TestBcftoolsNormIntegration:
     argv IS the command production actually built -- not a copy of it.
     """
 
+    @pytest.fixture(autouse=True)
+    def _manifest_step_is_out_of_scope(self, monkeypatch):
+        """These tests replace the caller and filter with doubles and check bcftools command routing with a placeholder BAM. The caller
+        manifest describes real input files and is covered with real files in test_caller_manifest_real.py; here only that step is
+        stubbed, so what is being tested (routing, argv) is unchanged."""
+        from pipeline.variant_calling.stage import VariantCallingStage as _VCS
+
+        monkeypatch.setattr(_VCS, "_write_caller_manifest", lambda self, **kw: "")
+
     def _run_stage_and_capture_norm_cmd(self, tmp_path, reference_fasta="/path/to/hg38.fa"):
         """Drives VariantCallingStage.run() for real and returns the exact
         argv list passed to the real `bcftools norm` subprocess call."""
         from pipeline.variant_calling.filtering import FilterSummary
         from pipeline.variant_calling.stage import VariantCallingStage
+        from tests import support_vcf
 
         captured: Dict = {}
 
@@ -1156,9 +1166,15 @@ class TestBcftoolsNormIntegration:
             patch(
                 "pipeline.variant_calling.stage.freebayes_runner.is_available", return_value=True
             ),
-            patch("pipeline.variant_calling.stage.freebayes_runner.run_freebayes"),
+            patch(
+                "pipeline.variant_calling.stage.freebayes_runner.run_freebayes",
+                side_effect=support_vcf.fake_run_freebayes,
+            ),
             patch("pipeline.variant_calling.stage.spawn_tracked", side_effect=_fake_spawn_tracked),
-            patch("pipeline.variant_calling.stage.apply_pass_filter", return_value=FilterSummary()),
+            patch(
+                "pipeline.variant_calling.stage.apply_pass_filter",
+                side_effect=support_vcf.fake_apply_pass_filter_factory(FilterSummary(), "TESTSAMPLE"),
+            ),
         ):
             stage = VariantCallingStage({"variant_calling": {"threads": 1}})
             stage.run(

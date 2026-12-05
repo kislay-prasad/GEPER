@@ -524,7 +524,21 @@ POST /interpretations
     "sample_ref": "<opaque platform sample ref>",
     "consent_ref": "<platform consent id>",
     "hpo_terms": { ... },                    optional
-    "qc_metrics": { ... }                    optional
+    "qc_metrics": { ... },                   optional
+    "caller_manifest": { ... }               optional; the variant caller's
+                                             completion MANIFEST
+                                             (geper-caller-manifest/1,
+                                             docs/CALLER_MANIFEST.md). A
+                                             self-declared flag is never
+                                             proof: the manifest is validated
+                                             against the VCF, sample, run and
+                                             reference. Absent / invalid =
+                                             NOT attested (fail closed); only
+                                             a zero-variant order needs it
+    "variant_caller_completed": null         REMOVED: any non-null value is
+                                             refused with 422 (a boolean flag
+                                             is not evidence); send
+                                             caller_manifest instead
   }
   → 202 { "id": "...",                       CREATED: a new submission
           "status": "queued",

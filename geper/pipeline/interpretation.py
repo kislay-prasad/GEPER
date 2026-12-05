@@ -84,6 +84,7 @@ class InterpretationEngine:
         hpo_result: Optional[Dict[str, Any]] = None,
         phenotype_result: Optional[Dict[str, Any]] = None,
         functional_evidence_result: Optional[Dict[str, Any]] = None,
+        mtdna_population_result: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         evidence: List[str] = []
         # float, not int: weights accumulated below range from
@@ -415,6 +416,7 @@ class InterpretationEngine:
                 hpo_result=hpo_result,
                 phenotype_result=phenotype_result,
                 functional_evidence_result=functional_evidence_result,
+                mtdna_population_result=mtdna_population_result,
             )
         except Exception:
             logger.exception("ACMG rule engine failed; falling back to legacy summary only.")

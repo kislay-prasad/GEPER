@@ -60,6 +60,8 @@ from pipeline.models.status import SKIPPED as _STATUS_SKIPPED
 from pipeline.models.status import USED as _STATUS_USED
 from pipeline.provenance import EVIDENCE_SOURCE_TO_PROVENANCE_PREFIX, RETRIEVAL_MODE_LABELS
 from pipeline.stage_schemas import StageStatus as _StageStatus
+from report.findings_classification import findings_disclosure_text
+from report.negative_result import negative_result_lines, qc_unresolved_caveat_text
 from report.clinical_report_builder import (
     candidate_interpretation_of,
     ACMG_METHODOLOGY_STATEMENT,
@@ -1764,6 +1766,12 @@ def _build_clinician_summary_flowables(
     unanalysed_caveat = unanalysed_records_caveat_text(document)
     if unanalysed_caveat:
         attention_lines.append(unanalysed_caveat)
+    qc_caveat = qc_unresolved_caveat_text(document)
+    if qc_caveat:
+        attention_lines.append(esc(qc_caveat))
+    findings_caveat = findings_disclosure_text(document)
+    if findings_caveat:
+        attention_lines.append(esc(findings_caveat))
 
     # Heading + its first line of content are wrapped in `KeepTogether` so
     # the heading can never be stranded alone at the bottom of a page with
@@ -3033,6 +3041,14 @@ def generate_pdf(
     # STATEMENT`'s own docstring comment in clinical_report_builder.py
     # for the full citation and the Tavtigian-vs-Richards divergence
     # this exists to prevent silently misreading.
+    # A zero-variant run that went through the negative-result pathway states WHAT it may and may not say, on the signed
+    # report itself: headline, outcome, reasons, the not-a-clearance statement and the limitations.
+    for kind, text in negative_result_lines(document):
+        if kind == "heading":
+            story.append(Paragraph(esc(text), styles["SectionHeading"]))
+        else:
+            story.append(Paragraph(esc(text), styles["PositioningBanner" if kind == "flag" else "BodyText"]))
+        story.append(Spacer(1, 2 * mm))
     story.append(Paragraph(ACMG_METHODOLOGY_STATEMENT, styles["Footnote"]))
     story.append(Spacer(1, 3 * mm))
     story.extend(_build_clinician_summary_flowables(document, variants, sample_id, resolved_run_id, assembly, styles))

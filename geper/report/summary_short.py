@@ -66,6 +66,8 @@ from reportlab.platypus import Image, KeepTogether, Paragraph, SimpleDocTemplate
 from component_identity import SHORT_NAME
 from pipeline.acmg_rules import mtdna_interpretation_disclaimer_short
 from pipeline.hgvs_utils import is_mitochondrial_chrom
+from report.findings_classification import findings_disclosure_text
+from report.negative_result import negative_result_lines, qc_unresolved_caveat_text
 from report.clinical_report_builder import (
     candidate_interpretation_of,
     ACMG_METHODOLOGY_STATEMENT,
@@ -877,6 +879,11 @@ def generate_short_pdf(
             story.append(KeepTogether(_build_variant_block(idx, variant_result, styles)))
     else:
         story.append(Paragraph("No variants were analysed in this run; no findings are reported.", styles["BodyText"]))
+        for kind, text in negative_result_lines(document):
+            if kind == "heading":
+                story.append(Paragraph(esc(text), styles["SectionHeading"]))
+            else:
+                story.append(Paragraph(("! " if kind == "flag" else "") + esc(text), styles["Flag" if kind == "flag" else "BodyText"]))
 
     story.append(Spacer(1, 2 * mm))
     offline_caveat = _offline_sources_caveat_text(document)
@@ -886,6 +893,14 @@ def generate_short_pdf(
     unanalysed_caveat = unanalysed_records_caveat_text(document)
     if unanalysed_caveat:
         story.append(Paragraph("! " + esc(unanalysed_caveat), styles["Flag"]))
+        story.append(Spacer(1, 1.5 * mm))
+    qc_caveat = qc_unresolved_caveat_text(document)
+    if qc_caveat:
+        story.append(Paragraph("! " + esc(qc_caveat), styles["Flag"]))
+        story.append(Spacer(1, 1.5 * mm))
+    findings_caveat = findings_disclosure_text(document)
+    if findings_caveat:
+        story.append(Paragraph("! " + esc(findings_caveat), styles["Flag"]))
         story.append(Spacer(1, 1.5 * mm))
     story.append(Paragraph(_COMPANION_NOTE.format(companion=esc(companion_filename)), styles["Footnote"]))
     story.extend(_build_signoff_block(styles))

@@ -8,7 +8,7 @@ touching pipeline logic -- only this file.
 
 import os
 from dataclasses import dataclass, field
-from typing import Dict, FrozenSet, Tuple
+from typing import Dict, FrozenSet, Optional, Tuple
 
 
 _TRUE_TOKENS = frozenset({"1", "true", "yes", "on"})
@@ -2261,6 +2261,31 @@ class QCReportConfig:
     MEAN_COVERAGE_DEPTH_PASS_MIN: float = float(os.environ.get("GEPER_QC_MEAN_COVERAGE_DEPTH_PASS_MIN", "30.0"))
     BASES_AT_20X_PASS_MIN: float = float(os.environ.get("GEPER_QC_BASES_AT_20X_PASS_MIN", "90.0"))
     Q30_SCORE_PASS_MIN: float = float(os.environ.get("GEPER_QC_Q30_SCORE_PASS_MIN", "85.0"))
+
+    # EXPLICIT CONFIGURATION (owner decision). The three numbers above are unapproved placeholders. A threshold counts as
+    # *explicitly configured* only when its GEPER_QC_*_PASS_MIN environment variable is set to a finite number (read at call
+    # time, so a deployment that sets it later, or a test that sets it, is honoured). QC GATING (negative-result pathway,
+    # `report/negative_result.py::evaluate_qc`, and the clinical preflight) consumes ONLY explicit thresholds: an unconfigured
+    # metric is UNRESOLVED -- never judged pass or fail against a placeholder. The PASS/WARNING column of the QC table keeps
+    # using the placeholder (with its caveat) for display.
+    _EXPLICIT_ENV = {
+        "mean_coverage_depth": "GEPER_QC_MEAN_COVERAGE_DEPTH_PASS_MIN",
+        "bases_at_20x": "GEPER_QC_BASES_AT_20X_PASS_MIN",
+        "q30_score": "GEPER_QC_Q30_SCORE_PASS_MIN",
+    }
+
+    def explicit_threshold(self, metric: str) -> Optional[float]:
+        """The explicitly configured PASS minimum for `metric`, or None when it is not configured (unset, blank, not a
+        finite number). Never returns a default."""
+        name = self._EXPLICIT_ENV[metric]
+        raw = os.environ.get(name)
+        if raw is None or not raw.strip():
+            return None
+        try:
+            value = float(raw)
+        except ValueError:
+            return None
+        return value if value == value and value not in (float("inf"), float("-inf")) else None
 
 
 @dataclass(frozen=True)

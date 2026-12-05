@@ -291,7 +291,7 @@ class TestCombinedWorkflow:
         assert sidecar["mean_coverage_depth"] == {"status": "found", "value": 42.7, "reason": None}
         assert sidecar["q30_score"] == {"status": "found", "value": 93.4, "reason": None}
         assert sidecar["bases_at_20x"]["status"] == "not_run"
-        assert "mosdepth" in sidecar["bases_at_20x"]["reason"] or "samtools depth" in sidecar["bases_at_20x"]["reason"]
+        assert "coverage_breadth" in sidecar["bases_at_20x"]["reason"]  # the fake Kim checkpoint carries no measurement record
 
         geper_results = json.loads(Path(result.geper_results_json).read_text())
         assert geper_results["qc_metrics_json"] == str(sidecar_path)
@@ -408,16 +408,55 @@ class TestQcMetricsFromKimCheckpoint:
         metrics = qc_metrics_from_kim_checkpoint(checkpoint)
         assert metrics["q30_score"]["value"] == 100.0
 
-    def test_bases_at_20x_is_always_not_run(self):
+    def test_bases_at_20x_without_a_measurement_record_is_not_run_never_inferred(self):
         checkpoint = {
             "completed_stages": ["fastq_validation", "qc", "alignment", "variant_calling"],
             "qc_r1": {"q30_fraction": 0.9},
-            "alignment": {"metrics": {"mean_depth": 30.0}},
+            "alignment": {"metrics": {"mean_depth": 30.0}},  # a high mean depth must NOT be turned into a breadth value
         }
         metrics = qc_metrics_from_kim_checkpoint(checkpoint)
         assert metrics["bases_at_20x"]["status"] == "not_run"
         assert metrics["bases_at_20x"]["value"] is None
-        assert metrics["bases_at_20x"]["reason"]  # non-empty, names the missing tool step
+        assert "coverage_breadth" in metrics["bases_at_20x"]["reason"]
+
+    @staticmethod
+    def _cb_checkpoint(record):
+        return {
+            "completed_stages": ["fastq_validation", "qc", "alignment"],
+            "qc_r1": {"q30_fraction": 0.9},
+            "alignment": {"metrics": {"mean_depth": 30.0, "coverage_breadth": record}},
+        }
+
+    def test_bases_at_20x_is_translated_from_a_measured_record(self):
+        rec = {"status": "found", "value": 96.25, "reason": None, "min_depth": 20}
+        m = qc_metrics_from_kim_checkpoint(self._cb_checkpoint(rec))
+        assert m["bases_at_20x"] == {"status": "found", "value": 96.25, "reason": None}
+
+    def test_below_any_threshold_value_is_still_reported_as_measured(self):
+        rec = {"status": "found", "value": 12.5, "reason": None, "min_depth": 20}
+        assert qc_metrics_from_kim_checkpoint(self._cb_checkpoint(rec))["bases_at_20x"]["value"] == 12.5
+
+    @pytest.mark.parametrize(
+        "rec",
+        [
+            {"status": "error", "value": None, "reason": "samtools depth failed"},
+            {"status": "found", "value": None, "reason": None, "min_depth": 20},
+            {"status": "found", "value": float("nan"), "reason": None, "min_depth": 20},
+            {"status": "found", "value": float("inf"), "reason": None, "min_depth": 20},
+            {"status": "found", "value": "99", "reason": None, "min_depth": 20},
+            {"status": "found", "value": True, "reason": None, "min_depth": 20},
+            {"status": "found", "value": 100.5, "reason": None, "min_depth": 20},
+            {"status": "found", "value": -1, "reason": None, "min_depth": 20},
+            {"status": "found", "value": 99.0, "reason": None, "min_depth": 10},  # measured at 10x, not 20x
+            {"status": "found", "value": 99.0, "reason": None},  # depth not recorded
+            "99.0",
+            [],
+        ],
+    )
+    def test_malformed_or_failed_measurement_is_error_never_a_value(self, rec):
+        m = qc_metrics_from_kim_checkpoint(self._cb_checkpoint(rec))
+        assert m["bases_at_20x"]["status"] == "error" and m["bases_at_20x"]["value"] is None
+        assert m["bases_at_20x"]["reason"]
 
     def test_qc_stage_not_in_completed_stages_is_error_not_not_run(self):
         """The exact landmine: 'qc' never completed (QCStage raised past
@@ -453,11 +492,10 @@ class TestQcMetricsFromKimCheckpoint:
         assert metrics["mean_coverage_depth"]["status"] == "error"
         assert "did not complete" in metrics["mean_coverage_depth"]["reason"]
 
-    def test_empty_checkpoint_is_all_error_except_bases_at_20x(self):
+    def test_empty_checkpoint_is_all_error(self):
         metrics = qc_metrics_from_kim_checkpoint({})
-        assert metrics["mean_coverage_depth"]["status"] == "error"
-        assert metrics["q30_score"]["status"] == "error"
-        assert metrics["bases_at_20x"]["status"] == "not_run"
+        assert {m["status"] for m in metrics.values()} == {"error"}
+        assert all(m["value"] is None for m in metrics.values())
 
     def test_write_qc_metrics_sidecar_writes_valid_json(self, tmp_path):
         checkpoint = {

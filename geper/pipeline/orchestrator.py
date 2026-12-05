@@ -26,6 +26,7 @@ is nothing to process without it.
 
 import itertools
 import dataclasses
+import json
 import os
 from contextlib import nullcontext
 from typing import Any, Dict, List, Optional, Tuple
@@ -122,6 +123,7 @@ from pipeline.router import HYENADNA, SequenceRouter
 from pipeline.sequence_context import SequenceContextGenerator
 from pipeline.uniprot.lookup import UniProtLookup
 from pipeline.vcf_parser import Variant, VCFParser
+from report import findings_classification, negative_result
 from report.json_builder import JSONResultBuilder, build_variant_result
 from report.summary import _parse_patient_meta, _parse_qc_metrics, generate_pdf
 from report.summary_short import generate_short_pdf
@@ -259,6 +261,9 @@ class GeperPipeline:
         patient_meta_path: Optional[str] = None,
         qc_metrics_path: Optional[str] = None,
         phenotype_result: Optional[Dict[str, Any]] = None,
+        negative_result_report: bool = False,
+        variant_caller_completed: Optional[bool] = None,
+        caller_attestation: Optional[Dict[str, Any]] = None,
     ):
         log_environment_versions()
 
@@ -410,6 +415,15 @@ class GeperPipeline:
         # `bridge/combined_pipeline.py`'s FASTQ->Report workflow (which
         # actually ran kim_pipeline's alignment/QC stages) supplies this.
         self.qc_metrics_path = qc_metrics_path
+        # Opt-in negative-result pathway (report/negative_result.py, docs/NEGATIVE_RESULT_REPORTS.md). False (default) keeps the
+        # historical fail-closed behaviour: a VCF with no records aborts with PipelineError. When True, a well-formed zero-record
+        # VCF yields a distinct negative-result document instead; `variant_caller_completed` is the caller's attestation that the
+        # upstream variant caller finished (a plain VCF cannot prove it) -- None/False never yields a clean negative.
+        self.negative_result_report = bool(negative_result_report)
+        self.variant_caller_completed = variant_caller_completed
+        # The verdict of validating the caller manifest (shared/caller_manifest.py): recorded in the document so a reader can see
+        # what the completion attestation rests on. `variant_caller_completed` is derived from it by the CLI, never self-declared.
+        self.caller_attestation = caller_attestation
 
         # Patient-observed HPO phenotype terms (see pipeline/hpo/utils.py::
         # build_phenotype_result), the input ACMG's PP4 rule
@@ -481,6 +495,17 @@ class GeperPipeline:
                 f"The following optional AI plugin(s) are unavailable/disabled "
                 f"in this environment and will be skipped wherever used: {details}."
             )
+
+        # Why each unavailable model is unavailable, by the model class's own `unavailability_reason()` (no CUDA GPU,
+        # GPU below the kernel floor, CPU inference not opted in, too little RAM, package missing, disabled by config).
+        # Surfaced in the per-variant/run-level `model_checkpoints` status so a DISABLED entry names its real cause.
+        self._unavailability_reasons: Dict[str, str] = {}
+        for _key, _ok in self._model_availability.items():
+            if not _ok:
+                self._unavailability_reasons[_key] = MODEL_REGISTRY[_key].unavailability_reason()
+        for _key, _ok in self._plugin_availability.items():
+            if not _ok:
+                self._unavailability_reasons[_key] = self.model_registry.get(_key).unavailability_reason()
 
         # First load-failure message per model key, kept for the final
         # run summary (issue #7); not every failure mode is caught by
@@ -864,7 +889,9 @@ class GeperPipeline:
         self._capture_tool_provenance(parser.header_lines)
 
         if not variants:
-            raise PipelineError(f"'{vcf_path}' contained no usable variant records.")
+            if not self.negative_result_report:
+                raise PipelineError(f"'{vcf_path}' contained no usable variant records.")
+            return self._write_negative_result(vcf_path, parser, json_path, report_path)
 
         # --- Assembly preflight (issue #5) ---------------------------------
         # Runs before any variant is processed / any reference sequence
@@ -1099,11 +1126,32 @@ class GeperPipeline:
         # JSONResultBuilder.__init__`'s `self.run_complete` comment.
         result_builder.run_complete = True
 
+        # QC gate assessment against explicitly configured thresholds only (never the placeholders): a reviewer-visible
+        # "QC unresolved" flag in the document. Informational for the variant pathway; the clinical preflight does the blocking.
+        result_builder.qc_assessment = negative_result.evaluate_qc(
+            _parse_qc_metrics(self.qc_metrics_path) if self.qc_metrics_path else None
+        )
+
         # PIPE-13: complete or degraded, decided from what actually happened (failed variants, required sources offline),
         # recorded in the document and turned into the process exit code by main(). The report artefacts are added below.
         result_builder.run_status = assess_run_status(stats=stats, offline_services=HEALTH.offline_services())
 
         json_document = result_builder.build()
+
+        # D3: P/LP, VUS, unclassified and benign kept distinct, and a VUS never read as a negative. Always computed (not only
+        # on the opt-in negative pathway): the classification is what the report discloses.
+        result_builder.findings_classification = findings_classification.classify_findings(
+            json_document.get("variants", []),
+            qc_assessment=result_builder.qc_assessment,
+            run_status=result_builder.run_status,
+        )
+        json_document["findings_classification"] = result_builder.findings_classification
+
+        if self.negative_result_report and max_variants is None and negative_result.reportable_variant_count(json_document.get("variants", [])) == 0:
+            # Records were analysed but none is reportable: attach the distinct negative-result block (additive key).
+            neg_doc = self._negative_document(vcf_path, parser, json_document.get("variants", []), len(variants))
+            json_document["negative_result"] = neg_doc["negative_result"]
+            result_builder.negative_result = neg_doc["negative_result"]
 
         # Phase 4: batch-relative priority ranking. `priority_score` is
         # per-variant (computed in `_process_variant` via
@@ -1215,6 +1263,35 @@ class GeperPipeline:
             self._write_benchmark_report()
 
         return json_document
+
+    def _negative_document(self, vcf_path: str, parser: Any, variants: List[Dict[str, Any]], record_count: int):
+        return negative_result.build_negative_result_document(
+            input_vcf=vcf_path,
+            assembly=self.sequence_context_gen.assembly,
+            assembly_note=None,
+            vcf_samples=parser.samples,
+            vcf_record_count=record_count,
+            qc_metrics=_parse_qc_metrics(self.qc_metrics_path) if self.qc_metrics_path else None,
+            variant_caller_completed=self.variant_caller_completed,
+            caller_attestation=self.caller_attestation,
+            pipeline_version=self.geper_code_version,
+            run_status=None,
+            records_not_analysed=parser.unanalysed_summary(),
+            variants=variants,
+            provenance=self.provenance.to_list() if self.provenance is not None else [],
+        )
+
+    def _write_negative_result(self, vcf_path: str, parser: Any, json_path: str, report_path: str) -> Dict[str, Any]:
+        document = self._negative_document(vcf_path, parser, [], 0)
+        with open(json_path, "w", encoding="utf-8") as fh:
+            json.dump(document, fh, indent=2, default=str)
+        with open(report_path, "w", encoding="utf-8") as fh:
+            fh.write(negative_result.render_markdown(document))
+        logger.warning(
+            f"{SHORT_NAME}: no variant records in '{vcf_path}'; negative-result report "
+            f"({document['negative_result']['outcome']}) written to '{json_path}'."
+        )
+        return document
 
     # ------------------------------------------------------------------
     # Performance profiling / benchmark report
@@ -1754,7 +1831,9 @@ class GeperPipeline:
         # `_MTDNA_STRUCTURALLY_INAPPLICABLE_REASONS` for the full
         # per-criterion rationale this mirrors.
         is_mtdna_variant = is_mitochondrial_chrom(variant.chrom)
+        mtdna_result: Optional[Dict[str, Any]] = None
         if is_mtdna_variant:
+            mtdna_result = self._run_mtdna_stage(variant)
             # `pipeline/acmg_rules.py`'s `mtdna_*_skip_result` functions
             # are small and standalone specifically so they (and their
             # exact reason text) can be unit-tested without importing
@@ -1845,6 +1924,7 @@ class GeperPipeline:
             functional_evidence_result=functional_evidence_result,
             spliceformer_result=spliceformer_result,
             splicebert_result=splicebert_result,
+            mtdna_population_result=(mtdna_result or {}).get("population"),
         )
 
         context_dict = (
@@ -1913,7 +1993,14 @@ class GeperPipeline:
             errors=errors,
             ai_splicing_ensemble_result=ensemble_result,
             ai_model_status=ai_model_status,
+            mtdna_result=mtdna_result,
         )
+
+    def _run_mtdna_stage(self, variant: Variant) -> Dict[str, Any]:
+        """Mitochondrial evidence stage; logic lives in `pipeline/mtdna/population.py::run_mtdna_stage` (kept apart from the nuclear gnomAD stage)."""
+        from pipeline.mtdna.population import run_mtdna_stage
+
+        return run_mtdna_stage(variant, timer=self._timer)
 
     def _capture_gnomad_provenance(self, gnomad_result: Dict[str, Any]) -> None:
         """
@@ -2755,7 +2842,10 @@ class GeperPipeline:
                 return {
                     "available": True,
                     "classification": None,
-                    "skip_reason": "No result produced for this variant.",
+                    "skip_reason": (
+                        "The model is available but returned no prediction for this variant and recorded no "
+                        "error (see the run log)."
+                    ),
                 }
             return result
         except Exception as exc:  # noqa: BLE001 - final defense-in-depth; ModelManager.predict should already catch everything
@@ -2812,6 +2902,7 @@ class GeperPipeline:
             model_availability=self._model_availability,
             plugin_availability=self._plugin_availability,
             model_stage_errors=self._model_stage_errors,
+            unavailability_reasons=getattr(self, "_unavailability_reasons", None),
             plugin_failures={
                 **self.model_manager.failed_keys(),
                 **self.model_manager.last_inference_errors(),

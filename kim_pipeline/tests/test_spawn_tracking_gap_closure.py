@@ -30,10 +30,13 @@ wkhtmltopdf installed to run.
 
 from __future__ import annotations
 
+import pytest
 import subprocess
 import sys
 from pathlib import Path
 from unittest import mock
+
+from tests import support_vcf
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -53,6 +56,15 @@ class TestVariantCallingStageBcftoolsRouting:
     `import subprocess as _sp; _sp.run(...)` alias that defeated the
     original audit's grep."""
 
+    @pytest.fixture(autouse=True)
+    def _manifest_step_is_out_of_scope(self, monkeypatch):
+        """These tests replace the caller and filter with doubles and check bcftools command routing with a placeholder BAM. The caller
+        manifest describes real input files and is covered with real files in test_caller_manifest_real.py; here only that step is
+        stubbed, so what is being tested (routing, argv) is unchanged."""
+        from pipeline.variant_calling.stage import VariantCallingStage as _VCS
+
+        monkeypatch.setattr(_VCS, "_write_caller_manifest", lambda self, **kw: "")
+
     def _run_stage(self, tmp_path, version_proc, norm_proc=None):
         from pipeline.variant_calling.stage import VariantCallingStage
 
@@ -68,7 +80,10 @@ class TestVariantCallingStageBcftoolsRouting:
             "pipeline.variant_calling.stage.freebayes_runner.is_available",
             return_value=True,
         ):
-            with mock.patch("pipeline.variant_calling.stage.freebayes_runner.run_freebayes"):
+            with mock.patch(
+                "pipeline.variant_calling.stage.freebayes_runner.run_freebayes",
+                side_effect=support_vcf.fake_run_freebayes,
+            ):
                 with mock.patch("pipeline.variant_calling.stage.apply_pass_filter") as mock_filter:
                     mock_filter.return_value = mock.Mock(
                         total_input=0,
@@ -76,6 +91,9 @@ class TestVariantCallingStageBcftoolsRouting:
                         snvs_pass=0,
                         indels_pass=0,
                         thresholds_used={},
+                    )
+                    mock_filter.side_effect = support_vcf.fake_apply_pass_filter_factory(
+                        mock_filter.return_value, "T1"
                     )
                     with mock.patch(
                         "pipeline.variant_calling.stage.spawn_tracked",
@@ -126,7 +144,10 @@ class TestVariantCallingStageBcftoolsRouting:
             "pipeline.variant_calling.stage.freebayes_runner.is_available",
             return_value=True,
         ):
-            with mock.patch("pipeline.variant_calling.stage.freebayes_runner.run_freebayes"):
+            with mock.patch(
+                "pipeline.variant_calling.stage.freebayes_runner.run_freebayes",
+                side_effect=support_vcf.fake_run_freebayes,
+            ):
                 with mock.patch("pipeline.variant_calling.stage.apply_pass_filter") as mock_filter:
                     mock_filter.return_value = mock.Mock(
                         total_input=0,
@@ -134,6 +155,9 @@ class TestVariantCallingStageBcftoolsRouting:
                         snvs_pass=0,
                         indels_pass=0,
                         thresholds_used={},
+                    )
+                    mock_filter.side_effect = support_vcf.fake_apply_pass_filter_factory(
+                        mock_filter.return_value, "T2"
                     )
                     with mock.patch(
                         "pipeline.variant_calling.stage.spawn_tracked",

@@ -131,6 +131,21 @@ def _iter_records(
         yield h.rstrip("\n"), s.rstrip("\n"), p.rstrip("\n"), q.rstrip("\n")
 
 
+def _mate_number(header: str) -> str | None:
+    """The mate number a read header declares ("1" or "2"), or None if it declares none.
+
+    Recognises the legacy ``/1`` / ``/2`` suffix on the name and the Casava 1.8+ ``1:N:0:IDX`` field after the first space.
+    """
+    parts = header.lstrip("@").rstrip("\n").split(None, 1)
+    if not parts:
+        return None
+    if parts[0].endswith(("/1", "/2")):
+        return parts[0][-1]
+    if len(parts) == 2 and len(parts[1]) > 1 and parts[1][0] in "12" and parts[1][1] == ":":
+        return parts[1][0]
+    return None
+
+
 def _strip_read_suffix(name: str) -> str:
     """Normalise a FASTQ read name for paired-end matching.
 
@@ -305,21 +320,27 @@ class FastqValidator:
                 f"{r2_stats.total_records:,} records — files are not properly paired.",
             )
 
-        # Spot-check name correspondence for the first 1 000 records
-        # (full check is O(n) which is prohibitive for large files)
-        mismatch_limit = min(1_000, r1_stats.total_records)
+        # Full name-correspondence check (streaming, O(1) memory; the files were just read end to end by validate_single
+        # anyway). A swapped pair (R1 file passed as R2 and vice versa) has IDENTICAL stripped names, so the declared mate
+        # number is checked as well: R1 must not declare mate 2 and R2 must not declare mate 1.
         name_mismatches: List[str] = []
 
         with _open_fastq(r1_path) as fh1, _open_fastq(r2_path) as fh2:
             for idx, ((h1, _, _, _), (h2, _, _, _)) in enumerate(
                 zip(_iter_records(fh1), _iter_records(fh2)), start=1
             ):
-                if idx > mismatch_limit:
-                    break
                 n1 = _strip_read_suffix(h1)
                 n2 = _strip_read_suffix(h2)
                 if n1 != n2:
                     name_mismatches.append(f"record {idx}: R1={h1[:60]!r} vs R2={h2[:60]!r}")
+                m1, m2 = _mate_number(h1), _mate_number(h2)
+                if m1 == "2" or m2 == "1":
+                    raise FastqValidationError(
+                        r1_path,
+                        f"Paired-end files appear SWAPPED: record {idx} R1 header {h1[:60]!r} declares mate "
+                        f"{m1 or '?'} and R2 header {h2[:60]!r} declares mate {m2 or '?'}. Pass the R1 file as R1 "
+                        "and the R2 file as R2.",
+                    )
                 if len(name_mismatches) >= 5:
                     break
 

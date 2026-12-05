@@ -206,8 +206,12 @@ jobs:
       #    pytest would otherwise install the stub silently and ~100 tests would run against fake tensors.
       #  - GEPER_REQUIRE_DEPS: a SKIPPED test fails unless its reason is on the allow-list (the built-in patterns cover the
       #    optional, config-gated Enformer / Borzoi integrations and the SpliceBERT checkpoint that is deliberately not
-      #    downloaded; the two below are platform facts that cannot differ on this runner). A skip because a REQUIRED package is
-      #    missing is exactly what this makes loud. Add a pattern only for a skip that is genuinely optional, and say why.
+      #    downloaded; the patterns below are platform facts that cannot differ on this runner). A skip because a REQUIRED package
+      #    is missing is exactly what this makes loud. Add a pattern only for a skip that is genuinely optional, and say why.
+      #    Model-capability skips allowed here, and ONLY these two: Evo2 (needs a CUDA GPU; this runner has none and Evo2 has no
+      #    CPU path) and SpliceBERT (deliberately disabled configuration, checkpoint unavailable). SpliceFormer / Enformer /
+      #    Borzoi are NOT allow-listed: their real-inference tests carry the `real_model` marker, are deselected by pytest.ini,
+      #    and run only on request (GEPER_RUN_REAL_MODEL_TESTS=1 pytest -m real_model; docs/MODEL_CAPABILITY.md).
       #  - GEPER_BLOCK_NETWORK: a non-loopback connection or name lookup made through Python's socket module fails the test at
       #    teardown even if a provider swallowed the error. Tests marked live_network / real_pip are exempt (and are not run
       #    here at all). psycopg talks to the `postgres` service through libpq, which does not go through Python's socket module.
@@ -215,7 +219,7 @@ jobs:
       # closure notes); a skip reason that only occurs on the runner would show up as a failure on that first run, which is the point.
       GEPER_REQUIRE_REAL_HEAVY_DEPS: "1"
       GEPER_REQUIRE_DEPS: "1"
-      GEPER_ALLOWED_SKIP_PATTERNS: "Windows path feature,POSIX permission"
+      GEPER_ALLOWED_SKIP_PATTERNS: "Windows path feature,POSIX permission,evo2 cannot run on this host: Evo2 requires a CUDA GPU and none was detected,splicebert cannot run on this host: SpliceBERT is disabled by configuration"
       GEPER_BLOCK_NETWORK: "1"
     steps:
       # git first, so actions/checkout makes a real clone rather than falling

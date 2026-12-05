@@ -449,7 +449,8 @@ class TestEveryReadIsAuditedWithNoPayload:
     def test_an_unknown_id_is_still_a_row_and_a_404(self, client, conn, world):
         assert _get(client, world, "admin", f"/admin/users/{NOWHERE}").status_code == 404
         rows = _audit(conn)
-        assert rows[-1][0] == "staff_user_read" and rows[-1][3] == NOWHERE and rows[-1][1] == "success"
+        # AUD-OUTCOME: the lookup returned nothing (404), so the row is `denied`, not `success`; row and id are otherwise unchanged.
+        assert rows[-1][0] == "staff_user_read" and rows[-1][3] == NOWHERE and rows[-1][1] == "denied"
 
     def test_a_bad_parameter_is_audited_as_a_failure_without_the_value(self, client, conn, world):
         assert _get(client, world, "admin", "/admin/users?q=x").status_code == 400

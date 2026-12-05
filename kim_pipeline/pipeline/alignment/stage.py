@@ -95,6 +95,27 @@ class AlignmentStage:
         self._default_preset = self._cfg.get("preset", "sr")
         self._index_dir = self._cfg.get("index_dir")
 
+    def _measure_coverage_breadth(self, bam_path: str, reference_fasta: str) -> Dict:
+        """`bases_at_20x` measured from the BAM (coverage_breadth.py defines it). A failure is RECORDED as status=error with its
+        reason and never becomes a number: the alignment itself stays valid, the metric stays unresolved and GEPER's QC gate
+        refuses to clear it."""
+        from . import coverage_breadth
+
+        opts = (self._cfg.get("coverage_breadth") if isinstance(self._cfg, dict) else None) or {}
+        try:
+            cb = coverage_breadth.compute_bases_at_depth(
+                bam_path,
+                reference_fasta,
+                min_depth=20,
+                min_mapq=int(opts.get("min_mapq", 20)),
+                min_baseq=int(opts.get("min_baseq", 20)),
+                target_bed=opts.get("target_bed") or None,
+            )
+        except Exception as exc:  # noqa: BLE001 - any failure is an unresolved metric, never a value
+            logger.warning("bases_at_20x not computed: %s", exc)
+            return {"status": "error", "value": None, "reason": f"{type(exc).__name__}: {exc}"}
+        return {"status": "found", "value": cb.value_pct, "reason": None, **cb.to_dict()}
+
     def _resolve_aligner(self, requested: str) -> str:
         if requested == "bwa":
             if not bwa_runner.is_available():
@@ -201,6 +222,7 @@ class AlignmentStage:
         metrics = bam_utils.compute_flagstat_metrics(markdup_bam_path)
         metrics.mean_depth = bam_utils.compute_mean_depth(markdup_bam_path)
         metrics = bam_utils.attach_baseq_mapq(markdup_bam_path, metrics)
+        metrics.coverage_breadth = self._measure_coverage_breadth(markdup_bam_path, reference_fasta)
         if metrics.total_reads > 0:
             metrics.duplicate_pct = round(100.0 * metrics.duplicate_reads / metrics.total_reads, 3)
 

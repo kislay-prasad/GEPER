@@ -34,12 +34,14 @@ Design constraints (deliberate, do not "fix"):
 from __future__ import annotations
 
 import json
+import logging
+import math
 import os
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from bridge.assembly_identity import (
     AssemblyIdentityError,
@@ -47,6 +49,8 @@ from bridge.assembly_identity import (
     resolve_assembly_identity,
     write_identity_record,
 )
+
+logger = logging.getLogger("bridge.combined_pipeline")
 
 
 def _abs(path: Optional[str]) -> Optional[str]:
@@ -170,18 +174,44 @@ class CombinedPipelineResult:
 # docstring's "no annotation/ACMG/... logic is copied or reimplemented
 # here" -- this is schema/unit translation, not evidence logic).
 
-# kim_pipeline has no coverage-breadth (>=Nx) computation anywhere --
-# confirmed by tracing pipeline/alignment/bam_utils.py (samtools
-# coverage's own "coverage" column is "% positions with depth>0", a
-# different question) and grepping for mosdepth/genomecov/20x, all
-# empty. This is a permanent NOT_RUN, not a TODO -- see
-# ROUND_CANDIDATES.md for the decision this round deliberately did not
-# make (add the step, or drop the row).
+# bases_at_20x is MEASURED by kim_pipeline/pipeline/alignment/coverage_breadth.py from the real BAM (percent of non-N reference
+# bases, or of a configured target BED, at depth >= 20; definition in docs/QC_BRIDGE_CONTRACT.md) and recorded in the checkpoint as
+# alignment.metrics.coverage_breadth. This module only TRANSLATES that record. A checkpoint with no such record (written by an older
+# Kim, or alignment never attempted it) is "not_run"; a record that is an error, malformed, non-finite, out of 0-100, or whose
+# depth is not 20 is "error". A value is never inferred from mean depth or any other field.
 _BASES_AT_20X_NOT_RUN_REASON = (
-    "kim_pipeline does not currently compute bases-at->=20x coverage breadth for any sample -- no "
-    "'samtools depth -a' threshold count or 'mosdepth --thresholds 20' step exists in "
-    "pipeline/alignment/ (see ROUND_CANDIDATES.md)."
+    "the checkpoint carries no alignment.metrics.coverage_breadth record: bases_at_20x was never measured for this sample "
+    "(checkpoint written before the measurement existed, or the alignment stage did not attempt it)."
 )
+
+
+def _bases_at_20x_from_checkpoint(checkpoint: Dict[str, Any], completed: set) -> Dict[str, Any]:
+    if "alignment" not in completed:
+        return {
+            "status": "error",
+            "value": None,
+            "reason": "kim_pipeline's alignment stage did not complete this run, so bases_at_20x could not be measured.",
+        }
+    record = ((checkpoint.get("alignment") or {}).get("metrics") or {}).get("coverage_breadth")
+    if record is None:
+        return {"status": "not_run", "value": None, "reason": _BASES_AT_20X_NOT_RUN_REASON}
+
+    def bad(why: str) -> Dict[str, Any]:
+        return {"status": "error", "value": None, "reason": f"coverage_breadth record unusable: {why}"}
+
+    if not isinstance(record, dict):
+        return bad("not an object")
+    if record.get("status") != "found":
+        return bad(f"measurement did not succeed ({record.get('reason') or 'no reason recorded'})")
+    value = record.get("value")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        return bad("value is not a finite number")
+    if not 0.0 <= float(value) <= 100.0:
+        return bad(f"value {value} is outside 0-100 percent")
+    depth = record.get("min_depth")
+    if isinstance(depth, bool) or depth != 20:
+        return bad(f"measured at depth >= {depth!r}, not 20")
+    return {"status": "found", "value": float(value), "reason": None}
 
 
 def qc_metrics_from_kim_checkpoint(checkpoint: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
@@ -268,10 +298,81 @@ def qc_metrics_from_kim_checkpoint(checkpoint: Dict[str, Any]) -> Dict[str, Dict
                 "reason": "kim_pipeline's QC stage completed but checkpoint['qc_r1'] carried no usable q30_fraction.",
             }
 
-    # -- bases_at_20x: no computation exists anywhere in kim_pipeline ---
-    metrics["bases_at_20x"] = {"status": "not_run", "value": None, "reason": _BASES_AT_20X_NOT_RUN_REASON}
+    # -- bases_at_20x: measured from the BAM by the alignment stage ------
+    metrics["bases_at_20x"] = _bases_at_20x_from_checkpoint(checkpoint, completed)
 
     return metrics
+
+
+def caller_manifest_for_geper(
+    kim_output_dir: str,
+    sample_id: str,
+    reference_fasta: str,
+    kim_vcf: str,
+    geper_vcf: str,
+    assembly: Optional[str],
+) -> Tuple[Optional[str], List[str]]:
+    """The validated caller-completion MANIFEST for the VCF GEPER will read, or ``(None, reasons)``.
+
+    Replaces the old boolean attestation derived from "the stage name is in the checkpoint" (a claim that no file backed). Kim's
+    variant-calling stage writes ``caller_manifest.json`` next to its VCF (shared/caller_manifest.py); this checks it against the
+    files and the run -- sample, Kim's own run id from its checkpoint, the reference FASTA, the VCF's checksum, size, record count and
+    header sample -- and only then DERIVES a manifest for `geper_vcf` (the copy that declares ``##assembly``), embedding the verified
+    upstream unchanged. Anything else -- no manifest, a manifest of another run/sample/reference, an edited file -- returns None with
+    the reason codes, and the negative-result pathway then refuses (fail closed). Never raises for a bad manifest."""
+    from shared import caller_manifest as cm
+
+    checkpoint = _read_kim_checkpoint(kim_output_dir, sample_id)
+    vc = checkpoint.get("variant_calling") if isinstance(checkpoint.get("variant_calling"), dict) else {}
+    recorded = vc.get("caller_manifest_path") if isinstance(vc, dict) else None
+    completed = checkpoint.get("completed_stages")
+    if not isinstance(completed, (list, tuple, set)) or "variant_calling" not in completed:
+        return None, ["variant_calling_stage_not_completed"]
+    candidates = [recorded] if isinstance(recorded, str) and recorded else []
+    candidates.append(str(Path(kim_vcf).with_name(cm.MANIFEST_FILENAME)))
+    manifest = None
+    for cand in candidates:
+        manifest = cm.load_manifest(cand)
+        if manifest is not None:
+            break
+    verdict = cm.validate_manifest(
+        manifest,
+        vcf_path=kim_vcf,
+        expected_sample_id=sample_id,
+        expected_run_id=checkpoint.get("run_id") if isinstance(checkpoint.get("run_id"), str) else None,
+        reference_fasta=reference_fasta,
+    )
+    if not isinstance(checkpoint.get("run_id"), str):
+        return None, ["kim_run_id_missing_from_checkpoint"] + list(verdict.reasons)
+    if not verdict.valid or manifest is None:
+        return None, list(verdict.reasons)
+    derived = cm.derive_manifest(
+        manifest, geper_vcf, derivation="declare_vcf_assembly", produced_by="bridge.combined_pipeline", assembly=assembly
+    )
+    derived_verdict = cm.validate_manifest(
+        derived,
+        vcf_path=geper_vcf,
+        expected_sample_id=sample_id,
+        expected_run_id=checkpoint["run_id"],
+        reference_fasta=reference_fasta,
+        expected_assembly=assembly,
+    )
+    if not derived_verdict.valid:
+        return None, [f"derived_manifest:{r}" for r in derived_verdict.reasons]
+    out = cm.write_manifest(derived, str(Path(geper_vcf).with_name("caller_manifest.derived.json")))
+    return out, []
+
+
+def _read_kim_checkpoint(kim_output_dir: str, sample_id: str) -> Dict[str, Any]:
+    """Kim's `checkpoint.json` for one sample, or {} when it is absent or unreadable (never raises)."""
+    kim_dir_abs = _abs(kim_output_dir)
+    if kim_dir_abs is None:
+        return {}
+    try:
+        data = json.loads((Path(kim_dir_abs) / sample_id / "checkpoint.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def write_qc_metrics_sidecar(checkpoint: Dict[str, Any], output_path: str) -> str:
@@ -447,6 +548,8 @@ def run_geper_vcf_to_report(
     phenotype_file: Optional[str] = None,
     qc_metrics_json: Optional[str] = None,
     extra_args: Optional[List[str]] = None,
+    negative_result_report: bool = False,
+    caller_manifest: Optional[str] = None,
 ) -> Dict[str, str]:
     """Run GEPER's own `main.py --vcf ...` entry point in a subprocess.
 
@@ -503,6 +606,12 @@ def run_geper_vcf_to_report(
         cmd += ["--phenotype-file", phenotype_file]
     if qc_metrics_json:
         cmd += ["--qc-metrics-json", qc_metrics_json]
+    if negative_result_report:
+        # Opt-in negative-result pathway (docs/NEGATIVE_RESULT_REPORTS.md). Completion evidence is the validated caller MANIFEST
+        # (caller_manifest_for_geper); no manifest = not attested = fail closed. The engine re-validates it against the VCF.
+        cmd += ["--negative-result-report"]
+        if caller_manifest:
+            cmd += ["--caller-manifest", caller_manifest]
     if extra_args:
         cmd += list(extra_args)
 
@@ -547,6 +656,7 @@ def run_combined(
     max_variants: Optional[int] = None,
     hpo_terms: Optional[str] = None,
     phenotype_file: Optional[str] = None,
+    negative_result_report: bool = False,
 ) -> CombinedPipelineResult:
     """Run the complete FASTQ -> Clinical Report workflow:
 
@@ -611,6 +721,14 @@ def run_combined(
         result.assembly = identity.build
         resolved_assembly = identity.build
 
+        caller_manifest_path: Optional[str] = None
+        if negative_result_report:
+            caller_manifest_path, manifest_reasons = caller_manifest_for_geper(
+                kim_output_dir, sample_id, _abs(reference_fasta), filtered_vcf, geper_vcf, identity.build
+            )
+            if caller_manifest_path is None:
+                logger.warning("caller manifest not accepted (%s); the negative-result pathway will not be taken", ", ".join(manifest_reasons))
+
         geper_out = run_geper_vcf_to_report(
             vcf_path=geper_vcf,
             output_dir=geper_output_dir,
@@ -627,6 +745,10 @@ def run_combined(
             hpo_terms=hpo_terms,
             phenotype_file=phenotype_file,
             qc_metrics_json=qc_metrics_json,
+            negative_result_report=negative_result_report,
+            # Only consulted when the negative-result pathway is requested; a manifest that does not validate is withheld and
+            # the engine then refuses the negative statement (the reasons are logged here for the operator).
+            caller_manifest=caller_manifest_path,
         )
         result.geper_results_json = geper_out["geper_results_json"]
         result.geper_report_md = geper_out["geper_report_md"]

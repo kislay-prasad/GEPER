@@ -266,13 +266,13 @@ Dockerfile-related static tests 30 passed, 1 failed on the host only because num
   `sample_id` and a **flat** `qc_metrics`.
 * Scratch scripts, keys, logs and generated data used for these runs are intentionally **not** committed.
 
-## 11. Fast-track closure (branch `backend-gaps-closure`, local, not pushed)
+## 11. Fast-track closure (branch `backend-gaps-closure`)
 
 Evidence is in `docs/BACKEND_GAPS_CLOSURE.md` (exact counts per suite, defects found and fixed, open owner decisions) and `docs/E2E_VALIDATION.md` section 2a (real
 versus simulated components). Summary: GEPER CI-equivalent 6,541 passed / 0 failed / 11 skipped / 0 errors; Kim 1,467 / 0 / 5 / 0; clinical (PostgreSQL 16)
 6,763 / 0 / 2 / 0; ruff and mypy clean; the slim clinical image builds and passes its runtime checks. These are software tests, not clinical validation.
 
-## 12. Real-component closure round (branch `backend-gaps-closure`, local, not pushed)
+## 12. Real-component closure round (branch `backend-gaps-closure`)
 
 Starts from `001b14a3869c8c6b2f74c549f132f212ea993504`. Detail: `docs/FREEBAYES_PIN.md`, `docs/QC_BRIDGE_CONTRACT.md` (`bases_at_20x`), `docs/E2E_VALIDATION.md` section 2b,
 `docs/CLINICAL_CONFIGURATION_DECISIONS.md` (the owner-decision register D1-D6), `docs/TEST_ENVIRONMENT.md`.
@@ -311,7 +311,7 @@ FreeBayes accuracy was checked on synthetic SNVs only. The full (non-slim) Docke
 **Acceptance.** The engineering criteria for this round are met. The backend is not cleared for clinical use: the QC thresholds, whether `bases_at_20x` is mandatory, caller-attestation
 evidence, reportable variant classes (including VUS-only), whether below-threshold blocks a LIMS-passed sample, and patient-portal read auditing are owner decisions (register D1-D6) and fail closed until decided.
 
-## 13. Final backend engineering closure (branch `backend-gaps-closure`, on top of 034cc47, local, not pushed)
+## 13. Final backend engineering closure (branch `backend-gaps-closure`, on top of 034cc47)
 
 Scope: the six decisions D1-D6 of the closure brief and the section-7 pipeline gaps. Decision status and approvals: `docs/FOUNDER_ENGINEERING_DECISIONS.md` (nothing in it is marked approved because it is implemented). Security review: `docs/BACKEND_SECURITY_REVIEW.md`. Caller manifest: `docs/CALLER_MANIFEST.md`.
 
@@ -338,53 +338,6 @@ Scope: the six decisions D1-D6 of the closure brief and the section-7 pipeline g
 | Run | passed | failed | skipped | errors | note |
 |---|---|---|---|---|---|
 | GEPER CI-equivalent (`tests/ api/tests/ ../bridge/tests`), workflow hygiene env **with the strict allow-list**, private PostgreSQL 16, 18 pinned deselects | 6,660 | 0 | 6 | 0 | 54 deselected (18 pinned + opt-in markers). The 6 skips: Evo2 and SpliceBERT (allow-listed), SpliceBERT checkpoint-not-present (built-in pattern), 3 Windows-path-feature. Earlier run on the pre-allow-list tree: 6,660 passed, 3 failed, 4 skipped, 3 errors (the model-capability tests and the opt-in worker test) |
-| Kim suite (real aligner/caller binaries on PATH) | 1,503 | 0 | 3 | 0 |
-| Clinical (PostgreSQL 16) | 6,763 | 0 | 2 | 0 |
-| `bridge/tests`, with and without `E2E_REAL_*=1` | 122 / 122 | 0 / 0 | 0 | 0 |
-| Real engine through the worker, `E2E_REAL_MODELS=1` | 6 | 0 | 0 | 0 |
-| Real FreeBayes + coverage tests | 34 | 0 | 0 | 0 |
-
-`ruff check` clean; `mypy --config-file mypy.ini` clean (14 files); `bandit -ll` on the changed sources clean; `pip-audit` on `clinical/requirements.lock`,
-`clinical/requirements-dev.lock` and `geper/requirements.constraints.txt` found no known vulnerabilities. The slim clinical image was rebuilt and
-`scripts/verify_slim_image.sh` passed against a private PostgreSQL 16 (non-root, no weights, offline render, QC gate, migrations to version 25 with verdict OK, `/healthz` 200, `/readyz` ready).
-
-Skips are environmental: blastn and the `build` package are not installed; the PostgreSQL log tests refuse to run as root; GPU/model-weight tests need hardware or opt-in; the GEPER CI-equivalent run keeps its 18 pinned deselects.
-
-Genuinely executed: minimap2, bwa, samtools, bcftools, FreeBayes 1.3.10, the coverage measurement, Kim's stages and its real dependency check, the bridge, the platform worker,
-the real `geper/main.py`, PostgreSQL 16, the slim image. Simulated: the reads (deterministic synthetic), LIMS, live evidence databases, IdP/TLS, a sequencer, GPUs;
-the older `geper/api/tests/test_e2e_fastq_to_report.py` still uses a stand-in aligner and engine (its docstring says so).
-FreeBayes accuracy was checked on synthetic SNVs only. The full (non-slim) Dockerfile still builds FreeBayes from the git tag and was not rebuilt here.
-
-**Acceptance.** The engineering criteria for this round are met. The backend is not cleared for clinical use: the QC thresholds, whether `bases_at_20x` is mandatory, caller-attestation
-evidence, reportable variant classes (including VUS-only), whether below-threshold blocks a LIMS-passed sample, and patient-portal read auditing are owner decisions (register D1-D6) and fail closed until decided.
-
-## 13. Final backend engineering closure (branch `backend-gaps-closure`, on top of 034cc47, local, not pushed)
-
-Scope: the six decisions D1-D6 of the closure brief and the section-7 pipeline gaps. Decision status and approvals: `docs/FOUNDER_ENGINEERING_DECISIONS.md` (nothing in it is marked approved because it is implemented). Security review: `docs/BACKEND_SECURITY_REVIEW.md`. Caller manifest: `docs/CALLER_MANIFEST.md`.
-
-| # | Item | Result |
-|---|---|---|
-| D1 | measured `bases_at_20x` mandatory | gate matrix (valid, missing, failed, invalid reference, below threshold, malformed, exact/just-below/just-above boundary, unconfigured threshold) in `geper/tests/test_qc_gating.py` (61 passed); Kim measures it from the real BAM and cross-checks against an independent computation (`kim_pipeline/tests/test_coverage_breadth.py`) |
-| D2 | versioned caller manifest | `shared/caller_manifest.py`; the boolean flag and `--variant-caller-completed` removed (422 / CLI error); 42 manifest unit tests; real FreeBayes writes it and every rejection class is tested; resumed runs keep their run id |
-| D3 | VUS reporting | `geper/report/findings_classification.py`; VUS-only, mixed, insufficient-evidence, incomplete and QC-failed are never negative-eligible; disclosure in JSON and both PDFs; covered by the content hash from version 3; the worker refuses a negative that lists a VUS; wording is an engineering draft |
-| D4 | QC/LIMS contradiction | both directions block; record holds both source values and the reason; resolution is the role-gated exception flow; repeated updates, override attempts and missing measurements tested; **no table or migration added** |
-| D5 | portal read audit | one append-only row per read (success and denied) under the caller's organisation, in the read's transaction; the D5 and D6 test files together are 28 tests, all passing; volume/index/retention proposals in `docs/PORTAL_READ_AUDIT_VOLUME.md` are not approved and not implemented |
-| D6 | review workflow | verified against existing tests (`docs/REVIEW_WORKFLOW_VERIFICATION.md`); one gap closed: an incomplete analysis cannot be approved (`_require_analysis_complete`) |
-
-### Defects found and fixed during this round
-
-* The committed 034cc47 was **red in GitHub CI** (`geper/ pytest`: 3 failed, 4 errors) while the earlier local "CI-equivalent" runs were green, because the local runs did not set the workflow's hygiene variables (`GEPER_REQUIRE_DEPS=1`, `GEPER_REQUIRE_REAL_HEAVY_DEPS=1`, `GEPER_BLOCK_NETWORK=1`). Reproduced locally with them; the runner scripts now set them.
-  * Fixed: `bridge/tests/conftest.py` sits outside pytest's rootdir, so its autouse fixture applied to every test in the combined session and used the shared `monkeypatch`, which delayed undoing a test's own `shutil.rmtree` patch past another fixture's teardown (two `test_signoff_publication_crash.py` teardown errors). The fixture now acts only on tests under `bridge/tests` and uses a private MonkeyPatch.
-  * **Resolved (strict allow-list, per the closure brief):** five model-capability tests were skipped by design but failed under `GEPER_REQUIRE_DEPS=1`. `GEPER_ALLOWED_SKIP_PATTERNS` in `.github/workflows/pytest.yml` now gains exactly two patterns: Evo2 (needs CUDA, no CPU path) and SpliceBERT (deliberately disabled configuration, checkpoint unavailable). SpliceFormer, Enformer and Borzoi are **not** allow-listed: their real-inference tests carry the `real_model` marker, which `geper/pytest.ini` deselects by default (and `_test_hygiene.EXEMPT_MARKERS` exempts). The opt-in `E2E_REAL_MODELS` worker test carries the same marker. Run them with `GEPER_RUN_REAL_MODEL_TESTS=1 pytest -m real_model` (see `docs/MODEL_CAPABILITY.md`). `test_ci_command_keeps_optin_tests_out.py` now also asserts those tests stay out of the CI command. `GEPER_REQUIRE_DEPS=1` and visible skip reasons are unchanged.
-* Slim image: the renderer imports the new `findings_classification.py`; it was added to `clinical/Dockerfile.slim` and its build-context allow-list (without it the renderer failed with `ModuleNotFoundError`; caught by the clinical suite).
-* `analysis_incompleteness_reasons` was a public DAO method without an `@auditable` declaration; made private (structural audit test).
-* A stale contract block (`GEPER_CLINICAL_PLATFORM_SPEC.md`) and the docs still described the removed boolean; migrated.
-
-### Final verification (software tests on synthetic data; not clinical validation)
-
-| Run | passed | failed | skipped | errors | note |
-|---|---|---|---|---|---|
-| GEPER CI-equivalent (`tests/ api/tests/ ../bridge/tests`), workflow hygiene env, private PostgreSQL, 18 pinned deselects | 6,660 | 3 | 4 | 3 | the 3 failures and 2 of the errors are the model-capability tests above; the third error is the opt-in real-model worker test under `GEPER_REQUIRE_DEPS`. An earlier run without the hygiene variables and before the bridge fixture fix: 6,660 passed, 0 failed, 10 skipped, 2 errors (the two teardown errors, since fixed) |
 | Kim suite (real aligner and FreeBayes on PATH) | 1,507 | 0 | 3 | 0 | skips: blastn missing (2), `build` package missing (1) |
 | Clinical (PostgreSQL 16), re-run on the final tree | 6,791 | 0 | 2 | 0 | skips: PostgreSQL log capture is local-only when running as root |
 | `bridge/tests` | 123 | 0 | 0 | 0 | |

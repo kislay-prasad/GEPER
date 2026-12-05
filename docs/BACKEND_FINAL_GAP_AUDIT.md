@@ -1,6 +1,6 @@
 # Final targeted backend gap audit
 
-Local only; nothing pushed, PR #55 untouched. Built on 0366fa4. This audit looked for **genuinely missing backend implementation** in eight areas and did not add features. It is an engineering read-through plus tests, not a clinical validation or a penetration test.
+Built on 0366fa4. This audit looked for **genuinely missing backend implementation** in eight areas and did not add features. It is an engineering read-through plus tests, not a clinical validation or a penetration test.
 
 ## Gaps found and closed
 

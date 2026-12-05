@@ -360,7 +360,7 @@ Scope: the six decisions D1-D6 of the closure brief and the section-7 pipeline g
 | Hospital validation | **Pending** |
 | Production-deployment readiness | **Pending** (full image unverified; signing, retention, dependency-advisory and access decisions open) |
 
-## 14. Report A-H (final closure; local, not pushed)
+## 14. Report A-H (final closure)
 
 **A. Executive summary.** D1-D6 are implemented and tested. CI-equivalent suites pass with the strict allow-list. Governance approvals are all still open. The full Docker image is unbuilt (disk). No clinical or hospital validation exists.
 

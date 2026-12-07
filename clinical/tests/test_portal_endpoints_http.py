@@ -276,7 +276,7 @@ class TestASuppliedPatientIdCannotOverrideTheSession:
         assert not naming_a_patient, f"portal route(s) naming a patient in the path: {naming_a_patient}"
 
         parameterised = {p for p in paths if "{" in p}
-        assert parameterised == {"/portal/me/reports/{report_id}"}, (
+        assert parameterised == {"/portal/me/reports/{report_id}", "/portal/me/reports/{report_id}/document"}, (
             f"the set of portal routes taking a path parameter changed: {parameterised}. "
             "Each one is an addressable resource and needs its own isolation rows."
         )

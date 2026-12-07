@@ -397,6 +397,9 @@ EXPECTED_HELPER_CALLERS = {
     # ONLY a retracted report's original bytes.
     "get_final_report_artifact",
     "get_retracted_final_report_for_audit",
+    # the patient report (migration 0026): neither made, approved nor handed to staff for a retracted report
+    "_patient_report_source",
+    "get_patient_report_document",
 }
 
 

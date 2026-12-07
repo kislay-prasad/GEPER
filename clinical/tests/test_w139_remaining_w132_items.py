@@ -307,6 +307,16 @@ AUTHENTICATED_STAFF_ROUTES = (
     ("PUT", "/admin/organisation/retention-policy", {"retention_days": 2000, "totp_code": "123456"}),
     ("GET", "/admin/staff", None),
     ("GET", "/admin/activity", None),
+    # the patient report (migration 0026): wording and per-report routes, behind the same session dependency
+    ("GET", "/review/patient-report-templates", None),
+    ("POST", "/review/patient-report-templates", None),
+    ("POST", f"/review/patient-report-templates/{_UNKNOWN_UUID}/approve", None),
+    ("POST", f"/review/patient-report-templates/{_UNKNOWN_UUID}/retire", None),
+    ("GET", f"/review/reports/{_UNKNOWN_UUID}/patient-report", None),
+    ("POST", f"/review/reports/{_UNKNOWN_UUID}/patient-report", None),
+    ("GET", f"/review/reports/{_UNKNOWN_UUID}/patient-report/document", None),
+    ("POST", f"/review/reports/{_UNKNOWN_UUID}/patient-report/approve", None),
+    ("POST", f"/review/reports/{_UNKNOWN_UUID}/patient-report/withdraw", None),
 )
 
 # The administrative paths whose role gate is NOT Administrator. The fixture
@@ -1785,7 +1795,8 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 80 (RPT-13): the audit-only read of a retracted report's original artefact.
         # 89 (HOSPITAL ONBOARDING, migration 0024, WP4): the nine invitation / directory / activity / profile / identity probes above.
         # 91 (ONB-53, option C): `GET` and `PUT /admin/organisation/retention-policy`.
-        assert len(AUTHENTICATED_STAFF_ROUTES) == 91, "a staff route left the list without being probed"
+        # 100 (migration 0026): the nine patient-report routes.
+        assert len(AUTHENTICATED_STAFF_ROUTES) == 100, "a staff route left the list without being probed"
         assert any(path.startswith("/auth/logout") for _, path, _ in AUTHENTICATED_STAFF_ROUTES), (
             "the logout route left the list -- it is the entire reason this class exists"
         )
@@ -1818,7 +1829,7 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 608 from AUTH-14's six credential-lifecycle staff routes (76 x 8); 632 with AUTH-15's three Administrator routes (79 x 8); 640 with RPT-13's audit-only read route (80 x 8).
         # 712 with HOSPITAL ONBOARDING's nine staff probes (89 x 8; extended, never loosened).
         # 728 with ONB-53 (option C): the two retention-policy probes (91 x 8).
-        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 728, observed
+        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 800, observed
         assert len(set(observed.values())) == 1, {k: (s, b[:120]) for k, (s, b) in observed.items()}
         assert set(observed.values()) == {THE_REFUSAL}, observed
 

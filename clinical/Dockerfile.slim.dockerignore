@@ -15,6 +15,7 @@
 !clinical/schema.sql
 !clinical/log_config.json
 !clinical/blocked_credentials.txt
+!clinical/assets/geper_logo.jpg
 !clinical/docker-entrypoint.sh
 !clinical/requirements.lock
 !clinical/requirements-dev.lock

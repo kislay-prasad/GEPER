@@ -1,0 +1,56 @@
+{
+  "frame": {
+    "lab_name": "GEPER Labs",
+    "lab_address": "[Laboratory address not configured]",
+    "introduction": "This report explains the results of your {test_name} in everyday language. It is a summary of the signed clinical report. It does not replace a conversation with a doctor or genetic counsellor.",
+    "limitations": "No genetic test can detect every genetic change. This test examines only the regions and kinds of change it was designed for. The effect of some changes is not yet known. Health is also affected by other genes, surroundings, lifestyle and family history. Scientific knowledge changes, so the meaning of a result can change in the future.",
+    "follow_up": "Talk through this report with the doctor who ordered the test, or with a genetic counsellor. They can explain what it means for you alongside your health and family history.",
+    "general_guidance": "Do not start, stop or change a medicine or treatment because of this report alone. If you feel unwell or are worried about symptoms, seek medical care as usual. Keep this report private and share it only with people you trust, such as your healthcare professionals.",
+    "full_report_note": "A fuller clinical report, written for healthcare professionals, is kept by the hospital. You can ask your healthcare provider for it, subject to your access rights and the hospital's policy.",
+    "condition_label": "Related condition",
+    "signature_statement": "The clinician named above approved this patient report electronically in the hospital's system. This is an electronic record of approval, not a handwritten signature. Quote the verification reference if you ask about this report."
+  },
+  "pathogenic": {
+    "heading": "Pathogenic findings",
+    "meaning": "Pathogenic means there is strong evidence that a change can cause, or raise the risk of, a genetic condition. Found in: {genes}.",
+    "significance": "A pathogenic finding does not by itself mean that you have the condition or that you will develop it. What it means for you depends on the gene, how the condition is inherited, your health and your family history. It may also matter for some of your blood relatives.",
+    "limitations": "This result cannot say whether, when or how severely a condition might affect you.",
+    "follow_up": "Discuss this finding with a doctor or genetic counsellor. They can advise whether any further assessment is appropriate for you."
+  },
+  "likely_pathogenic": {
+    "heading": "Likely pathogenic findings",
+    "meaning": "Likely pathogenic means the evidence points towards a change being able to cause, or raise the risk of, a genetic condition, with less certainty than for a pathogenic change. Found in: {genes}.",
+    "significance": "A likely pathogenic finding does not by itself mean that you have the condition or that you will develop it. What it means for you depends on the gene, how the condition is inherited, your health and your family history. It may also matter for some of your blood relatives.",
+    "limitations": "Some uncertainty remains, and the classification could change as more evidence becomes available. This result cannot say whether, when or how severely a condition might affect you.",
+    "follow_up": "Discuss this finding with a doctor or genetic counsellor. They can advise whether any further assessment is appropriate for you."
+  },
+  "vus": {
+    "heading": "Findings of uncertain significance",
+    "meaning": "For these changes the effect is not yet known. This is called a variant of uncertain significance. Found in: {genes}.",
+    "significance": "It is not a diagnosis. It does not show that you have, or will develop, a condition, and it does not show that you will not.",
+    "limitations": "There is not enough evidence at present to say whether such a change is harmful or harmless. It may be classified differently later.",
+    "follow_up": "Medical decisions should not be based on this finding alone. Ask your doctor or genetic counsellor whether it should be looked at again in the future.",
+    "no_condition_statement": "No specific health condition has been established for this change."
+  },
+  "benign": {
+    "heading": "Benign findings",
+    "meaning": "Benign means there is strong evidence that a change does not cause a genetic condition. Found in: {genes}.",
+    "significance": "These changes are not considered to be a cause of a genetic condition.",
+    "limitations": "They do not show that you are free of genetic conditions or genetic risks.",
+    "follow_up": "No action is usually needed because of these changes alone. If you have symptoms or a family history of a condition, discuss them with your doctor."
+  },
+  "likely_benign": {
+    "heading": "Likely benign findings",
+    "meaning": "Likely benign means the evidence indicates that a change is unlikely to cause a genetic condition, with less certainty than for a benign change. Found in: {genes}.",
+    "significance": "These changes are not generally considered to be a cause of a genetic condition.",
+    "limitations": "The classification could change as evidence develops. It does not show that you are free of genetic conditions or genetic risks.",
+    "follow_up": "No action is usually needed because of these changes alone. If you have symptoms or a family history of a condition, discuss them with your doctor."
+  },
+  "negative": {
+    "heading": "No variants reported",
+    "meaning": "The signed results of your {test_name} list no variants.",
+    "significance": "This is often called a negative result. It means that this test reported nothing.",
+    "limitations": "A negative result does not rule out a genetic condition or risk. The test may not examine every relevant gene or detect every kind of change.",
+    "follow_up": "If you have symptoms or a family history of a condition, tell your doctor. They may advise other tests or a later review."
+  }
+}

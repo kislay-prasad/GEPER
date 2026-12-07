@@ -399,8 +399,10 @@ def _portal_read_details(surface: str):
             out["report_count"] = len(ids)
             out["report_ids"] = ids[:PORTAL_AUDIT_LIST_IDS_CAP]
             out["report_ids_truncated"] = len(ids) > PORTAL_AUDIT_LIST_IDS_CAP
-        elif surface == "detail" and isinstance(result, dict):
+        elif surface in ("detail", "document") and isinstance(result, dict):
             out["withdrawn_notice_served"] = result.get("status") == PORTAL_REPORT_WITHDRAWN
+            if "patient_report_version" in result:
+                out["patient_report_version"] = result["patient_report_version"]
         return out
 
     return build
@@ -527,6 +529,10 @@ class ReportRetractedError(ValueError):
     """RPT-13: the report is retracted, so the act (a download, a release, an export) is refused. A ValueError subclass so the routes
     that map ValueError to a refusal (400) already answer it; the download route maps it to its own 409. The message is the fixed,
     non-clinical `RETRACTED_REPORT_REFUSAL`."""
+
+
+class ReportDocumentUnavailableError(RuntimeError):
+    """Patient portal: the caller's own released report has no stored final PDF to serve (a report released without one)."""
 
 
 class FinalArtifactNotReadyError(RuntimeError):
@@ -1935,6 +1941,10 @@ ORG_SCOPED_TABLES = (
     # may NOT be exempted. Every statement this file issues against it binds `org_id = %s` (the reads) or goes through a `tenant_*` / `auth_*` definer function
     # that takes the organisation from the database's own binding or from the invitation row (the writes): there is no INSERT or UPDATE of it in this file.
     "staff_invitations",
+    # Migration 0026: the patient-facing report and its wording templates. Both carry org_id; every statement here binds it.
+    "patient_report_templates",
+    "patient_reports",
+    "record_provenance",  # migration 0027: read through data_provenance.HISTORY_SQL, which binds org_id
 )
 
 
@@ -8344,6 +8354,81 @@ class DataAccess:
             self._audit_portal_withdrawn_reads(patient_session, [row[0]], "detail")
             return {"status": PORTAL_REPORT_WITHDRAWN, "report_id": row[0], "released_at": row[2], "withdrawn_at": row[8]}
         return {"report_id": row[0], "order_id": row[1], "released_at": row[2], "is_retracted": row[4]}
+
+    @auditable(
+        action="portal_report_document_read",
+        resource_type="report",
+        requires_session=False,
+        resource_id_param="report_id",
+        details_builder=_portal_read_details("document"),
+        denied_on=(NotFoundError,),
+        denied_details=True,
+    )
+    @transactional
+    def get_my_report_document(
+        self, patient_session: "PatientSession", report_id: uuid.UUID, correlation_id: Optional[str] = None
+    ) -> dict[str, Any]:
+        """
+        PRODUCT DECISION (patient portal): the patient may download the signed final report, the FULL PDF, of their own released
+        report. The bytes are the ones stored at sign-off (RPT-01), never rendered again.
+
+        The same statement as the two report reads decides "released" and "mine", so every other id is the one NotFoundError. A
+        withdrawn report is never served (the bare notice item, audited, as on the single read). The stored object is read at its
+        recorded version and checked against its recorded hash and size before a byte leaves (D-07); an artefact rendered from
+        other content than the approved report is not served either.
+        """
+        self._require_patient_session(patient_session)
+        row = self._query_one(
+            self._MY_RELEASED_REPORTS_SQL + " AND rep.id = %s",
+            (patient_session.patient_id, patient_session.org_id, report_id),
+        )
+        if row is None:
+            raise NotFoundError(REPORT_NOT_FOUND)
+        if row[8] is not None:
+            self._audit_portal_withdrawn_reads(patient_session, [row[0]], "document")
+            return {"status": PORTAL_REPORT_WITHDRAWN, "report_id": row[0], "released_at": row[2], "withdrawn_at": row[8]}
+
+        from clinical import artifact_store as astore
+        from clinical import deployment_environment
+
+        # ONLY the approved patient report is served here. The signed clinical report is never offered to a patient by this route.
+        # bound to the session's patient again here, not only by the statement above
+        record = self._query_one(
+            "SELECT pr.version, pr.content_hash, pr.pdf_key, pr.pdf_version_id, pr.pdf_sha256, pr.pdf_size, rep.content_hash, "
+            "pr.data_provenance, pr.approved_by "
+            "FROM patient_reports pr "
+            "JOIN reports rep ON rep.org_id = pr.org_id AND rep.id = pr.report_id "
+            "JOIN interpretations i ON i.org_id = rep.org_id AND i.id = rep.interpretation_id "
+            "JOIN vcfs v ON v.org_id = i.org_id AND v.id = i.vcf_id "
+            "JOIN sequencing_runs sr ON sr.org_id = v.org_id AND sr.id = v.sequencing_run_id "
+            "JOIN samples s ON s.org_id = sr.org_id AND s.sample_id = sr.sample_id "
+            "JOIN orders o ON o.org_id = s.org_id AND o.order_id = s.order_id "
+            "WHERE o.patient_id = %s AND pr.org_id = %s AND pr.report_id = %s "
+            "AND pr.status = 'approved' AND pr.tombstoned_at IS NULL",
+            (patient_session.patient_id, patient_session.org_id, report_id),
+        )
+        if record is None:
+            raise ReportDocumentUnavailableError("no approved patient report")
+        version, content_hash, key, version_id, sha256, size, sealed_hash, provenance, approved_by = record
+        if content_hash != sealed_hash:
+            raise FinalReportIntegrityError("the patient report was made from other content than the approved report")
+        marked = self._database_marked_non_production()
+        if deployment_environment.database_problem(marked) or not (
+            deployment_environment.synthetic_data_allowed(marked)
+            or (
+                provenance == "verified"
+                and not self._provenance_blockers(
+                    patient_session.org_id, approved_by, patient_session.patient_id, compare_facts=False
+                )
+            )
+        ):
+            raise ReportDocumentUnavailableError("the patient report is not eligible for release")
+        store, _days = self._artifact_settings()
+        try:
+            data = astore.verified_read(store, key, version_id, sha256, int(size))
+        except (astore.ArtifactObjectCorrupt, astore.ArtifactObjectMissing) as exc:
+            raise FinalReportIntegrityError("the patient report file is missing or does not match its recorded hash") from exc
+        return {"data": data, "released_at": row[2], "patient_report_version": version}
 
     def _audit_portal_withdrawn_reads(self, patient_session: "PatientSession", report_ids: list[Any], surface: str) -> None:
         """
@@ -16295,7 +16380,10 @@ class DataAccess:
             a report retracted in the meantime), get_final_report_artifact
             (RPT-13: a retracted report's artefact is never served again) and
             get_retracted_final_report_for_audit (RPT-13: the audit-only
-            reader serves ONLY a retracted report's original bytes).
+            reader serves ONLY a retracted report's original bytes), and for
+            the patient report _patient_report_source (none is made or
+            approved for a retracted report) and get_patient_report_document
+            (RPT-13: its file is not served once the report is retracted).
           - `_read_retracted`, which runs its own SELECT on purpose: it must see
             MORE THAN ONE row in order to refuse a report carrying two
             retractions, and `_query_one` here would hide the second.
@@ -17904,8 +17992,7 @@ class DataAccess:
         refs = self._final_refs(session, report_id) or {}
         store, _days = self._artifact_settings()
         try:
-            for kind in self._FINAL_KINDS:
-                ref = refs[kind]
+            for ref in [refs[kind] for kind in self._FINAL_KINDS] + self._patient_report_refs(session, report_id):
                 head = store.head(ref["key"], ref["version_id"])
                 if head.retain_until is None or head.retain_until < target:
                     store.extend_retention(ref["key"], ref["version_id"], target)
@@ -17913,6 +18000,578 @@ class DataAccess:
             raise FinalArtifactNotReadyError(
                 f"The retention of report {report_id}'s final artefact could not be extended ({type(exc).__name__}); it is not released."
             ) from exc
+
+    # ── The patient-facing report (migration 0026) ──
+    #
+    # Separate from the signed clinical report, which these methods only READ. The words come from templates two Approvers of
+    # the hospital wrote and approved; the findings come from the stored, hash-verified signed results; the PDF exists only
+    # after the Approver who signed the clinical report approves exactly the content they were shown.
+
+    PATIENT_REPORT_READ_ROLES = ("Interpreter", "Approver", "Auditor", "Administrator")
+
+    def _patient_report_refs(self, session: Session, report_id: uuid.UUID) -> list[dict[str, Any]]:
+        """Every stored patient-report file of this report, for retention and legal holds."""
+        rows = self._query(
+            "SELECT pdf_key, pdf_version_id FROM patient_reports "
+            "WHERE org_id = %s AND report_id = %s AND pdf_key IS NOT NULL AND tombstoned_at IS NULL",
+            (session.org_id, report_id),
+        )
+        return [{"key": r[0], "version_id": r[1]} for r in rows]
+
+    @auditable(
+        action="patient_report_template_created",
+        resource_type="patient_report_template",
+        resource_id_from_result=lambda result: result["id"],
+        requires_session=True,
+        details_builder=lambda params, result: {
+            "section": params.get("section"),
+            "version": result.get("version") if isinstance(result, dict) else None,
+        },
+    )
+    @transactional
+    def create_patient_report_template(self, session: Session, section: str, body: dict[str, Any]) -> dict[str, Any]:
+        """A new DRAFT version of one section's wording. It is used by nothing until a second Approver approves it."""
+        from clinical import patient_report
+
+        self._require_role(session, "Approver")
+        checked = patient_report.validate_template(section, body)
+        highest = self._query_one(
+            "SELECT COALESCE(MAX(version), 0) FROM patient_report_templates "
+            "WHERE org_id = %s AND section = %s AND language = %s",
+            (session.org_id, section, patient_report.LANGUAGE),
+        )
+        version = int(highest[0]) + 1 if highest else 1
+        template_id = uuid.uuid4()
+        digest = patient_report.sha256_of(checked)
+        self._execute(
+            "INSERT INTO patient_report_templates (org_id, id, section, language, version, body, body_sha256, created_by, "
+            "created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                session.org_id,
+                template_id,
+                section,
+                patient_report.LANGUAGE,
+                version,
+                json.dumps(checked),
+                digest,
+                session.user_id,
+                self._clock.now(),
+            ),
+        )
+        return {"id": template_id, "section": section, "version": version, "status": "draft", "body_sha256": digest}
+
+    @auditable(
+        action="patient_report_template_approved",
+        resource_type="patient_report_template",
+        resource_id_param="template_id",
+        requires_session=True,
+        details_builder=lambda params, result: {
+            "body_sha256": params.get("body_sha256"),
+            "section": result.get("section") if isinstance(result, dict) else None,
+            "version": result.get("version") if isinstance(result, dict) else None,
+        },
+        denied_on=(NotFoundError,),
+    )
+    @transactional
+    def approve_patient_report_template(
+        self, session: Session, template_id: uuid.UUID, body_sha256: str
+    ) -> dict[str, Any]:
+        """A SECOND Approver approves exactly the wording they read (`body_sha256`). The section's previous version is retired."""
+        self._require_role(session, "Approver")
+        row = self._query_one(
+            "SELECT section, language, version, status, created_by, body_sha256 FROM patient_report_templates "
+            "WHERE org_id = %s AND id = %s FOR UPDATE",
+            (session.org_id, template_id),
+        )
+        if row is None:
+            raise NotFoundError("Template not found")
+        section, language, version, status, created_by, stored_sha256 = row
+        if status != "draft":
+            raise ValueError("Only a draft template can be approved.")
+        if created_by == session.user_id:
+            raise AuthorizationError("A template is approved by a second Approver, not by the person who wrote it.")
+        if body_sha256 != stored_sha256:
+            raise ValueError("The wording to approve is not the wording stored for this template.")
+        now = self._clock.now()
+        self._execute(
+            "UPDATE patient_report_templates SET status = 'retired', retired_by = %s, retired_at = %s "
+            "WHERE org_id = %s AND section = %s AND language = %s AND status = 'approved'",
+            (session.user_id, now, session.org_id, section, language),
+        )
+        self._execute(
+            "UPDATE patient_report_templates SET status = 'approved', approved_by = %s, approved_at = %s "
+            "WHERE org_id = %s AND id = %s",
+            (session.user_id, now, session.org_id, template_id),
+        )
+        return {"id": template_id, "section": section, "version": version, "status": "approved"}
+
+    @auditable(
+        action="patient_report_template_retired",
+        resource_type="patient_report_template",
+        resource_id_param="template_id",
+        requires_session=True,
+        denied_on=(NotFoundError,),
+    )
+    @transactional
+    def retire_patient_report_template(self, session: Session, template_id: uuid.UUID) -> dict[str, Any]:
+        """Stop a template being used for new patient reports. Reports already approved are not changed (withdraw them if needed)."""
+        self._require_role(session, "Approver")
+        row = self._query_one(
+            "SELECT section, version, status FROM patient_report_templates WHERE org_id = %s AND id = %s FOR UPDATE",
+            (session.org_id, template_id),
+        )
+        if row is None:
+            raise NotFoundError("Template not found")
+        if row[2] == "retired":
+            raise ValueError("The template is already retired.")
+        self._execute(
+            "UPDATE patient_report_templates SET status = 'retired', retired_by = %s, retired_at = %s "
+            "WHERE org_id = %s AND id = %s",
+            (session.user_id, self._clock.now(), session.org_id, template_id),
+        )
+        return {"id": template_id, "section": row[0], "version": row[1], "status": "retired"}
+
+    @auditable(
+        action="patient_report_templates_read",
+        resource_type="patient_report_template",
+        requires_session=True,
+        auditable=False,
+        reason="wording only: no patient data is read",
+    )
+    @transactional
+    def list_patient_report_templates(self, session: Session) -> list[dict[str, Any]]:
+        self._require_any_role(session, self.PATIENT_REPORT_READ_ROLES)
+        rows = self._query(
+            "SELECT id, section, language, version, status, body, body_sha256, created_by, created_at, approved_by, "
+            "approved_at FROM patient_report_templates WHERE org_id = %s ORDER BY section, version",
+            (session.org_id,),
+        )
+        names = (
+            "id", "section", "language", "version", "status", "body", "body_sha256",
+            "created_by", "created_at", "approved_by", "approved_at",
+        )
+        return [dict(zip(names, row)) for row in rows]
+
+    def _approved_patient_templates(self, session: Session) -> dict[str, dict[str, Any]]:
+        from clinical import patient_report
+
+        rows = self._query(
+            "SELECT section, id, version, body, body_sha256 FROM patient_report_templates "
+            "WHERE org_id = %s AND language = %s AND status = 'approved'",
+            (session.org_id, patient_report.LANGUAGE),
+        )
+        found: dict[str, dict[str, Any]] = {}
+        for section, template_id, version, body, digest in rows:
+            body = json.loads(body) if isinstance(body, (str, bytes)) else body
+            if patient_report.sha256_of(body) != digest:
+                raise patient_report.PatientReportError(f"The stored '{section}' template does not match its fingerprint.")
+            found[section] = {"id": str(template_id), "version": version, "sha256": digest, "body": body}
+        return found
+
+    def _database_marked_non_production(self) -> bool:
+        from clinical import deployment_environment
+
+        row = self._query_one(deployment_environment.MARKER_SQL, (deployment_environment.MARKER_SETTING,))
+        return bool(row and row[0])
+
+    def _provenance_blockers(
+        self, org_id: uuid.UUID, clinician_id: uuid.UUID, patient_id: uuid.UUID, *, compare_facts: bool
+    ) -> list[str]:
+        """
+        Why these records may not stand behind a REAL patient report (see `clinical/data_provenance.py`); empty when they may.
+        With `compare_facts` each verification must also cover the record as it is now.
+        """
+        from clinical import data_provenance
+
+        subjects = {"organisation": org_id, "laboratory": org_id, "clinician": clinician_id, "patient": patient_id}
+        blockers = []
+        for subject, subject_id in subjects.items():
+            digest = None
+            if compare_facts:
+                facts = self._query_one(data_provenance.FACTS_SQL[subject], (org_id, subject_id))
+                digest = data_provenance.facts_sha256(facts) if facts is not None else ""
+            history = self._query(data_provenance.HISTORY_SQL, (org_id, subject, subject_id))
+            problem = data_provenance.problem_with(history, digest)
+            if problem:
+                blockers.append(f"{data_provenance.SUBJECT_NAMES[subject]} {problem}.")
+        return blockers
+
+    def _patient_report_source(self, session: Session, report_id: uuid.UUID) -> dict[str, Any]:
+        """
+        What a patient report may be made from: an approved or released, standing, intact clinical report whose final signed
+        files are stored, asked for by the Approver who signed it. Returns the seal and the SIGNED results, hash-verified.
+        """
+        from clinical import artifact_store as astore
+
+        self._require_role(session, "Approver")
+        report = self._query_one(
+            "SELECT interpretation_id, state, approver_id, content_hash, retention_days FROM reports "
+            "WHERE id = %s AND org_id = %s FOR UPDATE",
+            (report_id, session.org_id),
+        )
+        if report is None:
+            raise NotFoundError(f"Report {report_id} not found")
+        interpretation_id, state, approver_id, sealed_hash, retention_days = report
+        if state not in ("approved", "released"):
+            raise ValueError("A patient report is made after the clinical report is approved.")
+        if approver_id != session.user_id:
+            raise AuthorizationError("Only the Approver who signed the clinical report can make its patient report.")
+        if self._read_retraction_row(session, report_id) is not None:
+            raise ValueError("A retracted report has no patient report.")
+        if not self.verify_report_integrity(session, report_id):
+            raise ValueError("The report's seal no longer verifies.")
+        refs = self._final_refs(session, report_id)
+        if refs is None or refs["_meta"]["content_hash"] != sealed_hash:
+            raise ValueError("Generate the final signed clinical report first.")
+        ref = refs["results-json"]
+        store, _days = self._artifact_settings()
+        try:
+            data = astore.verified_read(store, ref["key"], ref["version_id"], ref["sha256"], ref["size"])
+        except (astore.ArtifactObjectCorrupt, astore.ArtifactObjectMissing) as exc:
+            raise FinalReportIntegrityError("the signed results are missing or do not match their recorded hash") from exc
+        return {
+            "interpretation_id": interpretation_id,
+            "content_hash": sealed_hash,
+            "retention_days": retention_days,
+            "results": json.loads(data),
+        }
+
+    def _patient_report_facts(self, session: Session, interpretation_id: uuid.UUID) -> dict[str, Any]:
+        """The patient's identity and the test, from the chain this interpretation actually came from."""
+        row = self._query_one(
+            "SELECT p.name, p.dob, t.test_id, t.name, o.created_at, o.placed_at, s.type, s.collected_at, p.patient_id "
+            "FROM interpretations i "
+            "JOIN vcfs v ON v.org_id = i.org_id AND v.id = i.vcf_id "
+            "JOIN sequencing_runs sr ON sr.org_id = v.org_id AND sr.id = v.sequencing_run_id "
+            "JOIN samples s ON s.org_id = sr.org_id AND s.sample_id = sr.sample_id "
+            "JOIN orders o ON o.org_id = s.org_id AND o.order_id = s.order_id "
+            "JOIN patients p ON p.org_id = o.org_id AND p.patient_id = o.patient_id "
+            "JOIN tests t ON t.org_id = o.org_id AND t.test_id = o.test_id "
+            "WHERE i.org_id = %s AND i.id = %s",
+            (session.org_id, interpretation_id),
+        )
+        if row is None:
+            raise ValueError("The patient and test of this report cannot be resolved.")
+        name, dob, test_id, test_name, created_at, placed_at, sample_type, collected_at, patient_id = row
+        genes = self._query(
+            "SELECT gene FROM test_genes WHERE org_id = %s AND test_id = %s ORDER BY gene", (session.org_id, test_id)
+        )
+        return {
+            "patient_id": patient_id,
+            "patient_name": name,
+            "patient_dob": dob.isoformat(),
+            "test": {
+                "name": test_name,
+                "ordered_on": (placed_at or created_at).date().isoformat(),
+                "sample_type": sample_type,
+                "sample_collected_on": collected_at.date().isoformat(),
+                "genes": [g[0] for g in genes],
+            },
+        }
+
+    @auditable(
+        action="patient_report_prepared",
+        resource_type="report",
+        resource_id_param="report_id",
+        requires_session=True,
+        details_builder=lambda params, result: {
+            "version": result.get("version") if isinstance(result, dict) else None,
+            "content_sha256": result.get("content_sha256") if isinstance(result, dict) else None,
+        },
+        denied_on=(NotFoundError,),
+    )
+    @transactional
+    def prepare_patient_report(
+        self, session: Session, report_id: uuid.UUID, conditions: Optional[dict[str, list[str]]] = None
+    ) -> dict[str, Any]:
+        """
+        Assemble a DRAFT patient report and fix its content. Nothing is invented: see `clinical/patient_report.py`. A missing
+        approved template, an unknown classification or an unprintable character stops it and nothing is written.
+        `conditions` is the Approver's choice, per variant, from the names the signed results record for that variant.
+        """
+        from clinical import deployment_environment, patient_report
+
+        source = self._patient_report_source(session, report_id)
+        findings = patient_report.findings_from_signed_results(source["results"])
+        synthetic = deployment_environment.synthetic_data_allowed(self._database_marked_non_production())
+        templates = self._approved_patient_templates(session)
+        facts = self._patient_report_facts(session, source["interpretation_id"])
+        row_id = uuid.uuid4()
+        recorded_synthetic = any(
+            "synthetic" in blocker
+            for blocker in self._provenance_blockers(session.org_id, session.user_id, facts["patient_id"], compare_facts=False)
+        )
+        content = patient_report.build_content(
+            synthetic_records=recorded_synthetic,
+            reference=f"GPR-{row_id.hex[:12].upper()}",
+            allow_synthetic_data=synthetic,  # development and test only: see clinical/deployment_environment.py
+            patient_name=facts["patient_name"],
+            patient_dob=facts["patient_dob"],
+            test=facts["test"],
+            assembly=str(source["results"].get("assembly") or ""),
+            findings=findings,
+            templates={section: t["body"] for section, t in templates.items()},
+            conditions=conditions,
+        )
+        used = {
+            section: {k: templates[section][k] for k in ("id", "version", "sha256")}
+            for section in patient_report.sections_needed(findings)
+        }
+        self._execute(
+            "UPDATE patient_reports SET status = 'superseded' WHERE org_id = %s AND report_id = %s AND status = 'draft'",
+            (session.org_id, report_id),
+        )
+        highest = self._query_one(
+            "SELECT COALESCE(MAX(version), 0) FROM patient_reports WHERE org_id = %s AND report_id = %s",
+            (session.org_id, report_id),
+        )
+        version = int(highest[0]) + 1 if highest else 1
+        digest = patient_report.sha256_of(content)
+        self._execute(
+            "INSERT INTO patient_reports (org_id, id, report_id, version, content_hash, content, content_sha256, templates, "
+            "prepared_by, prepared_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                session.org_id,
+                row_id,
+                report_id,
+                version,
+                source["content_hash"],
+                json.dumps(content),
+                digest,
+                json.dumps(used),
+                session.user_id,
+                self._clock.now(),
+            ),
+        )
+        return {
+            "report_id": report_id,
+            "version": version,
+            "status": "draft",
+            "content_sha256": digest,
+            "content": content,
+            "templates": used,
+            "findings": findings,
+            "review_flags": content["review_flags"],
+            # what approval would be refused for today; not part of the content, so recording a verification needs no new draft
+            "release_blockers": []
+            if synthetic
+            else self._provenance_blockers(session.org_id, session.user_id, facts["patient_id"], compare_facts=True),
+        }
+
+    def _patient_report_row(self, session: Session, report_id: uuid.UUID) -> Optional[dict[str, Any]]:
+        """The newest live version (draft, approved or withdrawn; superseded drafts are history only)."""
+        row = self._query_one(
+            "SELECT version, status, content, content_sha256, templates, content_hash, prepared_by, prepared_at, "
+            "approved_by, approved_at, signer, pdf_key, pdf_version_id, pdf_size, pdf_sha256, withdrawn_at "
+            "FROM patient_reports WHERE org_id = %s AND report_id = %s AND status <> 'superseded' "
+            "AND tombstoned_at IS NULL ORDER BY version DESC LIMIT 1",
+            (session.org_id, report_id),
+        )
+        if row is None:
+            return None
+        names = (
+            "version", "status", "content", "content_sha256", "templates", "content_hash", "prepared_by", "prepared_at",
+            "approved_by", "approved_at", "signer", "pdf_key", "pdf_version_id", "pdf_size", "pdf_sha256", "withdrawn_at",
+        )
+        record = dict(zip(names, row))
+        for name in ("content", "templates", "signer"):
+            if isinstance(record[name], (str, bytes)):
+                record[name] = json.loads(record[name])
+        return record
+
+    @auditable(
+        action="patient_report_read",
+        resource_type="report",
+        resource_id_param="report_id",
+        requires_session=True,
+        denied_when_none=True,
+    )
+    @transactional
+    def get_patient_report(self, session: Session, report_id: uuid.UUID) -> Optional[dict[str, Any]]:
+        """The state and content of the report's patient report, for staff; None when there is none in this organisation."""
+        self._require_any_role(session, self.PATIENT_REPORT_READ_ROLES)
+        record = self._patient_report_row(session, report_id)
+        if record is None:
+            return None
+        hidden = ("pdf_key", "pdf_version_id")
+        return {"report_id": report_id, **{k: v for k, v in record.items() if k not in hidden}}
+
+    @auditable(
+        action="patient_report_document_read",
+        resource_type="report",
+        resource_id_param="report_id",
+        requires_session=True,
+        denied_when_none=True,
+    )
+    @transactional
+    def get_patient_report_document(self, session: Session, report_id: uuid.UUID) -> Optional[bytes]:
+        """For staff: the draft rendered with its NOT APPROVED marks, or the exact stored bytes once approved."""
+        from clinical import artifact_store as astore
+        from clinical import patient_report
+
+        self._require_any_role(session, self.PATIENT_REPORT_READ_ROLES)
+        record = self._patient_report_row(session, report_id)
+        if record is None or record["status"] == "withdrawn" or self._read_retraction_row(session, report_id) is not None:
+            return None
+        if record["status"] == "draft":
+            return patient_report.render_pdf(record["content"], version=record["version"], approval=None)
+        store, _days = self._artifact_settings()
+        return astore.verified_read(
+            store, record["pdf_key"], record["pdf_version_id"], record["pdf_sha256"], int(record["pdf_size"])
+        )
+
+    @auditable(
+        action="patient_report_approved",
+        resource_type="report",
+        resource_id_param="report_id",
+        requires_session=True,
+        details_builder=lambda params, result: {
+            "content_sha256": params.get("content_sha256"),
+            "version": result.get("version") if isinstance(result, dict) else None,
+            "pdf_sha256": result.get("pdf_sha256") if isinstance(result, dict) else None,
+            "templates": result.get("templates") if isinstance(result, dict) else None,
+        },
+        denied_on=(NotFoundError,),
+    )
+    @transactional
+    def approve_patient_report(self, session: Session, report_id: uuid.UUID, content_sha256: str) -> dict[str, Any]:
+        """
+        The Approver who signed the clinical report approves exactly the draft they read (`content_sha256`). Only now is the
+        patient PDF made, with their name, registration number, hospital and the date, and stored in the immutable store.
+        This is an electronic approval record, not a cryptographic or handwritten signature.
+        """
+        from datetime import timedelta, timezone
+
+        from clinical import artifact_store as astore
+        from clinical import deployment_environment, patient_report
+
+        source = self._patient_report_source(session, report_id)
+        record = self._patient_report_row(session, report_id)
+        if record is None or record["status"] != "draft":
+            raise ValueError("There is no draft patient report to approve.")
+        if content_sha256 != record["content_sha256"] or patient_report.sha256_of(record["content"]) != content_sha256:
+            raise ValueError("The content to approve is not the content of the current draft.")
+        if record["content_hash"] != source["content_hash"]:
+            raise ValueError("The clinical report changed after this draft was prepared. Prepare it again.")
+        approved = self._approved_patient_templates(session)
+        for section, used in record["templates"].items():
+            current = approved.get(section)
+            if current is None or current["id"] != used["id"] or current["sha256"] != used["sha256"]:
+                raise ValueError("A template of this draft is no longer the approved one. Prepare it again.")
+        if record["content"].get("review_flags"):
+            raise ValueError(
+                "This draft needs clinician review and cannot be approved: " + " ".join(record["content"]["review_flags"])
+            )
+        standing = self._query_one(
+            "SELECT 1 FROM patient_reports WHERE org_id = %s AND report_id = %s AND status = 'approved' "
+            "AND tombstoned_at IS NULL",
+            (session.org_id, report_id),
+        )
+        if standing is not None:
+            raise ValueError("Withdraw the approved patient report before approving another.")
+
+        signer = self.get_signing_identity(session, session.user_id)
+        marked = self._database_marked_non_production()
+        problem = deployment_environment.database_problem(marked)
+        if problem:
+            raise ValueError(problem)
+        synthetic = deployment_environment.synthetic_data_allowed(marked)
+        if bool(record["content"].get("synthetic")) != synthetic:
+            # a synthetic draft never becomes a genuine approval, and a test approval is never made without its watermark
+            raise ValueError(
+                "This draft was prepared as synthetic data and can never be approved for real use."
+                if not synthetic
+                else "This draft was not prepared as synthetic data. Prepare it again."
+            )
+        if not synthetic:
+            # a second net only: the rule that counts is the verification records below
+            if patient_report.holds_synthetic_data([signer["full_name"], signer["registration_number"], signer["hospital"]]):
+                raise ValueError("The signing clinician's record holds synthetic or sample data.")
+            facts = self._patient_report_facts(session, source["interpretation_id"])
+            blockers = self._provenance_blockers(session.org_id, session.user_id, facts["patient_id"], compare_facts=True)
+            if blockers:
+                raise ValueError("Not eligible for approval. " + " ".join(blockers))
+        now = self._clock.now()
+        approval = {
+            "full_name": signer["full_name"],
+            "registration_number": signer["registration_number"],
+            "hospital": signer["hospital"],
+            "issued_on": now.date().isoformat(),
+            "approved_at": now.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        }
+        data = patient_report.render_pdf(record["content"], version=record["version"], approval=approval)
+
+        store, staging_days = self._artifact_settings()
+        retain_until = now + timedelta(days=staging_days)
+        released = self._query_one(
+            "SELECT MIN(released_at) FROM release_events WHERE org_id = %s AND report_id = %s",
+            (session.org_id, report_id),
+        )
+        if released is not None and released[0] is not None and source["retention_days"] is not None:
+            retain_until = max(retain_until, released[0] + timedelta(days=int(source["retention_days"])))
+        # its own prefix: the reconciliation of the clinical report's files must not count these as strays
+        key = f"patient/{session.org_id}/{report_id}/{hashlib.sha256(data).hexdigest()}"
+        ref = astore.verified_put(store, key, data, retain_until)
+        if self._report_has_active_legal_hold(session, report_id):
+            store.set_legal_hold(ref.key, ref.version_id, True)
+        self._execute(
+            "UPDATE patient_reports SET status = 'approved', approved_by = %s, approved_at = %s, signer = %s, store_id = %s, "
+            "lock_mode = %s, pdf_key = %s, pdf_version_id = %s, pdf_size = %s, pdf_sha256 = %s, renderer_version = %s, "
+            "data_provenance = %s WHERE org_id = %s AND report_id = %s AND version = %s AND status = 'draft'",
+            (
+                session.user_id,
+                now,
+                json.dumps({**approval, "user_id": str(session.user_id)}),
+                ref.store_id,
+                ref.lock_mode,
+                ref.key,
+                ref.version_id,
+                ref.size,
+                ref.sha256,
+                patient_report.RENDERER_VERSION,
+                "synthetic" if synthetic else "verified",
+                session.org_id,
+                report_id,
+                record["version"],
+            ),
+        )
+        return {
+            "report_id": report_id,
+            "version": record["version"],
+            "status": "approved",
+            "pdf_sha256": ref.sha256,
+            "templates": record["templates"],
+        }
+
+    @auditable(
+        action="patient_report_withdrawn",
+        resource_type="report",
+        resource_id_param="report_id",
+        requires_session=True,
+        details_builder=lambda params, result: {
+            "version": result.get("version") if isinstance(result, dict) else None,
+        },
+        denied_on=(NotFoundError,),
+    )
+    @transactional
+    def withdraw_patient_report(self, session: Session, report_id: uuid.UUID, reason: str) -> dict[str, Any]:
+        """Stop the approved patient report being served. The stored file and the record of it are kept."""
+        self._require_role(session, "Approver")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("Withdrawing a patient report needs a reason.")
+        row = self._query_one(
+            "SELECT version FROM patient_reports WHERE org_id = %s AND report_id = %s AND status = 'approved' "
+            "AND tombstoned_at IS NULL FOR UPDATE",
+            (session.org_id, report_id),
+        )
+        if row is None:
+            raise NotFoundError("There is no approved patient report to withdraw.")
+        self._execute(
+            "UPDATE patient_reports SET status = 'withdrawn', withdrawn_by = %s, withdrawn_at = %s, withdraw_reason = %s "
+            "WHERE org_id = %s AND report_id = %s AND version = %s",
+            (session.user_id, self._clock.now(), reason.strip(), session.org_id, report_id, row[0]),
+        )
+        return {"report_id": report_id, "version": row[0], "status": "withdrawn"}
 
     # ── D-07: legal holds on final signed artefacts (migration 0020) ──
 
@@ -17954,8 +18613,8 @@ class DataAccess:
         if refs is None:
             return
         store, _days = self._artifact_settings()
-        for kind in self._FINAL_KINDS:
-            store.set_legal_hold(refs[kind]["key"], refs[kind]["version_id"], on)
+        for ref in [refs[kind] for kind in self._FINAL_KINDS] + self._patient_report_refs(session, report_id):
+            store.set_legal_hold(ref["key"], ref["version_id"], on)
 
     @auditable(
         action="legal_hold_placed",

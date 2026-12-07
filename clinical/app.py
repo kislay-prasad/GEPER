@@ -188,6 +188,12 @@ from clinical import key_custody as _key_custody_startup  # noqa: E402
 
 _key_custody_startup.require_valid_configuration()
 
+# The synthetic-data switch outside development or test, or an unknown environment name, REFUSES TO START the service.
+# `/readyz` repeats the check and also compares the environment with the database's own marker.
+from clinical import deployment_environment as _deployment_environment  # noqa: E402
+
+_deployment_environment.require_valid_configuration()
+
 app = FastAPI(
     title="GEPER Clinical API",
     version="1.0.0",
@@ -460,6 +466,11 @@ def readyz() -> JSONResponse:
     if custody_problem:
         return _not_ready("totp_key_custody_misconfigured", custody_problem)
 
+    # Synthetic data and production never meet (clinical/deployment_environment.py). Pure configuration check.
+    environment_problem = _deployment_environment.configuration_problem()
+    if environment_problem:
+        return _not_ready("deployment_environment_invalid", environment_problem)
+
     # DATA-11 cutover: the probe connects as the REQUEST role (the one that serves), and, in the bound architecture, also proves the
     # AUTHENTICATOR role's DSN is configured and answers -- a service that can read but cannot log anyone in is not ready.
     dsn = tenancy.dsn_for("web")
@@ -491,6 +502,8 @@ def _probe_database(dsn: str, auth_dsn: Optional[str]) -> Optional[Tuple[str, st
                 cursor.fetchone()
                 cursor.execute("SELECT to_regclass(%s)", (_SENTINEL_TABLE,))
                 row = cursor.fetchone()
+                cursor.execute(_deployment_environment.MARKER_SQL, (_deployment_environment.MARKER_SETTING,))
+                marker = cursor.fetchone()
             if row is not None and row[0] is not None:
                 # Its own try: a failure HERE is not the database being
                 # unreachable, and labelling it that way would send an
@@ -524,6 +537,10 @@ def _probe_database(dsn: str, auth_dsn: Optional[str]) -> Optional[Tuple[str, st
     # row, never a credential.
     if state is not None and not state.ok:
         return (state.reason or "schema_not_ready", state.detail or "")
+
+    mismatch = _deployment_environment.database_problem(bool(marker and marker[0]))
+    if mismatch:
+        return ("deployment_environment_mismatch", mismatch)
 
     return None
 

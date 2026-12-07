@@ -36,6 +36,18 @@ released one, over HTTP, and the FOURTH prefix this service serves.
     GET  /review/reports/{report_id}/revision       (same roles)                                    read_report_revision
     GET  /review/reports/{report_id}/signoff-state  (same roles)                                    read_signoff_state
 
+The PATIENT-FACING report (migration 0026), separate from the signed clinical report:
+
+    GET  /review/patient-report-templates           Interpreter, Approver, Auditor, Administrator   list_patient_report_templates
+    POST /review/patient-report-templates           Approver                       create_patient_report_template (a draft)
+    POST /review/patient-report-templates/{id}/approve   a SECOND Approver         approve_patient_report_template
+    POST /review/patient-report-templates/{id}/retire    Approver                  retire_patient_report_template
+    POST /review/reports/{report_id}/patient-report          the Approver who signed   prepare_patient_report (a draft)
+    GET  /review/reports/{report_id}/patient-report          (read roles)              get_patient_report
+    GET  /review/reports/{report_id}/patient-report/document (read roles)              get_patient_report_document
+    POST /review/reports/{report_id}/patient-report/approve  the Approver who signed   approve_patient_report
+    POST /review/reports/{report_id}/patient-report/withdraw Approver                  withdraw_patient_report
+
 EVERY ROUTE IS ONE DOMAIN CALL. `@auditable` commits after each audit row it
 writes, so a handler that called two decorated methods ("record the claim, then
 read the report back") could commit the first act's audit row and then fail.
@@ -84,7 +96,7 @@ that does not exist: 404, same body.
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.encoders import jsonable_encoder
@@ -1303,3 +1315,199 @@ def reconcile_final_artifacts(
         )
     return JSONResponse(content=jsonable_encoder(findings))
 
+
+# ─── the patient-facing report ───────────────────────────────────────────────
+#
+# The signed clinical report is never changed here. Value rules are the domain's and run after its role gate, hence `Any`.
+
+
+class PatientTemplateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    section: str
+    body: Any
+
+
+class PatientTemplateApproval(BaseModel):
+    """`body_sha256` is the fingerprint of the wording the second Approver read."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    body_sha256: str
+
+
+class PatientReportRequest(BaseModel):
+    """`conditions`: variant key to condition names, chosen from those the signed results record for that variant."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    conditions: Any = None
+
+
+class PatientReportApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content_sha256: str
+
+
+class PatientReportWithdrawal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str
+
+
+_PATIENT_REPORT = {**_COMMON, 400: {"model": ErrorResponse, "description": "Refused; the message says why"}}
+
+
+def _patient_report_call(call: Callable[[], Any]) -> Any:
+    """One domain call with this group's one mapping of its refusals."""
+    try:
+        return call()
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except FinalReportIntegrityError:
+        raise HTTPException(status_code=500, detail="a stored report file does not match its record")
+    except ArtifactStoreError as exc:
+        raise HTTPException(status_code=503, detail=f"the report store is unavailable ({type(exc).__name__})")
+    except (IncompleteClinicianIdentityError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+
+@router.get("/patient-report-templates", summary="Patient-report wording templates", responses=_COMMON)
+def list_patient_report_templates(
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    found = _patient_report_call(lambda: dao.list_patient_report_templates(session))
+    return JSONResponse(content=jsonable_encoder({"templates": found}))
+
+
+@router.post(
+    "/patient-report-templates",
+    status_code=status.HTTP_201_CREATED,
+    summary="Draft a new version of one section's wording (Approver)",
+    responses=_PATIENT_REPORT,
+)
+def create_patient_report_template(
+    body: PatientTemplateRequest,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    made = _patient_report_call(lambda: dao.create_patient_report_template(session, body.section, body.body))
+    return JSONResponse(status_code=status.HTTP_201_CREATED, content=jsonable_encoder(made))
+
+
+@router.post(
+    "/patient-report-templates/{template_id}/approve",
+    summary="Approve a drafted wording (a second Approver)",
+    responses=_PATIENT_REPORT,
+)
+def approve_patient_report_template(
+    template_id: str,
+    body: PatientTemplateApproval,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    target = _target(template_id)
+    done = _patient_report_call(lambda: dao.approve_patient_report_template(session, target, body.body_sha256))
+    return JSONResponse(content=jsonable_encoder(done))
+
+
+@router.post(
+    "/patient-report-templates/{template_id}/retire",
+    summary="Stop a wording being used for new patient reports (Approver)",
+    responses=_PATIENT_REPORT,
+)
+def retire_patient_report_template(
+    template_id: str,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    target = _target(template_id)
+    done = _patient_report_call(lambda: dao.retire_patient_report_template(session, target))
+    return JSONResponse(content=jsonable_encoder(done))
+
+
+@router.post(
+    "/reports/{report_id}/patient-report",
+    status_code=status.HTTP_201_CREATED,
+    summary="Prepare a draft patient report (the Approver who signed)",
+    responses=_PATIENT_REPORT,
+)
+def prepare_patient_report(
+    report_id: str,
+    body: PatientReportRequest,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    target = _target(report_id)
+    draft = _patient_report_call(lambda: dao.prepare_patient_report(session, target, body.conditions))
+    return JSONResponse(status_code=status.HTTP_201_CREATED, content=jsonable_encoder(draft))
+
+
+@router.get("/reports/{report_id}/patient-report", summary="The patient report of a report", responses=_COMMON)
+def read_patient_report(
+    report_id: str,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    target = _target(report_id)
+    record = _patient_report_call(lambda: dao.get_patient_report(session, target))
+    if record is None:
+        raise _not_found()
+    return JSONResponse(content=jsonable_encoder(record), headers={"Cache-Control": "no-store"})
+
+
+@router.get(
+    "/reports/{report_id}/patient-report/document",
+    summary="The patient report PDF: a marked draft before approval, the stored bytes after",
+    responses=_COMMON,
+)
+def download_patient_report(
+    report_id: str,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    target = _target(report_id)
+    data = _patient_report_call(lambda: dao.get_patient_report_document(session, target))
+    if data is None:
+        raise _not_found()
+    return Response(
+        content=data,
+        media_type="application/pdf",
+        headers={"Cache-Control": "no-store", "Content-Disposition": 'attachment; filename="patient-report.pdf"'},
+    )
+
+
+@router.post(
+    "/reports/{report_id}/patient-report/approve",
+    summary="Approve and sign the draft patient report (the Approver who signed)",
+    responses=_PATIENT_REPORT,
+)
+def approve_patient_report(
+    report_id: str,
+    body: PatientReportApproval,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    target = _target(report_id)
+    done = _patient_report_call(lambda: dao.approve_patient_report(session, target, body.content_sha256))
+    return JSONResponse(content=jsonable_encoder(done))
+
+
+@router.post(
+    "/reports/{report_id}/patient-report/withdraw",
+    summary="Stop an approved patient report being served (Approver)",
+    responses=_PATIENT_REPORT,
+)
+def withdraw_patient_report(
+    report_id: str,
+    body: PatientReportWithdrawal,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    target = _target(report_id)
+    done = _patient_report_call(lambda: dao.withdraw_patient_report(session, target, body.reason))
+    return JSONResponse(content=jsonable_encoder(done))

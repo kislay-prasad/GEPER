@@ -445,9 +445,17 @@ class TestStructure:
             and not n.name.startswith("_")
         }
         # `reconcile_final_artifacts` reads objects only to compare them with their recorded hashes and returns counts, never bytes
+        # the patient report (migration 0026) adds two, and each knows about retraction
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == "get_patient_report_document":
+                assert "_read_retraction_row(" in (ast.get_source_segment(source, node) or ""), node.name
+            if isinstance(node, ast.FunctionDef) and node.name == "get_my_report_document":
+                assert "PORTAL_REPORT_WITHDRAWN" in (ast.get_source_segment(source, node) or ""), node.name
         assert returners - {"reconcile_final_artifacts"} == {
             "get_final_report_artifact",
             "get_retracted_final_report_for_audit",
+            "get_patient_report_document",
+            "get_my_report_document",
         }, returners
 
     def test_the_audit_path_is_not_a_download_route(self):

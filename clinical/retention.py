@@ -492,7 +492,7 @@ class RetentionPrincipal:
 
         # RPT-21 / RPT-01 (migrations 0014, 0016): a return of THIS report and the record of the artefacts presented for it
         # are artefacts of this report and of nothing else.
-        for table in ("report_returns", "report_presented_artifacts", "report_final_artifacts"):
+        for table in ("report_returns", "report_presented_artifacts", "report_final_artifacts", "patient_reports"):
             self._execute(
                 f"UPDATE {table} SET tombstoned_at = %s, tombstoned_by = %s "  # noqa: S608 -- constant table names
                 "WHERE org_id = %s AND report_id = %s AND tombstoned_at IS NULL",

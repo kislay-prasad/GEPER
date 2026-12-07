@@ -113,13 +113,16 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from clinical import password_policy as _password_policy
+from clinical.artifact_store import ArtifactStoreError
 from clinical.data_access import (
     GENERIC_AUTH_ERROR,
     AuthenticationError,
     AuthorizationError,
     DataAccess,
+    FinalReportIntegrityError,
     NotFoundError,
     PatientSession,
+    ReportDocumentUnavailableError,
     portal_report_is_withdrawn,
 )
 from clinical.endpoints import _anonymous_refusal, _clear_session_cookie, _credential, _get_data_access
@@ -578,6 +581,57 @@ def get_my_report(
         order_id=str(report["order_id"]),
         released_at=report["released_at"].isoformat(),
         is_retracted=report["is_retracted"],
+    )
+
+
+# Fixed bodies: neither says anything about the report, the store or what failed.
+REPORT_DOCUMENT_NOT_AVAILABLE = "report_document_not_available"
+REPORT_DOCUMENT_TEMPORARILY_UNAVAILABLE = "report_document_temporarily_unavailable"
+
+
+@router.get(
+    "/me/reports/{report_id}/document",
+    response_class=Response,
+    summary="Download the signed report (PDF) of one RELEASED report of the authenticated patient's own",
+    responses={
+        200: {"content": {"application/pdf": {}}, "description": "The stored signed report, byte for byte"},
+        404: {"description": "The caller's own report has no stored PDF"},
+        410: {"model": PortalWithdrawnReportItem, "description": "The report has been withdrawn: the notice, no document"},
+        503: {"description": "The stored PDF cannot be read or verified now; nothing is served"},
+    },
+)
+def download_my_report_document(
+    report_id: str,
+    request: Request,
+    patient_session: PatientSession = Depends(_get_patient_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> Response:
+    """
+    `report_id` is a RESOURCE identifier, as on `get_my_report`, and every miss is the same anonymous refusal. The API streams the
+    bytes itself: no storage address or link ever reaches the browser. `Cache-Control: no-store` comes from the route class.
+    """
+    try:
+        wanted = uuid.UUID(report_id)
+    except ValueError:
+        raise _anonymous_refusal()
+
+    try:
+        document = dao.get_my_report_document(patient_session, wanted, correlation_id=_correlation_id(request))
+    except (NotFoundError, AuthorizationError):
+        raise _anonymous_refusal()
+    except ReportDocumentUnavailableError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=REPORT_DOCUMENT_NOT_AVAILABLE)
+    except (ArtifactStoreError, FinalReportIntegrityError):
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=REPORT_DOCUMENT_TEMPORARILY_UNAVAILABLE)
+
+    if portal_report_is_withdrawn(document):
+        return JSONResponse(status_code=status.HTTP_410_GONE, content=_withdrawn_item(document).model_dump(mode="json"))
+
+    filename = f"genetic-report-{document['released_at']:%Y-%m-%d}.pdf"
+    return Response(
+        content=document["data"],
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

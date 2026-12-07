@@ -321,6 +321,8 @@ class TestData16NoPortalRouteCanEmitAWithdrawnReportOrAnArtefact:
         "/portal/me/account",
         "/portal/me/test-details",
         "/portal/me/consents",
+        # The patient's report download: its withdrawn, isolation and integrity cases are in `test_portal_report_download.py`.
+        "/portal/me/reports/{report_id}/document",
         "/portal/logout",
         "/portal/me/genome/chromosomes",
         "/portal/me/genome/chromosomes/{name}",
@@ -369,7 +371,7 @@ class TestData16NoPortalRouteCanEmitAWithdrawnReportOrAnArtefact:
         assert every <= self.ROUTES | {"/portal/password"}, (
             f"a patient route this file does not cover: {sorted(every - self.ROUTES)}"
         )
-        # the artefact routes are staff routes: none of them is in the patient set
+        # the STAFF artefact routes are not in the patient set (the one patient document route is named in ROUTES above)
         assert not [p for p in every if "final-report" in p or "artifact" in p or "download" in p or "/pdf" in p], every
 
     @pytest.mark.parametrize("state", ["standing", "withdrawn"])
@@ -536,6 +538,7 @@ class TestData16IsolationAndUnauthorisedAccessBeforeAndAfter:
                 lambda: dao.get_my_account(org["staff"]),
                 lambda: dao.list_my_test_details(org["staff"]),
                 lambda: dao.list_my_consents(org["staff"]),
+                lambda: dao.get_my_report_document(org["staff"], run["report_id"]),
             ):
                 with pytest.raises(AuthorizationError):
                     call()
@@ -694,6 +697,7 @@ class TestData16HistoryIsPreservedAndNeverAltered:
             "get_my_released_report",
             "list_my_report_trend",
             "list_my_genome_analyses",
+            "get_my_report_document",
             "_audit_portal_withdrawn_reads",
         }
         methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in names]

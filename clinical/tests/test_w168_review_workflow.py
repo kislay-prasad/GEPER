@@ -670,6 +670,14 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
         "/review/reports/{report_id}/signoff-state": ("GET",),
         # RPT-13: the audit-only read of a retracted report's original artefact (Auditor, Administrator).
         "/review/reports/{report_id}/retracted-final-report/{kind}": ("GET",),
+        # the patient report (migration 0026)
+        "/review/patient-report-templates": ("GET", "POST"),
+        "/review/patient-report-templates/{template_id}/approve": ("POST",),
+        "/review/patient-report-templates/{template_id}/retire": ("POST",),
+        "/review/reports/{report_id}/patient-report": ("GET", "POST"),
+        "/review/reports/{report_id}/patient-report/document": ("GET",),
+        "/review/reports/{report_id}/patient-report/approve": ("POST",),
+        "/review/reports/{report_id}/patient-report/withdraw": ("POST",),
     }
 
     def test_each_is_served_once_with_the_declared_method_and_the_staff_dependency(self):
@@ -680,8 +688,9 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
 
         served = served_routes(app)
         for path, methods in self.PATHS.items():
-            assert [e for e in served if e[0] == path] == [(path, methods)], path
-        assert len(router.routes) == len(self.PATHS)
+            # one route for each declared method, and no other
+            assert sorted(e for e in served if e[0] == path) == sorted((path, (m,)) for m in methods), path
+        assert len(router.routes) == sum(len(methods) for methods in self.PATHS.values())
         for route in router.routes:
             assert _get_session in [d.call for d in route.dependant.dependencies], route.path
 
@@ -704,7 +713,7 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
             )
         ]
         assert (
-            len(handlers) == 31
+            len(handlers) == 40
         )  # five writes and the three reads, plus the overnight-sprint routes (RPT-06/21/11/01, RPT-04, RPT-01) and RPT-13's audit read
         for handler in handlers:
             calls = [

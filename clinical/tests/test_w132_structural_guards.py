@@ -445,6 +445,8 @@ class TestTheRouteCensus:
             ("/portal/me/account", ("GET",)),
             ("/portal/me/test-details", ("GET",)),
             ("/portal/me/consents", ("GET",)),
+            # Product decision: the patient downloads the signed PDF of their own released report.
+            ("/portal/me/reports/{report_id}/document", ("GET",)),
             ("/auth/login", ("POST",)),
             ("/portal/login", ("POST",)),
             # w132c. The two logout routes. They are NOT on the auth router:
@@ -651,6 +653,15 @@ class TestTheRouteCensus:
             ("/review/retractions/{retraction_id}/review-assignment", ("POST",)),
             ("/review/retractions/{retraction_id}/review-completion", ("POST",)),
             ("/review/final-report/renderer-status", ("GET",)),
+            ("/review/patient-report-templates", ("GET",)),
+            ("/review/patient-report-templates", ("POST",)),
+            ("/review/patient-report-templates/{template_id}/approve", ("POST",)),
+            ("/review/patient-report-templates/{template_id}/retire", ("POST",)),
+            ("/review/reports/{report_id}/patient-report", ("GET",)),
+            ("/review/reports/{report_id}/patient-report", ("POST",)),
+            ("/review/reports/{report_id}/patient-report/approve", ("POST",)),
+            ("/review/reports/{report_id}/patient-report/document", ("GET",)),
+            ("/review/reports/{report_id}/patient-report/withdraw", ("POST",)),
             ("/review/reports/{report_id}/final-report", ("POST",)),
             ("/review/reports/{report_id}/final-report-record", ("GET",)),
             ("/review/reports/{report_id}/final-report/{kind}", ("GET",)),
@@ -774,7 +785,9 @@ class TestTheRouteCensus:
         # 107 with HOSPITAL ONBOARDING (migration 0024, WP4): four token routes and nine Administrator routes (EXPECTED above names each).
         # 109 with ONB-53 (option C): `GET` and `PUT /admin/organisation/retention-policy`.
         # 112 with the patient portal rebuild: `GET /portal/me/account`, `/portal/me/test-details` and `/portal/me/consents`.
-        assert len(census) == 112, census
+        # 113 with the patient's report download.
+        # 122 with the patient-facing report (migration 0026): nine staff routes on the review surface.
+        assert len(census) == 122, census
         assert all(path and path.startswith("/") for path, _ in census), census
         assert all(methods for _, methods in census), census
 

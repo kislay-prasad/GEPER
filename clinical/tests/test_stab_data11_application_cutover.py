@@ -1046,7 +1046,8 @@ class TestEveryOrganisationScopedTable:
     def test_the_census_is_the_forty_tables_and_the_data_is_not_trivial(self, conn, world):
         tables = org_scoped_tables(conn)
         # MIGRATION 0024 (hospital onboarding): 40 -> 41 organisation-scoped tables; the new one is `staff_invitations` (the test name keeps its history)
-        assert len(tables) == 41 and "staff_invitations" in tables, tables
+        # MIGRATION 0026 (patient-facing reports): 41 -> 43, `patient_report_templates` and `patient_reports`
+        assert len(tables) == 44 and "record_provenance" in tables and "staff_invitations" in tables and "patient_reports" in tables, tables
         with_b = [
             t
             for t in tables
@@ -1084,7 +1085,9 @@ class TestEveryOrganisationScopedTable:
             assert seen == total_a, f"{role} bound to A sees {seen} rows of {table}; A has {total_a}"
             assert seen_b == 0, f"{role} bound to A sees B's rows of {table}"
         # 41 tables - the 3 credential tables closed to both roles (- `staff_invitations` for the worker, which holds no privilege on it: 0024)
-        assert readable == (38 if role == "web" else 37)
+        # MIGRATION 0026: + the two patient-report tables, for both roles
+        # MIGRATION 0027: + record_provenance, read-only for both roles
+        assert readable == (41 if role == "web" else 40)
 
     @pytest.mark.parametrize("role", ["web", "worker"])
     def test_bound_to_a_no_table_accepts_an_update_a_delete_or_an_insert_for_b(
@@ -1830,6 +1833,10 @@ class TestTheNewRolesHoldWhatTheLegacyRoleHeld:
                 continue  # MIGRATION 0024: the column-level replacement for the table-wide UPDATE: the request role's one write
             if relname == "staff_invitations" and role == "clinical_web" and attname not in (None, "token_hash") and privilege == "SELECT":
                 continue  # MIGRATION 0024: a NEW table (not in the snapshot): the request role reads it column by column, never the token hash
+            if relname in ("patient_report_templates", "patient_reports") and privilege != "DELETE":
+                continue  # MIGRATION 0026: NEW tables (not in the snapshot): read, insert and column-limited update; never delete
+            if relname == "record_provenance" and privilege == "SELECT":
+                continue  # MIGRATION 0027: a NEW table that no application role may write: only SELECT is allowed here
             if relname == "patient_logins" and attname is not None and attname != "auth_verified_at" and privilege == "UPDATE":
                 continue  # V1 finding: the column-level replacement for the table-wide UPDATE (the mark is excluded: it IS an extra if present)
             extra.add((relname, attname, privilege))

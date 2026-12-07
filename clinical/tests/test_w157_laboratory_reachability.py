@@ -1791,7 +1791,8 @@ class TestTheRouteCensusGrewByExactlyTwo:
         # the new `onboarding_endpoints.py`), each declared by name in `test_w132_structural_guards.py::TestTheRouteCensus` (extended, never loosened).
         # 109 with ONB-53 (option C): `GET` and `PUT /admin/organisation/retention-policy` on `admin_endpoints.py`, a module already in the set.
         # 112 with the patient portal rebuild: three read-only patient GETs on `portal_endpoints.py`, a module already in the set.
-        assert len(served_routes(app)) == 112, served_routes(app)
+        # 113 with the patient's report download, on the same module.
+        assert len(served_routes(app)) == 122, served_routes(app)
         sites = {path for path, _ in _call_sites("_release_report")}
         assert sites & modules == set(), sites
         # The needle's single origin, proved rather than asserted.

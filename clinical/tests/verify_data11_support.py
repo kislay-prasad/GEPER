@@ -162,6 +162,8 @@ _OVERRIDES: dict[str, dict[str, Any]] = {
         "expires_at": lambda: datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=48),
     },
     "call_set_events": {"actor_role": "Lab technician"},
+    "patient_report_templates": {"language": "en"},  # migration 0026: one language is permitted
+    "record_provenance": {"provenance": "revoked"},  # migration 0027: only a 'verified' row must carry a fingerprint
     "report_legal_hold_events": {"event": "released"},
     "call_sets": {
         "source_vcf": b"x",

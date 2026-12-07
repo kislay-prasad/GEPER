@@ -124,7 +124,9 @@ class TestStructure:
         # The route CLASS they use (`clinical/route_classes.py`) is a coroutine wrapper and therefore lives OUTSIDE every endpoint module.
         # 98 with the patient portal rebuild: `GET /portal/me/account`, `/portal/me/test-details`, `/portal/me/consents` (+3). `/portal/login` and
         # `/portal/password` moved onto the route-class routers `_portal_login_router` and `_portal_password_router`, named above so they stay counted.
-        assert count == 98, f"the census of route handlers changed: {count} (was 98)"
+        # 99 with the patient's report download, a plain function like the rest.
+        # 108 with the patient-facing report: nine plain review handlers.
+        assert count == 108, f"the census of route handlers changed: {count} (was 108)"
 
 
 class TestTheHandlerReallyRunsOffTheLoop:

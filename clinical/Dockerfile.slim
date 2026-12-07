@@ -89,6 +89,8 @@ COPY clinical/log_config.json /app/clinical/log_config.json
 # AUTH-14: the local common/compromised-password blocklist the password policy reads (no password is ever sent anywhere). Without it
 # the service sets no password at all (fail closed).
 COPY clinical/blocked_credentials.txt /app/clinical/blocked_credentials.txt
+# the GEPER logo printed on the patient report; without it no patient report is made (fail closed)
+COPY clinical/assets/geper_logo.jpg /app/clinical/assets/geper_logo.jpg
 COPY clinical/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 # The final-report renderer (RPT-01): the exact files geper/report/final_render_cli.py imports, nothing else. The service finds
 # it at /app/geper (clinical/final_report.py: the "geper" directory beside "clinical"); GEPER_REPORT_ROOT overrides.

@@ -30,7 +30,7 @@ Prepared as a structured QA cycle over the backend (clinical platform, GEPER int
 
 ## Evidence model
 Two kinds of evidence, never mixed up in the documents:
-1. **New QA tests** written in this cycle — `qa/` (≈ 180 tests, lint-clean under the repo's ruff gate). They are black-box where possible (real FastAPI app, real PostgreSQL) and are the primary evidence for areas 1–3, 5, 9, 10, 11.
+1. **New QA tests** written in this cycle — `qa/` (≈ 250 tests, lint-clean under the repo's ruff gate). They are black-box where possible (real FastAPI app, real PostgreSQL) and are the primary evidence for areas 1–3, 5, 9, 10, 11.
 2. **The repository's own suites**, re-run in this cycle (≈ 700 test files). Cited by file name; totals in the execution report.
 
 ## How to re-run

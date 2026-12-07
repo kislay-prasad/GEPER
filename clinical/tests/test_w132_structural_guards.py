@@ -441,6 +441,10 @@ class TestTheRouteCensus:
             # route on a staff router, and which this census would also catch
             # had anybody mounted it.
             ("/portal/me/trends", ("GET",)),
+            # Patient portal rebuild. Read only, session-bound, no identifier of any kind.
+            ("/portal/me/account", ("GET",)),
+            ("/portal/me/test-details", ("GET",)),
+            ("/portal/me/consents", ("GET",)),
             ("/auth/login", ("POST",)),
             ("/portal/login", ("POST",)),
             # w132c. The two logout routes. They are NOT on the auth router:
@@ -769,7 +773,8 @@ class TestTheRouteCensus:
         # RPT-13 (+1): the audit-only read of a retracted report's original artefact.
         # 107 with HOSPITAL ONBOARDING (migration 0024, WP4): four token routes and nine Administrator routes (EXPECTED above names each).
         # 109 with ONB-53 (option C): `GET` and `PUT /admin/organisation/retention-policy`.
-        assert len(census) == 109, census
+        # 112 with the patient portal rebuild: `GET /portal/me/account`, `/portal/me/test-details` and `/portal/me/consents`.
+        assert len(census) == 112, census
         assert all(path and path.startswith("/") for path, _ in census), census
         assert all(methods for _, methods in census), census
 

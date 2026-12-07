@@ -956,7 +956,7 @@ class TestThePatientSurfaceIsSixRoutesAndAcceptsNoPatientIdentifier:
         offenders = [path for path, _ in leaves if "{patient" in path and path not in exempt]
         assert not offenders, f"served route(s) naming a patient in the path: {offenders}"
 
-    def test_the_patient_surface_is_exactly_these_seven_routes(self, clinical_dsn):
+    def test_the_patient_surface_is_exactly_these_routes(self, clinical_dsn):
         """
         NOT a hard-coded total used as proof of future safety (the queue
         forbids that) -- an EXPLICIT SET, so the failure message names what
@@ -995,6 +995,10 @@ class TestThePatientSurfaceIsSixRoutesAndAcceptsNoPatientIdentifier:
             # AUTH-14. The patient changes THEIR OWN password: no identifier in any channel (the credential is the session's),
             # the current password is required and checked like login's, and the route ends the calling session.
             "/portal/password",
+            # Patient portal rebuild. Three read-only GETs bound from the session: no identifier in any channel.
+            "/portal/me/account",
+            "/portal/me/test-details",
+            "/portal/me/consents",
         }, served
 
     def test_no_administrative_operation_is_reachable_from_a_NON_administrative_module(self):

@@ -100,7 +100,15 @@ class TestStructure:
                     isinstance(d, ast.Call)
                     and isinstance(d.func, ast.Attribute)
                     and ast.unparse(d.func.value)
-                    in {"router", "session_router", "clinic_genome_router", "portal_genome_router", "_token_router"}
+                    in {
+                        "router",
+                        "session_router",
+                        "clinic_genome_router",
+                        "portal_genome_router",
+                        "_token_router",
+                        "_portal_login_router",
+                        "_portal_password_router",
+                    }
                     for d in node.decorator_list
                 ):
                     count += 1
@@ -114,7 +122,9 @@ class TestStructure:
         # directory, activity), and the four token routes of `auth_endpoints.py` (`/auth/activate/*`, `/auth/password-reset/complete`), which sit on the
         # route-class router `_token_router` that is merged into `router` (so `_token_router` joins the decorator names counted here). `PATCH /admin/organisation` is registered with `add_api_route` (a route class of its own), so the decorator census sees 95 and not 96: 94 decorated handlers + that one, which the route census above (`test_w132_structural_guards`) counts.
         # The route CLASS they use (`clinical/route_classes.py`) is a coroutine wrapper and therefore lives OUTSIDE every endpoint module.
-        assert count == 95, f"the census of route handlers changed: {count} (was 95)"
+        # 98 with the patient portal rebuild: `GET /portal/me/account`, `/portal/me/test-details`, `/portal/me/consents` (+3). `/portal/login` and
+        # `/portal/password` moved onto the route-class routers `_portal_login_router` and `_portal_password_router`, named above so they stay counted.
+        assert count == 98, f"the census of route handlers changed: {count} (was 98)"
 
 
 class TestTheHandlerReallyRunsOffTheLoop:

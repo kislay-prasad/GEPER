@@ -8015,6 +8015,115 @@ class DataAccess:
             for r in rows
         ]
 
+    # ── patient portal: account, test details and consents (read only) ────────
+    #
+    # The same shape as the readers above: no identifier is accepted, the patient and the organisation are bound from the
+    # session, and nothing about staff, laboratory notes, reasons or report content is selected.
+
+    @auditable(
+        action="portal_account_read",
+        resource_type="patient_login",
+        requires_session=False,
+        auditable=False,
+        reason="see get_my_patient_record -- the same open ruling covers this method",
+    )
+    @transactional
+    def get_my_account(self, patient_session: "PatientSession") -> dict[str, Any]:
+        """The patient's own sign-in address and the organisation's published contact details."""
+        self._require_patient_session(patient_session)
+        row = self._query_one(
+            "SELECT l.email, l.password_changed_at, o.name, o.phone, o.general_email "
+            "FROM patient_logins l JOIN organisations o ON o.org_id = l.org_id "
+            "WHERE l.patient_login_id = %s AND l.patient_id = %s AND l.org_id = %s",
+            (patient_session.patient_login_id, patient_session.patient_id, patient_session.org_id),
+        )
+        if row is None:
+            raise NotFoundError(PATIENT_NOT_FOUND)
+        return {
+            "email": row[0],
+            "password_changed_at": row[1],
+            "organisation_name": row[2],
+            "organisation_phone": row[3],
+            "organisation_email": row[4],
+        }
+
+    @auditable(
+        action="portal_order_details_read",
+        resource_type="order",
+        requires_session=False,
+        auditable=False,
+        reason="see get_my_patient_record -- the same open ruling covers this method",
+    )
+    @transactional
+    def list_my_test_details(self, patient_session: "PatientSession") -> list[dict[str, Any]]:
+        """
+        The test name of each of the patient's orders and the dates of events the `stages` already report. A date is given only
+        when the corresponding stage has happened; `quality_checked_at` only once no sample of the order is still pending.
+        """
+        self._require_patient_session(patient_session)
+        rows = self._query(
+            "SELECT o.order_id, t.name, sm.received_at, "
+            "       CASE WHEN sm.total > 0 AND sm.pending = 0 THEN sm.checked_at END, an.analysed_at "
+            "FROM orders o "
+            "JOIN patients p ON p.patient_id = o.patient_id AND p.org_id = o.org_id "
+            "JOIN tests t ON t.test_id = o.test_id AND t.org_id = o.org_id "
+            "LEFT JOIN LATERAL ("
+            "    SELECT count(*) AS total, count(*) FILTER (WHERE s.qc_status = 'pending') AS pending, "
+            "           min(s.received_at) AS received_at, max(s.qc_recorded_at) AS checked_at "
+            "      FROM samples s WHERE s.org_id = o.org_id AND s.order_id = o.order_id"
+            ") sm ON TRUE "
+            "LEFT JOIN LATERAL ("
+            "    SELECT min(i.created_at) AS analysed_at "
+            "      FROM samples s2 "
+            "      JOIN sequencing_runs r ON r.org_id = s2.org_id AND r.sample_id = s2.sample_id "
+            "      JOIN vcfs v            ON v.org_id = r.org_id  AND v.sequencing_run_id = r.id "
+            "      JOIN interpretations i ON i.org_id = v.org_id  AND i.vcf_id = v.id "
+            "     WHERE s2.org_id = o.org_id AND s2.order_id = o.order_id"
+            ") an ON TRUE "
+            "WHERE p.patient_id = %s AND p.org_id = %s "
+            "ORDER BY o.created_at",
+            (patient_session.patient_id, patient_session.org_id),
+        )
+        return [
+            {
+                "order_id": r[0],
+                "test_name": r[1],
+                "sample_received_at": r[2],
+                "quality_checked_at": r[3],
+                "analysis_completed_at": r[4],
+            }
+            for r in rows
+        ]
+
+    @auditable(
+        action="portal_consents_read",
+        resource_type="consent",
+        requires_session=False,
+        auditable=False,
+        reason="see get_my_patient_record -- the same open ruling covers this method",
+    )
+    @transactional
+    def list_my_consents(self, patient_session: "PatientSession") -> list[dict[str, Any]]:
+        """The patient's own consent records. Who recorded or withdrew them is not selected. Read only: no patient writer exists."""
+        self._require_patient_session(patient_session)
+        rows = self._query(
+            "SELECT c.scope, c.recorded_at, c.withdrawn_at, c.superseded_by IS NOT NULL "
+            "FROM consents c "
+            "JOIN patients p ON p.patient_id = c.patient_id AND p.org_id = c.org_id "
+            "WHERE p.patient_id = %s AND p.org_id = %s "
+            "ORDER BY c.recorded_at DESC, c.consent_id DESC",
+            (patient_session.patient_id, patient_session.org_id),
+        )
+        return [
+            {
+                "scope": r[0],
+                "recorded_at": r[1],
+                "withdrawn_at": r[2],
+                "status": "withdrawn" if r[2] is not None else "replaced" if r[3] else "active",
+            }
+            for r in rows
+        ]
+
     # ── w135: the patient's own RELEASED reports ─────────────────────────────
     #
     # WHAT A RELEASED REPORT CONSISTS OF IN THIS MODEL, STATED AS A
@@ -10230,6 +10339,108 @@ class DataAccess:
             org_id=org_id,
         )
 
+    @auditable(
+        action="patient_login_succeeded",
+        resource_type="patient_session",
+        requires_session=False,
+        auditable=False,
+        audit_denials_only=True,
+        reason="the success row is written by `patient_login`, which this method always ends in; every failure row is written by `log_failed_login`",
+    )
+    @transactional
+    def patient_login_resolving(
+        self,
+        email: Any,
+        password: Any,
+        org_id: Optional[uuid.UUID] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> "PatientSession":
+        """
+        PATIENT LOGIN WITHOUT KNOWING THE ORGANISATION: the patient mirror of `login_resolving`. The address is matched
+        case-insensitively with surrounding space ignored. Both paths end in `patient_login` with the STORED spelling, so the
+        session is bound to exactly one credential row, its patient and its organisation.
+
+          * with `org_id` (the answer to a choice offered below) the organisation narrows the lookup and `patient_login` decides;
+          * without it the candidates are the credentials with that address, at most `LOGIN_RESOLUTION_BUDGET`, and EXACTLY that many
+            bcrypt verifications are spent whatever the candidates are, so their number is not visible in latency;
+          * every refusal before the password is proven is the one generic `AuthenticationError`;
+          * if the SAME password opens credentials in several active organisations nothing is chosen for the person:
+            `OrganisationChoiceRequiredError` names those organisations. Identities are never merged;
+          * a failed attempt is counted only when no candidate matched, against the candidates whose real hash was compared.
+        """
+        address = email.strip() if isinstance(email, str) else ""
+        if not (0 < len(address) <= 320) or "\x00" in address:
+            address = ""
+        pw = password if isinstance(password, str) else ""
+
+        if org_id is not None:
+            spellings = self._query(
+                "SELECT email FROM patient_logins WHERE org_id = %s AND lower(btrim(email)) = lower(%s) LIMIT 2",
+                (org_id, address),
+            )
+            stored = spellings[0][0] if len(spellings) == 1 else address
+            return self.patient_login(stored, org_id, pw, ip_address, user_agent)
+
+        now = self._clock.now()
+        candidates: List[tuple] = []
+        if address:
+            candidates = self._query(
+                "SELECT l.patient_login_id, l.org_id, l.password_hash, l.failed_login_attempts, l.locked_until, l.disabled, "
+                "       l.email, o.name, o.status, o.disabled "
+                "FROM patient_logins l JOIN organisations o ON o.org_id = l.org_id "
+                "WHERE lower(btrim(l.email)) = lower(%s) ORDER BY l.org_id, l.patient_login_id LIMIT %s",
+                (address, LOGIN_RESOLUTION_BUDGET + 1),
+            )
+        if len(candidates) > LOGIN_RESOLUTION_BUDGET:
+            for _slot in range(LOGIN_RESOLUTION_BUDGET):
+                self._equalise_password_work(pw)
+            self.log_failed_login(address, None, ip_address, reason="organisation_required")
+            raise AuthenticationError()
+
+        verdicts: List[Optional[bool]] = []
+        for slot in range(LOGIN_RESOLUTION_BUDGET):
+            c = candidates[slot] if slot < len(candidates) else None
+            if c is None or (c[4] is not None and c[4] > now) or c[8] != "active" or c[9]:
+                self._equalise_password_work(pw)
+                verdicts.append(None)
+            else:
+                verdicts.append(bool(self._hasher.verify(pw, c[2])))
+
+        matched = [c for c, v in zip(candidates, verdicts) if v]
+        if not matched:
+            if not candidates:
+                self.log_failed_login(address, None, ip_address, reason="unknown_patient_login")
+            for c, verdict in zip(candidates, verdicts):
+                if verdict is None:
+                    locked = c[4] is not None and c[4] > now
+                    self.log_failed_login(address, c[1], ip_address, reason="locked_out" if locked else "organisation_disabled")
+                else:
+                    self._register_failed_patient_attempt(c[0], c[1], c[3], now)
+                    self.log_failed_login(address, c[1], ip_address, reason="invalid_password")
+            raise AuthenticationError()
+
+        eligible = []
+        for c in matched:
+            if c[5]:  # `disabled` is only consulted after the password was proven
+                self.log_failed_login(address, c[1], ip_address, reason="patient_login_disabled")
+            else:
+                eligible.append(c)
+        if not eligible:
+            raise AuthenticationError()
+        if len(eligible) > 1:
+            same_organisation = len({c[1] for c in eligible}) != len(eligible)
+            self.log_failed_login(
+                address, None, ip_address, reason="ambiguous_identity" if same_organisation else "organisation_choice_required"
+            )
+            self.__connection.commit()  # the row above must survive the refusal
+            if same_organisation:
+                # two credentials of ONE organisation (spellings differing only in case, same password): no choice the person
+                # could make would separate them, so nobody is signed in and staff must correct the records
+                raise AuthenticationError()
+            raise OrganisationChoiceRequiredError([{"org_id": c[1], "name": c[7]} for c in eligible])
+        return self.patient_login(eligible[0][6], eligible[0][1], pw, ip_address, user_agent)
+
     def _register_failed_patient_attempt(
         self,
         patient_login_id: uuid.UUID,
@@ -10496,7 +10707,7 @@ class DataAccess:
             )
 
         if self._query_one(
-            "SELECT 1 FROM patient_logins WHERE org_id = %s AND email = %s",
+            "SELECT 1 FROM patient_logins WHERE org_id = %s AND lower(btrim(email)) = lower(btrim(%s))",
             (session.org_id, email),
         ):
             # AUTH-10: checked here, inside the same transaction as the insert, so the common case is a clean refusal and the

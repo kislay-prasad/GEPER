@@ -123,8 +123,9 @@ from clinical.data_access import (
     portal_report_is_withdrawn,
 )
 from clinical.endpoints import _anonymous_refusal, _clear_session_cookie, _credential, _get_data_access
+from clinical.route_classes import PrivateRoute
 
-router = APIRouter(prefix="/portal", tags=["portal"])
+router = APIRouter(prefix="/portal", tags=["portal"], route_class=PrivateRoute)
 
 _CORRELATION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
@@ -626,6 +627,101 @@ def list_my_trends(
             is_retracted=point["is_retracted"],
         )
         for point in series
+    ]
+
+
+class PortalAccountResponse(BaseModel):
+    """The patient's own sign-in address and how to reach the organisation. Nothing about any member of staff."""
+
+    email: str
+    password_changed_at: str
+    organisation_name: str
+    organisation_phone: Optional[str] = None
+    organisation_email: Optional[str] = None
+
+
+class PortalTestDetail(BaseModel):
+    """The name of one of the patient's tests and the dates of the events its `stages` already report."""
+
+    order_id: str
+    test_name: str
+    sample_received_at: Optional[str] = None
+    quality_checked_at: Optional[str] = None
+    analysis_completed_at: Optional[str] = None
+
+
+class PortalConsentItem(BaseModel):
+    """One of the patient's own consent records. Who recorded or withdrew it is not served."""
+
+    scope: str
+    recorded_at: str
+    withdrawn_at: Optional[str] = None
+    status: Literal["active", "withdrawn", "replaced"]
+
+
+def _iso(value) -> Optional[str]:
+    return value.isoformat() if value else None
+
+
+@router.get("/me/account", response_model=PortalAccountResponse, summary="The authenticated patient's own sign-in details")
+def get_my_account(
+    patient_session: PatientSession = Depends(_get_patient_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> PortalAccountResponse:
+    """No identifier of any kind; see `get_my_record`."""
+    try:
+        account = dao.get_my_account(patient_session)
+    except (NotFoundError, AuthorizationError):
+        raise _anonymous_refusal()
+    return PortalAccountResponse(
+        email=account["email"],
+        password_changed_at=account["password_changed_at"].isoformat(),
+        organisation_name=account["organisation_name"],
+        organisation_phone=account["organisation_phone"],
+        organisation_email=account["organisation_email"],
+    )
+
+
+@router.get("/me/test-details", response_model=List[PortalTestDetail], summary="Names and event dates of the patient's own tests")
+def list_my_test_details(
+    patient_session: PatientSession = Depends(_get_patient_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> List[PortalTestDetail]:
+    """No identifier of any kind; see `get_my_record`."""
+    try:
+        details = dao.list_my_test_details(patient_session)
+    except AuthorizationError:
+        raise _anonymous_refusal()
+    return [
+        PortalTestDetail(
+            order_id=str(d["order_id"]),
+            test_name=d["test_name"],
+            sample_received_at=_iso(d["sample_received_at"]),
+            quality_checked_at=_iso(d["quality_checked_at"]),
+            analysis_completed_at=_iso(d["analysis_completed_at"]),
+        )
+        for d in details
+    ]
+
+
+@router.get("/me/consents", response_model=List[PortalConsentItem], summary="The authenticated patient's own consent records")
+def list_my_consents(
+    patient_session: PatientSession = Depends(_get_patient_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> List[PortalConsentItem]:
+    """Read only. No identifier of any kind; see `get_my_record`."""
+    try:
+        consents = dao.list_my_consents(patient_session)
+    except AuthorizationError:
+        raise _anonymous_refusal()
+    return [
+        PortalConsentItem(
+            scope=c["scope"],
+            recorded_at=c["recorded_at"].isoformat(),
+            withdrawn_at=_iso(c["withdrawn_at"]),
+            status=c["status"],
+        )
+        for c in consents
     ]
 
 

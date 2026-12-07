@@ -75,6 +75,7 @@ from clinical.portal_endpoints import (
     _get_patient_session,
     _get_patient_session_password_change_allowed,
 )
+from clinical.route_classes import PrivateRoute
 
 # The two self-service routes and the portal route share ONE throttle class with login and a window of their own. Keyed on the
 # account (see `_rate_limit_*`), so `CLINICAL_PASSWORD_MAX_TRACKED_ACCOUNTS` bounds the table, not a source-address count.
@@ -220,7 +221,11 @@ def change_own_password(
     return response
 
 
-@router.post(
+# A router of its own so that the patient surface's route class applies to this route alone.
+_portal_password_router = APIRouter(route_class=PrivateRoute)
+
+
+@_portal_password_router.post(
     "/portal/password",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="A patient changes their own portal password",
@@ -252,6 +257,9 @@ def change_own_portal_password(
     response = Response(status_code=status.HTTP_204_NO_CONTENT)
     _clear_session_cookie(response, _PATIENT_SESSION_COOKIE, path="/portal")
     return response
+
+
+router.include_router(_portal_password_router)
 
 
 # ─── administration ──────────────────────────────────────────────────────────

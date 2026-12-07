@@ -216,7 +216,7 @@ class TestTheRequestShape:
             "org_id" in StaffLoginRequest.model_fields
             and StaffLoginRequest.model_fields["org_id"].is_required() is False
         )
-        assert PatientLoginRequest.model_fields["org_id"].is_required() is True
+        assert PatientLoginRequest.model_fields["org_id"].is_required() is False  # patients sign in with e-mail and password
         document = __import__("clinical.app", fromlist=["app"]).app.openapi()
         offenders = []
         for path, operations in document["paths"].items():

@@ -318,6 +318,9 @@ class TestData16NoPortalRouteCanEmitAWithdrawnReportOrAnArtefact:
         "/portal/me/trends",
         "/portal/me/tests",
         "/portal/me",
+        "/portal/me/account",
+        "/portal/me/test-details",
+        "/portal/me/consents",
         "/portal/logout",
         "/portal/me/genome/chromosomes",
         "/portal/me/genome/chromosomes/{name}",
@@ -495,10 +498,27 @@ class TestData16IsolationAndUnauthorisedAccessBeforeAndAfter:
             f"/portal/me/reports/{b_run['report_id']}",
             "/portal/me/trends",
             "/portal/me/tests",
+            "/portal/me/account",
+            "/portal/me/test-details",
+            "/portal/me/consents",
         )
         before = {p: _get(client, b_cookie, p).content for p in paths}
         _retract(dao, conn, a, _db_one(conn, "SELECT id FROM reports WHERE org_id = %s", (a["org_id"],))[0])
         assert {p: _get(client, b_cookie, p).content for p in paths} == before
+
+    def test_the_account_test_detail_and_consent_routes_never_carry_a_report(self, client, dao, conn, world, vcf):
+        org = world["a"]
+        run = _pipeline(dao, org, org["first_patient"], vcf, "released")
+        conn.commit()
+        cookie = _portal_login(client, org["org_id"], org["first_email"])
+        for phase in ("standing", "withdrawn"):
+            for path in ("/portal/me/account", "/portal/me/test-details", "/portal/me/consents"):
+                response = _get(client, cookie, path)
+                assert response.status_code == 200, (phase, path, response.text)
+                assert str(run["report_id"]) not in response.text, (phase, path)
+                assert "report" not in response.text.lower(), (phase, path)
+            if phase == "standing":
+                _retract(dao, conn, org, run["report_id"])
 
     def test_the_dao_refuses_a_staff_session_on_every_report_reader_before_and_after(self, dao, conn, world, vcf):
         from clinical.data_access import AuthorizationError
@@ -513,6 +533,9 @@ class TestData16IsolationAndUnauthorisedAccessBeforeAndAfter:
                 lambda: dao.list_my_report_trend(org["staff"]),
                 lambda: dao.list_my_genome_analyses(org["staff"]),
                 lambda: dao.list_my_test_orders(org["staff"]),
+                lambda: dao.get_my_account(org["staff"]),
+                lambda: dao.list_my_test_details(org["staff"]),
+                lambda: dao.list_my_consents(org["staff"]),
             ):
                 with pytest.raises(AuthorizationError):
                     call()

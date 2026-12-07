@@ -85,7 +85,7 @@ from clinical.data_access import (
 )
 from clinical.endpoints import _SESSION_COOKIE, _anonymous_refusal, _get_auth_data_access
 from clinical.portal_endpoints import _PATIENT_SESSION_COOKIE
-from clinical.route_classes import NoEchoRoute
+from clinical.route_classes import NoEchoRoute, PrivateRoute
 
 # `route_class=NoEchoRoute` (WP4): a malformed request to a login or enrolment route is answered WITHOUT the pydantic `input` echo, which for an over-long
 # `password` field sent the password back in the 422 (and, for a `missing` field, the whole body).
@@ -143,7 +143,9 @@ class PatientLoginRequest(BaseModel):
     is a ruling and not an omission, and this wave does not make it."""
 
     email: str = Field(max_length=320)  # AUTH-06
-    org_id: uuid.UUID
+    # OPTIONAL: a patient signs in with e-mail and password. It is sent only to answer 409 `organisation_choice_required`, with one of the
+    # organisations that answer named, and is never trusted without the password proof.
+    org_id: Optional[uuid.UUID] = None
     password: str = Field(max_length=1024)
 
 
@@ -671,13 +673,21 @@ def complete_second_factor_enrolment(
     return response
 
 
-@router.post(
+# A router of its own so that the patient surface's route class (no stored copies, no echoed password) applies to this route alone.
+_portal_login_router = APIRouter(route_class=PrivateRoute)
+
+
+@_portal_login_router.post(
     "/portal/login",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Authenticate a PATIENT and open a portal session",
     responses={
         204: {"description": "Authenticated; the patient session cookie is set"},
         401: {"description": "Authentication failed"},
+        409: {
+            "description": "`organisation_choice_required` (body also carries `organisations`): the password opened accounts in several "
+            "organisations; send `org_id` of one of them. Raised only after the password was proven"
+        },
         429: {"description": "Too many login attempts from this source"},
     },
 )
@@ -697,24 +707,37 @@ def patient_login(
     the cookie name and the cookie path — and that is the whole of the
     difference, which is what "not a second authentication system" means.
 
-    THIS HANDLER CALLS `DataAccess.patient_login` AND NOTHING ELSE. It does
-    not, and must not, consult `users`. An address that is a staff address
+    THIS HANDLER CALLS `DataAccess.patient_login_resolving` AND NOTHING ELSE
+    (which finds the organisation from the verified credential and ends in
+    `patient_login`). It does not, and must not, consult `users`. An address that is a staff address
     and nothing else must be refused here exactly as an address that exists
     nowhere is — same status, same body — and a handler that fell back to
     `login()` would answer differently, in time if not in text.
     """
-    session = _refuse_uniformly(
-        lambda: dao.patient_login(
-            payload.email,
-            payload.org_id,
-            payload.password,
-            ip_address=_client_ip(request),
-            user_agent=request.headers.get("user-agent"),
+    try:
+        session = _refuse_uniformly(
+            lambda: dao.patient_login_resolving(
+                payload.email,
+                payload.password,
+                payload.org_id,
+                ip_address=_client_ip(request),
+                user_agent=request.headers.get("user-agent"),
+            )
         )
-    )
+    except OrganisationChoiceRequiredError as choice:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "detail": "organisation_choice_required",
+                "organisations": [{"org_id": str(o["org_id"]), "name": o["name"]} for o in choice.organisations],
+            },
+        )
     response = Response(status_code=status.HTTP_204_NO_CONTENT)
     _set_session_cookie(response, _PATIENT_SESSION_COOKIE, session.token or session.session_id, path="/portal")
     return response
+
+
+router.include_router(_portal_login_router)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════

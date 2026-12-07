@@ -83,10 +83,11 @@ from clinical.genome_analysis import (
     summarise_run_document,
 )
 from clinical.portal_endpoints import _get_patient_session
+from clinical.route_classes import PrivateRoute
 
 PATIENT_GENOME_ENV = "CLINICAL_ENABLE_PATIENT_GENOME"
 
-portal_genome_router = APIRouter(prefix="/portal/me/genome", tags=["portal"])
+portal_genome_router = APIRouter(prefix="/portal/me/genome", tags=["portal"], route_class=PrivateRoute)
 clinic_genome_router = APIRouter(prefix="/clinic/patients", tags=["clinic"])
 
 _GENOME_NOT_FOUND = "Not found."

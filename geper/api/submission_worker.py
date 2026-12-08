@@ -949,7 +949,7 @@ class InterpretationWorker:
         return self._record_run(submission, link, output_dir, results_path, run_document)
 
     def _record_run(self, submission, link: "_ClinicalLink", output_dir: str, results_path: str, run_document) -> bool:
-        from clinical.data_access import DuplicateInterpretationError, RunDocumentTooLargeError
+        from clinical.data_access import ConsentNoLongerValidError, DuplicateInterpretationError, RunDocumentTooLargeError
         from clinical.retention import ManualReviewRequiredError
 
         try:
@@ -967,6 +967,18 @@ class InterpretationWorker:
                 return True
             record = None
             failure = "the clinical record refused a duplicate it then could not find"
+        except ConsentNoLongerValidError as e:
+            # INDIA-READINESS / DPDP s.6(6): the record step re-applies Policy C before writing anything. A withdrawal (or a
+            # cancellation) the cancellation watch did not see in time stops the submission exactly as the watch would:
+            # terminal `cancelled`, the order's exception recorded, nothing written, the output directory kept as the trail.
+            self._clear_record_pending(output_dir)
+            self._cancel(
+                submission,
+                e.reason,
+                f"The interpretation finished, but nothing was recorded: {e}",
+                session=link.session,
+            )
+            return True
         except ManualReviewRequiredError as e:
             # FOUNDER DECISION (DATA-01): a 29-February birth date is decided by a person, not retried. Preflight normally
             # stops this before the engine runs; this is the backstop for a run that reached recording.

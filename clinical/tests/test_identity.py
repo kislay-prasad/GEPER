@@ -529,7 +529,7 @@ class TestRoles:
             dao.assign_role(admin_session, target, "Approver")
 
     def test_approver_basis_is_retrievable(self, dao, org_a, admin_session):
-        """ISO 15189 7.4.1.5 c): who granted it, when, and on what basis."""
+        """NABL 112A 6(j)(i) (ISO 15189:2022 Cl. 7.4.1): who granted it, when, and on what basis."""
         target = dao.create_user(org_a, "signer@a.example", "a sufficiently long password")
         dao.assign_role(admin_session, target, "Approver", basis="GMC 7654321, histopathology")
 

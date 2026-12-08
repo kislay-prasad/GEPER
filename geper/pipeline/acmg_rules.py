@@ -1707,6 +1707,23 @@ class ACMGRuleEngine:
             if priority["af"] is not None:
                 af = priority["af"]
                 af_desc = f"gnomAD {priority['label']} population allele frequency (AF_{priority['code']}={af:.2e})"
+                # INDIA-READINESS (docs/india_readiness/02_ACMG_CRITERIA_AUDIT.md, finding F-1): a population priority may
+                # only NARROW PM2, never widen it. Before this, a variant rare in the priority population but common in
+                # the global control set (e.g. AF_sas=1e-5, global AF=0.2) was awarded PM2 -- pathogenic evidence created
+                # by ignoring the rest of the control population. PM2 now needs rarity in the priority population AND
+                # globally (when gnomAD reports a global AF).
+                if af <= cfg.PM2_AF_THRESHOLD and global_af is not None and global_af > cfg.PM2_AF_THRESHOLD:
+                    return CriterionResult(
+                        "PM2",
+                        direction,
+                        strength,
+                        "not_triggered",
+                        f"{af_desc} is at or below the PM2 rarity threshold, but the gnomAD global allele frequency "
+                        f"({global_af:.2e}) exceeds it ({cfg.PM2_AF_THRESHOLD:.2e}); not rare enough for PM2. A "
+                        "population priority can narrow PM2, never award it against the wider control population.",
+                        evidence_sources=["gnomAD"],
+                        confidence="Moderate",
+                    )
                 if af <= cfg.PM2_AF_THRESHOLD:
                     return CriterionResult(
                         "PM2",
@@ -2609,7 +2626,21 @@ class ACMGRuleEngine:
         contrast_note = ""
         af_label: Optional[str] = None
 
-        if priority is not None and priority["af"] is not None:
+        # INDIA-READINESS (docs/india_readiness/02_ACMG_CRITERIA_AUDIT.md, finding F-1): the frequency BA1/BS1 would use
+        # without any priority. A priority population may ADD benign frequency evidence, never REMOVE it: before this, a
+        # present AF_sas replaced popmax outright, so a variant at 20% in another population but 0.1% in SAS lost BA1.
+        reference_af = popmax_af if (cfg.USE_POPMAX_FOR_BA1_BS1 and popmax_af is not None) else global_af
+        reference_label = "popmax" if (cfg.USE_POPMAX_FOR_BA1_BS1 and popmax_af is not None) else "global"
+
+        if priority is not None and priority["af"] is not None and reference_af is not None and reference_af > priority["af"]:
+            af = reference_af
+            af_label = f"{af:.2e} ({reference_label})"
+            fallback_note = (
+                f" (the {priority['label']} population allele frequency, AF_{priority['code']}={priority['af']:.2e}, "
+                f"is lower; the higher gnomAD {reference_label} AF is used, because a population priority may add "
+                "benign frequency evidence but never remove it)"
+            )
+        elif priority is not None and priority["af"] is not None:
             af = priority["af"]
             af_label = f"{af:.2e} (AF_{priority['code']}, {priority['label']})"
             # Only worth calling out when looking at global AF alone

@@ -1038,6 +1038,51 @@ class ConfigurationError(Exception):
     """Raised when the layer is asked to do something it was not configured for."""
 
 
+#: INDIA-READINESS (DPDP Act 2023 s.6(6); docs/india_readiness/06_DPDP_GAP_CLOSURE.md, gap G-1). What `record_pipeline_result`
+#: does when, at the moment of recording, the order is cancelled or its consent no longer passes Policy C:
+#:   * `record_blocked_draft` -- THE DEFAULT, founder decision 14 read as R-b (GEPER_C1_CANCELLATION_VS_RETRACTION_ANALYSIS.md
+#:     section 3): the result is recorded as a draft that approval and release refuse (RPT-03).
+#:   * `refuse` -- reading R-a: nothing is recorded; the submission is cancelled and the order gets its exception. The analysis
+#:     document states R-a "needs a founder (and Legal/Privacy) ruling". It is BUILT AND TESTED here so that ruling is a
+#:     configuration change, not an engineering project; it is NOT switched on by this commit.
+#: Any other value is a ConfigurationError at recording time (fail closed and visible, never a silent default).
+WITHDRAWAL_RECORDING_POLICIES = ("record_blocked_draft", "refuse")
+
+
+def dpdp_declared_processors(environ: Any = None) -> dict[str, Any]:
+    """
+    INDIA-READINESS / DPDP s.11(1)(b). The Data Processors (cloud host, software vendor, sequencing partner ...) a hospital
+    shares patients' data with are a CONTRACTUAL fact of the deployment, not a row in this schema. The deployment DECLARES them
+    in CLINICAL_DPDP_DECLARED_PROCESSORS as a JSON list of {"name", "role", "data_shared"} objects. Unset, empty or malformed
+    is reported as `declared: false` -- never as "nobody", which would be a false statement to a Data Principal.
+    """
+    env = os.environ if environ is None else environ
+    raw = (env.get("CLINICAL_DPDP_DECLARED_PROCESSORS") or "").strip()
+    entries: list[dict[str, str]] = []
+    if raw:
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, list) and all(
+            isinstance(p, dict) and all(isinstance(p.get(k), str) and p.get(k).strip() for k in ("name", "role", "data_shared"))
+            for p in parsed
+        ):
+            entries = [{k: p[k].strip() for k in ("name", "role", "data_shared")} for p in parsed]
+    return {"declared": bool(entries), "declared_by_deployment": True, "entries": entries}
+
+
+def withdrawal_recording_policy(environ: Any = None) -> str:
+    """The configured CLINICAL_WITHDRAWAL_RECORDING_POLICY, read on every call (so a change needs no code change)."""
+    env = os.environ if environ is None else environ
+    value = (env.get("CLINICAL_WITHDRAWAL_RECORDING_POLICY") or "record_blocked_draft").strip()
+    if value not in WITHDRAWAL_RECORDING_POLICIES:
+        raise ConfigurationError(
+            f"CLINICAL_WITHDRAWAL_RECORDING_POLICY must be one of {', '.join(WITHDRAWAL_RECORDING_POLICIES)}"
+        )
+    return value
+
+
 # ONB-53 OPTION C. THE CLINICAL FLOOR of `PUT /admin/organisation/retention-policy`. A floor is NOT the DAO's sanity range above (1 day): it is the shortest
 # retention an Administrator may set THROUGH THE ROUTE. CLINICAL HAS NOT SUPPLIED THE RANGE. The defaults below are an ENGINEERING DEFAULT, not a clinical rule: the
 # product's own defaults (clinical/retention.py DEFAULT_ADULT_VCF_RETENTION_DAYS = 1825 and DEFAULT_MINOR_VCF_RETENTION_DAYS = 3650, "five years minimum, ten for
@@ -1165,6 +1210,24 @@ class VcfChangedError(ValueError):
     caller took before running the pipeline. The run analysed different bytes
     from the ones that would be recorded against it, so nothing is recorded.
     """
+
+
+class ConsentNoLongerValidError(ValueError):
+    """
+    record_pipeline_result under CLINICAL_WITHDRAWAL_RECORDING_POLICY=refuse (reading R-a; INDIA-READINESS, DPDP Act 2023
+    s.6(6); docs/india_readiness/06_DPDP_GAP_CLOSURE.md): the order
+    behind this sample was cancelled, or its consent no longer passes Policy C (the order's own consent AND the patient's
+    latest consent for the scope must be present and not withdrawn), at the moment the result would be recorded. Nothing is
+    recorded. `reason` is `order_cancelled` or `consent_withdrawn` -- the same two codes the submission worker's
+    cancellation watch already uses, so the worker stops the submission the same way whichever check saw it first.
+    """
+
+    def __init__(self, reason: str, sample_id: Any) -> None:
+        self.reason = reason
+        super().__init__(
+            f"Sample {sample_id}: the result was not recorded because "
+            + ("the order was cancelled." if reason == "order_cancelled" else "the consent covering the order is no longer valid.")
+        )
 
 
 class DuplicateInterpretationError(Exception):
@@ -3665,7 +3728,7 @@ class DataAccess:
         signing authority would collapse the separation the role table exists
         to express.
 
-        `basis` is mandatory for Approver -- ISO 15189 7.4.1.5 c) requires the
+        `basis` is mandatory for Approver -- NABL 112A 6(j)(i) (ISO 15189:2022 Cl. 7.4.1) requires the
         reviewer's identity and authority to be retrievable, and the schema
         CHECK refuses the row without it.
 
@@ -3701,7 +3764,7 @@ class DataAccess:
         if role == "Approver" and not basis:
             raise ValueError(
                 "Assigning Approver requires a qualification basis "
-                "(ISO 15189 7.4.1.5 c): reviewer authority must be retrievable)."
+                "(NABL 112A 6(j)(i), under ISO 15189:2022 Cl. 7.4.1: the person authorising release must be identifiable)."
             )
         if role == "Approver" and target_user_id == session.user_id:
             # FOUNDER DECISION (AUTH-04): administrators cannot grant themselves Approver. Refused before anything is read
@@ -4722,7 +4785,7 @@ class DataAccess:
 
         WHAT THIS METHOD DELIBERATELY DOES NOT DO:
           * It does not grant Approver. An Approver signs reports and the
-            grant needs a qualification basis (ISO 15189 7.4.1.5 c);
+            grant needs a qualification basis (NABL 112A 6(j)(i), ISO 15189:2022 Cl. 7.4.1);
             inventing one here would collapse the separation `assign_role`
             exists to state.
           * It does not seed retention policies. `_resolve_vcf_retention_days`
@@ -7910,6 +7973,114 @@ class DataAccess:
             "created_at": row[4],
         }
 
+    # INDIA-READINESS / DPDP Act 2023 s.11(1) (docs/india_readiness/06_DPDP_GAP_CLOSURE.md, gap G-3): the Data Principal's right
+    # to "a summary of personal data which is being processed ... and the processing activities" and "the identities of all
+    # other Data Fiduciaries and Data Processors with whom the personal data has been shared ... along with a description of
+    # the personal data so shared". Audited like every portal report read (D5): one row per request, identifiers only, so a
+    # fulfilled s.11 request is itself on the record.
+    @auditable(
+        action="portal_data_summary_read",
+        resource_type="patient",
+        requires_session=False,
+        resource_id_from_result=lambda result: str(result["patient_id"]) if isinstance(result, dict) else None,
+        details_builder=_portal_read_details("data_summary"),
+    )
+    @transactional
+    def get_my_data_principal_summary(
+        self, patient_session: "PatientSession", correlation_id: Optional[str] = None
+    ) -> dict[str, Any]:
+        """
+        The authenticated patient's own DPDP s.11 summary. TAKES NO PATIENT IDENTIFIER (see `get_my_patient_record`).
+
+        WHAT IT IS: counts of every class of record this service holds about the patient, the consents with their status, the
+        retention period(s) resolved for the patient's genomic files, and every recipient a report of theirs was released to
+        (from `release_events`). Counts and categories only: no report content, no variant, no hash.
+
+        WHAT IT IS NOT, stated so it is not mistaken for more: (1) data held OUTSIDE this database (the processing host's
+        FASTQ/BAM/VCF files, backups, the hospital's own HIS) is not counted here; (2) the hospital's own Data Processors (cloud
+        host, software vendor) are not in this schema at all -- they are DECLARED by the deployment
+        (CLINICAL_DPDP_DECLARED_PROCESSORS, see `dpdp_declared_processors`) and returned with `declared_by_deployment`, never
+        inferred. Whether this satisfies s.11 for a given hospital is a Legal/Privacy determination, not this method's.
+        """
+        self._require_patient_session(patient_session)
+        org_id, patient_id = patient_session.org_id, patient_session.patient_id
+        row = self._query_one(
+            "SELECT p.patient_id, p.created_at, "
+            " (SELECT count(*) FROM external_identifiers e WHERE e.org_id = p.org_id AND e.patient_id = p.patient_id), "
+            " (SELECT count(*) FROM orders o WHERE o.org_id = p.org_id AND o.patient_id = p.patient_id), "
+            " (SELECT count(*) FROM samples s JOIN orders o ON o.org_id = s.org_id AND o.order_id = s.order_id "
+            "   WHERE o.org_id = p.org_id AND o.patient_id = p.patient_id), "
+            " (SELECT count(*) FROM vcfs v JOIN sequencing_runs r ON r.org_id = v.org_id AND r.id = v.sequencing_run_id "
+            "   JOIN samples s ON s.org_id = r.org_id AND s.sample_id = r.sample_id "
+            "   JOIN orders o ON o.org_id = s.org_id AND o.order_id = s.order_id "
+            "   WHERE o.org_id = p.org_id AND o.patient_id = p.patient_id AND v.tombstoned_at IS NULL), "
+            " (SELECT count(*) FROM interpretations i JOIN vcfs v ON v.org_id = i.org_id AND v.id = i.vcf_id "
+            "   JOIN sequencing_runs r ON r.org_id = v.org_id AND r.id = v.sequencing_run_id "
+            "   JOIN samples s ON s.org_id = r.org_id AND s.sample_id = r.sample_id "
+            "   JOIN orders o ON o.org_id = s.org_id AND o.order_id = s.order_id "
+            "   WHERE o.org_id = p.org_id AND o.patient_id = p.patient_id AND i.tombstoned_at IS NULL), "
+            " (SELECT count(*) FROM reports rp JOIN interpretations i ON i.org_id = rp.org_id AND i.id = rp.interpretation_id "
+            "   JOIN vcfs v ON v.org_id = i.org_id AND v.id = i.vcf_id "
+            "   JOIN sequencing_runs r ON r.org_id = v.org_id AND r.id = v.sequencing_run_id "
+            "   JOIN samples s ON s.org_id = r.org_id AND s.sample_id = r.sample_id "
+            "   JOIN orders o ON o.org_id = s.org_id AND o.order_id = s.order_id "
+            "   WHERE o.org_id = p.org_id AND o.patient_id = p.patient_id AND rp.tombstoned_at IS NULL), "
+            " (SELECT array_agg(DISTINCT v.retention_days ORDER BY v.retention_days) FROM vcfs v "
+            "   JOIN sequencing_runs r ON r.org_id = v.org_id AND r.id = v.sequencing_run_id "
+            "   JOIN samples s ON s.org_id = r.org_id AND s.sample_id = r.sample_id "
+            "   JOIN orders o ON o.org_id = s.org_id AND o.order_id = s.order_id "
+            "   WHERE o.org_id = p.org_id AND o.patient_id = p.patient_id AND v.tombstoned_at IS NULL "
+            "   AND v.retention_days IS NOT NULL) "
+            "FROM patients p WHERE p.patient_id = %s AND p.org_id = %s",
+            (patient_id, org_id),
+        )
+        if row is None:
+            raise NotFoundError(PATIENT_NOT_FOUND)
+        consents = self._query(
+            "SELECT scope, recorded_at, withdrawn_at, superseded_by FROM consents "
+            "WHERE org_id = %s AND patient_id = %s ORDER BY recorded_at, consent_id",
+            (org_id, patient_id),
+        )
+        recipients = self._query(
+            "SELECT re.consumer, count(*), min(re.released_at), max(re.released_at) FROM release_events re "
+            "JOIN reports rp ON rp.org_id = re.org_id AND rp.id = re.report_id "
+            "JOIN interpretations i ON i.org_id = rp.org_id AND i.id = rp.interpretation_id "
+            "JOIN vcfs v ON v.org_id = i.org_id AND v.id = i.vcf_id "
+            "JOIN sequencing_runs r ON r.org_id = v.org_id AND r.id = v.sequencing_run_id "
+            "JOIN samples s ON s.org_id = r.org_id AND s.sample_id = r.sample_id "
+            "JOIN orders o ON o.org_id = s.org_id AND o.order_id = s.order_id "
+            "WHERE o.org_id = %s AND o.patient_id = %s GROUP BY re.consumer ORDER BY re.consumer",
+            (org_id, patient_id),
+        )
+        return {
+            "patient_id": row[0],
+            "record_created_at": row[1],
+            "held": {
+                "identity_record": 1,
+                "external_identifiers": int(row[2]),
+                "test_orders": int(row[3]),
+                "samples": int(row[4]),
+                "variant_files": int(row[5]),
+                "interpretations": int(row[6]),
+                "reports": int(row[7]),
+            },
+            "genomic_file_retention_days": [int(d) for d in (row[8] or [])],
+            "consents": [
+                {
+                    "scope": c[0],
+                    "recorded_at": c[1],
+                    "status": "withdrawn" if c[2] is not None else ("superseded" if c[3] is not None else "active"),
+                    "withdrawn_at": c[2],
+                }
+                for c in consents
+            ],
+            "released_to": [
+                {"recipient": r[0], "release_count": int(r[1]), "first_released_at": r[2], "last_released_at": r[3]}
+                for r in recipients
+            ],
+            "processors": dpdp_declared_processors(),
+        }
+
     @auditable(
         action="portal_orders_read",
         resource_type="order",
@@ -8134,7 +8305,7 @@ class DataAccess:
 
         WHAT IS DELIBERATELY NOT RETURNED, each with its reason:
           * `interpretation_id` -- the handle to raw pipeline output (above).
-          * `approver_id` / any approver name -- ISO 15189 7.4.1.5 c) requires
+          * `approver_id` / any approver name -- NABL 112A 6(j)(i) (ISO 15189:2022 Cl. 7.4.1) requires
             the authoriser to be RETRIEVABLE, and it is, from `reports`, by a
             staff reader. Naming a member of laboratory staff to a patient over
             an unauthenticated-by-default internet surface is a separate
@@ -11829,6 +12000,21 @@ class DataAccess:
 
     # ── D0 (2026-09-12): a pipeline run becomes clinical records ──────────────
 
+    def _refuse_recording_unless_consent_holds(self, session: Session, sample_id: uuid.UUID) -> None:
+        """Reading R-a of `record_pipeline_result` (see WITHDRAWAL_RECORDING_POLICIES): raise ConsentNoLongerValidError when the
+        sample's order is cancelled or its consent fails Policy C. Read-only; called before the first write."""
+        consent_row = self._query_one(
+            "SELECT (o.state = 'cancelled' OR o.cancelled_at IS NOT NULL), "
+            + self._CALLSET_CONSENT_OK_SQL
+            + " FROM samples s JOIN orders o ON o.org_id = s.org_id AND o.order_id = s.order_id "
+            "WHERE s.org_id = %s AND s.sample_id = %s",
+            (session.org_id, sample_id),
+        )
+        if consent_row is None or consent_row[0]:
+            raise ConsentNoLongerValidError("order_cancelled", sample_id)
+        if not consent_row[1]:
+            raise ConsentNoLongerValidError("consent_withdrawn", sample_id)
+
     @auditable(
         action="pipeline_result_recorded",
         resource_type="interpretation",
@@ -11903,6 +12089,17 @@ class DataAccess:
         )
         if chain is None:
             raise NotFoundError(f"Sample {sample_id} not found")
+
+        # INDIA-READINESS / DPDP s.6(6) (docs/india_readiness/06_DPDP_GAP_CLOSURE.md, gap G-1). Recording a run IS
+        # processing: it creates the interpretation and the draft report. A consent withdrawn after the pre-run check (or
+        # between two polls of the worker's cancellation watch) is recorded as a blocked draft under the founder's
+        # decision 14 / reading R-b (the default). Under `refuse` (reading R-a, pending a Legal/Privacy ruling) the same
+        # Policy C predicate the staff genome read and the worker's watch use is applied here, before the first write.
+        # RESIDUAL WINDOW, stated rather than hidden: a withdrawal that commits after this read and before this transaction
+        # commits is not seen; that recording precedes the withdrawal (DPDP s.6(5)) and is still blocked from approval and
+        # release (RPT-03) and from the staff genome read (Policy C).
+        if withdrawal_recording_policy() == "refuse":
+            self._refuse_recording_unless_consent_holds(session, sample_id)
 
         try:
             content_hash = _sha256_file(vcf_path)
@@ -15660,7 +15857,7 @@ class DataAccess:
         in this file that takes a session plus a separate actor_id (the
         reviewer-claim recorders above, create_or_reopen_exception) lets the
         two diverge with no per-actor check, because nothing downstream reads
-        actor_id as an authority claim. Here it is one: ISO 15189 7.4.1.5 c)
+        actor_id as an authority claim. Here it is one: NABL 112A 6(j)(i) (ISO 15189:2022 Cl. 7.4.1)
         requires the identity of the person who approved be retrievable, and
         a session gate alone would let any Approver's session record an
         unqualified colleague's user_id as having approved -- retrievable,
@@ -16201,8 +16398,8 @@ class DataAccess:
         not an omission. A report approved on 1 March and retracted on 5
         April WAS approved: `state`, `approver_id`, `approved_at` and
         `content_hash` still say exactly what they said,
-        `signing_identity_for_report` still retrieves the approver (ISO 15189
-        7.4.1.5 c)) after retraction as well as before, and
+        `signing_identity_for_report` still retrieves the approver (NABL 112A
+        6(j)(i), ISO 15189:2022 Cl. 7.4.1) after retraction as well as before, and
         `verify_report_integrity` still returns True -- because retraction
         says "do not act on this", not "this is not what was approved". A
         sixth `reports.state` value would have made the record deny an

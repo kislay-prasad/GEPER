@@ -303,7 +303,7 @@ class TestApproveReport:
         The session gate alone is not enough: the identity RECORDED as approver
         must itself hold the Approver role, or an Approver session could record
         an unqualified colleague as having approved -- exactly the identity gap
-        ISO 15189 7.4.1.5 c) exists to close.
+        NABL 112A 6(j)(i) (ISO 15189:2022 Cl. 7.4.1) exists to close.
         """
         bystander_id = dao.create_user(session_a.org_id, "bystander@org-a.test", "password")
         with pytest.raises(AuthorizationError):

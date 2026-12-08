@@ -940,7 +940,7 @@ class TestAnApprovedReportAdmitsOnlyReleaseAndTombstone:
         # passing test out of a constraint.
         value = {
             "content_hash": "b" * 64,
-            "approver_id": other_user,  # ISO 15189 7.4.1.5 c): the authoriser
+            "approver_id": other_user,  # NABL 112A 6(j)(i) (ISO 15189:2022 Cl. 7.4.1): the authoriser
             "approved_at": datetime.datetime(  # identity must stay retrievable
                 2027, 1, 1, tzinfo=timezone.utc
             ),

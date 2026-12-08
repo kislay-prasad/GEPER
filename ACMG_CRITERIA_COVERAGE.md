@@ -1,5 +1,10 @@
 # ACMG/AMP Criteria: the nine GEPER never evaluates
 
+> **Correction (India-readiness audit, `docs/india_readiness/02_ACMG_CRITERIA_AUDIT.md`).** Nine criteria are hard-wired as
+> `not_evaluated`, as below. Two more, **PP1 and BS4**, run code but use no segregation data and have no path that returns
+> `triggered`, so **11 of the 28 can never fire**. None of the remaining 17 is implemented to its full published specification;
+> the audit rates every one of them partial, criterion by criterion. Use the audit, not this page alone, for any external claim.
+
 GEPER's ACMG rule engine (`geper/pipeline/acmg_rules.py`) accounts for all 28
 ACMG/AMP criteria explicitly in its output — including the ones it has no
 basis to evaluate, so a reader sees an accounted-for gap rather than a

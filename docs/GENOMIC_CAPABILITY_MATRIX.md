@@ -53,9 +53,9 @@ FASTQ ─► QC ─► alignment ─► calling ─► [genomic extensions] ─�
 | Sample QC (sex, contamination, identity, relatedness) | Being built (`geper/engines/sample_qc/`) | — | Previously MISSING. The workflow and unified report already enforce its result. |
 | Alignment | IMPLEMENTED | bwa / bwa-mem2, samtools markdup | No BQSR (acceptable for FreeBayes). minimap2 is not in the image although the docstrings claim it. |
 | Small-variant calling | IMPLEMENTED | FreeBayes 1.3.10 | Single-sample only; `--min-alternate-fraction 0.2`, so no low-level mosaic calls |
-| Genomic extensions (chrM pileup, idxstats, bcftools stats) | Being built (kim stage) | — | Previously MISSING: the mitochondrial engine and aneuploidy screen had no input in production |
+| Genomic extensions (chrM pileup, idxstats, bcftools stats) | IMPLEMENTED; REQUIRES VALIDATION | `kim_pipeline/pipeline/genomic_extensions/` (sealed `extensions_manifest.json`) | Mapping/base-quality floors (20/20) are engineering defaults awaiting laboratory sign-off |
 | Small-variant interpretation | IMPLEMENTED | `geper/pipeline/acmg_rules.py` | See section 3.3 |
-| Engines to shared documents | IMPLEMENTED BUT NOT INTEGRATED | `geper/engines/workflow.py` (runner, 20 tests) | Not yet called by the bridge. That call is the next integration step. |
+| Engines to shared documents | IMPLEMENTED | `geper/engines/workflow.py` called by `bridge/combined_pipeline.run_genomic_analysis` (stage 3, `bridge/genomic_analysis.py`) | Only small_variant is ordered unless a laboratory analysis configuration (`--lab-analysis-config`) supplies engine settings; CNV/SV, repeat, RNA and methylation have no production caller input yet |
 | Registry gates | IMPLEMENTED | `shared/analysis_registry.py` | — |
 | BIJ explainer, unified report | IMPLEMENTED BUT NOT INTEGRATED | `geper/report/bij_explainer.py`, `unified_report.py` | No PDF; the clinical renderer subprocess cannot import `shared/` |
 | Clinical storage of layer documents | Being built (migration 0026) | — | Previously MISSING. No table held one document per sample, run and layer. |
@@ -84,8 +84,8 @@ Abbreviations:
 | Complex variants and MNVs | MISSING (they fail closed) | `vcf_parser.py` labels MNVs; `pvs1/utils.py` leaves them undetermined | Codon-level merging of phased adjacent SNVs | phase (GT/PS) | `bcftools norm --atom-overlaps` / VEP | in-cis vs in-trans codon tests | M | P2 |
 | Mosaic variants | PARTIALLY IMPLEMENTED (flag only) | `engines/genome_wide/mosaicism.py` flags calls outside a configured VAF window | Calling below 0.2 VAF | deeper coverage; a mosaic-aware caller | Mutect2 (Apache-2.0) in tumour-only mode, DeepVariant (BSD-3) | dilution series | L | P2 |
 | Low-frequency / subclonal | MISSING (out of germline scope) | — | — | — | — | — | — | P3 |
-| Compound heterozygosity, phase-aware | MISSING; being built (`engines/family/`) | GT and PS are not parsed (`vcf_parser.py`); PM3/BP2 are stubs | In-trans evidence from parents or read-backed phase | trio VCFs or a phased VCF | WhatsHap (MIT) for read-backed phasing | in-cis / in-trans / unknown cases | M | P0 |
-| Trio / family / de novo | MISSING; being built (`engines/family/`) | PS2/PM6/PP1/BS4 can never fire | Joint calling or gVCFs; PED input | parental samples | slivar (MIT), GATK CalculateGenotypePosteriors (Apache-2.0) | GIAB Ashkenazi trio (HG002/3/4) | L | P0 |
+| Compound heterozygosity, phase-aware | PARTIALLY IMPLEMENTED; REQUIRES VALIDATION (`engines/family/`, workflow `family` supplementary) | GT and PS are not parsed (`vcf_parser.py`); PM3/BP2 are stubs | In-trans evidence from parents or read-backed phase | trio VCFs or a phased VCF | WhatsHap (MIT) for read-backed phasing | in-cis / in-trans / unknown cases | M | P0 |
+| Trio / family / de novo | PARTIALLY IMPLEMENTED; REQUIRES VALIDATION (`engines/family/`; observations only, no ACMG criterion applied) | PS2/PM6/PP1/BS4 can never fire | Joint calling or gVCFs; PED input | parental samples | slivar (MIT), GATK CalculateGenotypePosteriors (Apache-2.0) | GIAB Ashkenazi trio (HG002/3/4) | L | P0 |
 
 ### 3.2 Genome-wide analysis
 
@@ -168,10 +168,10 @@ Foundational work comes first: it unblocks several downstream analyses at once.
 |---|---|---|---|
 | M1 | Workflow runner and analysis manifest | Every engine in production | **Done** (`engines/workflow.py`) |
 | M2 | Sample-QC engine (sex, contamination, identity, relatedness, Ti/Tv) and its gate in the unified report | Clinical safety for every layer; trio analysis | Gate done; engine being built |
-| M3 | Kim genomic-extensions stage (chrM pileup, idxstats, bcftools stats) | Mitochondrial, aneuploidy, sample-QC inputs in production | Being built |
+| M3 | Kim genomic-extensions stage (chrM pileup, idxstats, bcftools stats) | Mitochondrial, aneuploidy, sample-QC inputs in production | **Done** (not validated) |
 | M4 | Clinical storage of layer documents (migration 0026) and clinician read API | Layers visible to clinicians, tenant-isolated | Being built |
-| M5 | Family / phase engine (de novo, compound heterozygosity, Mendelian checks) | PS2/PM6/PM3/BP2 *evidence for reviewers* | Being built |
-| M6 | Bridge wiring: kim extensions → analysis manifest → runner → `genomic_results/` → worker storage | End-to-end integration | After M2–M5 |
+| M5 | Family / phase engine (de novo, compound heterozygosity, Mendelian checks) | PS2/PM6/PM3/BP2 *evidence for reviewers* | **Done** as a workflow supplementary analysis; bridge does not yet accept per-case PED/parental VCFs |
+| M6 | Bridge wiring: kim extensions → analysis manifest → runner → `genomic_results/` → worker storage | End-to-end integration | Bridge → runner → `genomic_results/` **done**; worker storage with M4 |
 | M7 | Layer documents covered by approval (`content_hash` version 2) and a unified-report PDF through the renderer | Sealed multi-layer reports | Next |
 | M8 | Patient view behind the database release predicate | Patient report | After M7 |
 | M9 | GIAB concordance run and first `docs/validation/` report | First analytically validated layer | Needs data |

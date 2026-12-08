@@ -58,6 +58,11 @@ docs/review/evidence/onb59/publisher_metadata/facebook_esm2.json:generic-api-key
 
 # 8. DATASET IDENTIFIER, NOT A VALUE (PR #58 CI, 2026-12-08): the full-history scan fetches every branch, and the open PR #62 branch
 #    (commit b9c4a74, "Validate population datasets and register Indian frequency sources") adds a register entry whose line 88 is
-#    `key="genomeasia_100k",`: the identifier of the public GenomeAsia 100K population dataset in a licence register. The generic rule
+#    a keyword argument naming the GenomeAsia 100K dataset (genomeasia_100k): the identifier of the public GenomeAsia 100K population dataset in a licence register. The generic rule
 #    matched the word "key". Classified by inspecting the line; no credential. Reviewer confirmation pending, as for every entry.
 geper/annotation/population_source_register.py:generic-api-key:88
+
+# 9. THIS FILE QUOTING ENTRY 8 (PR #58 CI, 2026-12-08): commit 9e775b3 wrote entry 8's comment with the register line quoted
+#    verbatim, so the generic rule matched this file's own line 61. The comment now paraphrases it; the history keeps the old text.
+#    Same classification as entry 8 (a dataset identifier, no credential). Reviewer confirmation pending.
+9e775b357544a7781ec55a38b284a089b72321f8:.gitleaksignore:generic-api-key:61

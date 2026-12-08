@@ -3,8 +3,9 @@
 Why this exists
   GEPER's layers (small variants, CNV, SV, mitochondrial, and later repeat expansion, RNA and methylation) each report in their
   own shape. A unified report needs one shape to read, and above all one rule for when a layer may say "negative". This module
-  is that shape and that rule. It is ADDITIVE: no existing engine, report or schema is changed, and nothing in the repository
-  imports this module yet (wiring it into reporting is a later phase; see docs/GENOMIC_EXPANSION_AUDIT.md section 7).
+  is that shape and that rule. It is ADDITIVE: no existing engine, report or schema is changed. Only new code imports it
+  (geper/engines/*, geper/report/bij_explainer.py, geper/report/unified_report.py; enforced by
+  shared/tests/test_analysis_registry.py); see docs/GENOMIC_CAPABILITY_MATRIX.md for what is integrated.
 
 What it reuses rather than re-invents (each pairing is checked by shared/tests/test_genomic_result_alignment.py)
   * call statuses        = clinical/genome_analysis/structural.py OUTCOME_STATUSES (detected / uncertain / unsupported / invalid)

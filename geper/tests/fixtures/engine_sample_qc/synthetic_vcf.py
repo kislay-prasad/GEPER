@@ -161,8 +161,9 @@ def write_vcf(
         )
     text = "\n".join(lines) + "\n"
     if path.endswith(".gz"):
-        with gzip.open(path, "wt", encoding="utf-8") as fh:
-            fh.write(text)
+        # mtime=0 keeps the bytes (and so the recorded input sha256) identical across writes.
+        with open(path, "wb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as gz:
+            gz.write(text.encode("utf-8"))
     else:
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text)

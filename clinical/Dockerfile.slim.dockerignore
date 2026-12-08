@@ -26,6 +26,7 @@
 !geper/config.py
 !geper/pipeline/__init__.py
 !geper/pipeline/acmg_rules.py
+!geper/pipeline/case_evidence.py
 !geper/pipeline/ensembl/__init__.py
 !geper/pipeline/ensembl/provider.py
 !geper/pipeline/gnomad/__init__.py

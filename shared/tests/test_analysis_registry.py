@@ -7,6 +7,7 @@ tree (paths must exist) and never write to it.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -203,6 +204,7 @@ def test_registry_document_is_json_and_cli_prints_it() -> None:
 
 
 # New code that is allowed to import the shared format/registry. Every pre-existing production module is outside these.
+_SHARED_MODULE_REF = re.compile(r"\b(?:genomic_result|analysis_registry)\b")
 NEW_CODE_PREFIXES = ("geper/engines/", "geper/report/unified_report.py", "geper/report/bij_explainer.py")
 
 
@@ -216,6 +218,7 @@ def test_only_new_engine_code_imports_these_modules() -> None:
                 continue
             rel = str(path.relative_to(REPO)).replace("\\", "/")
             text = path.read_text(encoding="utf-8", errors="replace")
-            if ("genomic_result" in text or "analysis_registry" in text) and not rel.startswith(NEW_CODE_PREFIXES):
+            # Whole words only: a name such as ``genomic_results_dir`` is not a reference to the module.
+            if _SHARED_MODULE_REF.search(text) and not rel.startswith(NEW_CODE_PREFIXES):
                 offenders.append(rel)
     assert offenders == []

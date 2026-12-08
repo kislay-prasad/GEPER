@@ -12,8 +12,14 @@ het/hom-alt ratio anywhere. kim_pipeline runs FASTQ statistics, `samtools flagst
 `call_status`. A `pass` means only that the configured checks found no problem. It is never a negative test result.
 `validate_sample_qc` refuses a document that carries `findings` or `section_state`.
 
-It is not wired into kim_pipeline, the orchestrator, any report or any route, and it has no registry row (shared/ is owned
-elsewhere). Nothing that existed before imports it.
+**Wiring.** `geper/engines/workflow.py` runs it when the analysis manifest's `sample_qc` block carries engine inputs
+(`config`, optional `vcf` defaulting to the small-variant VCF, `idxstats`, `declared_sex`, `fingerprint_panel`,
+`expected_fingerprint`, `ped`, `related_vcfs`). The document is written to the bundle as `sample_qc.json`, and its verdict
+gates the unified report: on FAIL every performed layer is presented as unavailable. A configured gate that cannot run
+(missing config or VCF, refused input) is a FAIL, never a pass. The bridge fills `vcf` from GEPER's VCF and `idxstats` from
+Kim's verified extension artefact when the laboratory configuration has `sample_qc.config`; per-case inputs (declared sex,
+expected fingerprint, PED) are not yet carried by the bridge, so those metrics are not assessed there. No registry row:
+the gate is not an analysis layer.
 
 ## Status
 

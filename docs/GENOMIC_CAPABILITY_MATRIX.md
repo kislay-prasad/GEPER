@@ -50,7 +50,7 @@ FASTQ ─► QC ─► alignment ─► calling ─► [genomic extensions] ─�
 | FASTQ in | IMPLEMENTED | `kim_pipeline/main.py`, `bridge/run_combined.py` | — |
 | BAM, CRAM, gVCF in | MISSING | `geper/pipeline/raw_input_validator.py` validates structure but is not wired in | No entry point takes a BAM or CRAM. FreeBayes never emits a gVCF. |
 | Read QC | PARTIALLY IMPLEMENTED | `kim_pipeline/pipeline/qc/stage.py`, flagstat, `samtools coverage`/`depth` | No insert size, no Ti/Tv parsing, no het/hom ratio |
-| Sample QC (sex, contamination, identity, relatedness) | Being built (`geper/engines/sample_qc/`) | — | Previously MISSING. The workflow and unified report already enforce its result. |
+| Sample QC (sex, contamination, identity, relatedness, Ti/Tv, het/hom) | IMPLEMENTED; REQUIRES VALIDATION | `geper/engines/sample_qc/`, computed by the workflow and ordered by the bridge lab config | Contamination is CHARR from the VCF (needs a population AF field), not VerifyBamID2; the bridge does not carry declared sex, expected fingerprint or PED yet |
 | Alignment | IMPLEMENTED | bwa / bwa-mem2, samtools markdup | No BQSR (acceptable for FreeBayes). minimap2 is not in the image although the docstrings claim it. |
 | Small-variant calling | IMPLEMENTED | FreeBayes 1.3.10 | Single-sample only; `--min-alternate-fraction 0.2`, so no low-level mosaic calls |
 | Genomic extensions (chrM pileup, idxstats, bcftools stats) | IMPLEMENTED; REQUIRES VALIDATION | `kim_pipeline/pipeline/genomic_extensions/` (sealed `extensions_manifest.json`) | Mapping/base-quality floors (20/20) are engineering defaults awaiting laboratory sign-off |
@@ -167,7 +167,7 @@ Foundational work comes first: it unblocks several downstream analyses at once.
 | Milestone | Deliverable | Unblocks | State |
 |---|---|---|---|
 | M1 | Workflow runner and analysis manifest | Every engine in production | **Done** (`engines/workflow.py`) |
-| M2 | Sample-QC engine (sex, contamination, identity, relatedness, Ti/Tv) and its gate in the unified report | Clinical safety for every layer; trio analysis | Gate done; engine being built |
+| M2 | Sample-QC engine (sex, contamination, identity, relatedness, Ti/Tv) and its gate in the unified report | Clinical safety for every layer; trio analysis | **Done** (not validated); per-case inputs through the bridge outstanding |
 | M3 | Kim genomic-extensions stage (chrM pileup, idxstats, bcftools stats) | Mitochondrial, aneuploidy, sample-QC inputs in production | **Done** (not validated) |
 | M4 | Clinical storage of layer documents (migration 0026) and clinician read API | Layers visible to clinicians, tenant-isolated | Being built |
 | M5 | Family / phase engine (de novo, compound heterozygosity, Mendelian checks) | PS2/PM6/PM3/BP2 *evidence for reviewers* | **Done** as a workflow supplementary analysis; bridge does not yet accept per-case PED/parental VCFs |

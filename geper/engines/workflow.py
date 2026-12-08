@@ -21,7 +21,9 @@ Manifest (``geper-analysis-manifest/1``; paths are relative to the manifest file
       "ordered_layers": ["small_variant", "mitochondrial", ...],
       "layers": {"<analysis_type>": {...layer inputs, see LAYER_KEYS...}},
       "supplementary": {"roh": {...}, "aneuploidy": {...}, "mosaicism": {...}},
-      "sample_qc": {"document": "path"},
+      "sample_qc": {"document": "path"}            # a gate computed elsewhere, or computed here:
+                 | {"config": "...", "vcf": "...", "idxstats": "...", "declared_sex": "female",
+                    "fingerprint_panel": "...", "expected_fingerprint": "...", "ped": "...", "related_vcfs": [...]},
       "review": {"status": "draft"}
     }
 
@@ -119,6 +121,17 @@ SUPPLEMENTARY_KEYS: Dict[str, Tuple[str, ...]] = {
 }
 
 SAMPLE_QC_FAIL = "fail"
+# Inputs for computing the sample-QC gate here (engines/sample_qc). "vcf" defaults to the small-variant layer's VCF.
+SAMPLE_QC_KEYS: Tuple[str, ...] = (
+    "config",
+    "vcf",
+    "idxstats",
+    "declared_sex",
+    "fingerprint_panel",
+    "expected_fingerprint",
+    "ped",
+    "related_vcfs",
+)
 
 
 class ManifestError(ValueError):
@@ -187,8 +200,18 @@ def load_manifest(path: "str | os.PathLike[str]") -> Dict[str, Any]:
         if unknown:
             raise ManifestError(f"supplementary.{name}: unknown keys {unknown}")
     sample_qc = manifest.get("sample_qc")
-    if sample_qc is not None and (not isinstance(sample_qc, dict) or set(sample_qc) != {"document"}):
-        raise ManifestError("sample_qc must be {'document': path}")
+    if sample_qc is not None:
+        if not isinstance(sample_qc, dict):
+            raise ManifestError("sample_qc must be an object")
+        if "document" in sample_qc:
+            if set(sample_qc) != {"document"}:
+                raise ManifestError("sample_qc: 'document' cannot be combined with engine inputs")
+        else:
+            unknown = sorted(set(sample_qc) - set(SAMPLE_QC_KEYS))
+            if unknown:
+                raise ManifestError(f"sample_qc: unknown keys {unknown}")
+            if "config" not in sample_qc:
+                raise ManifestError("sample_qc: 'config' (or 'document') is required")
     review = manifest.get("review")
     if review is not None and not isinstance(review, dict):
         raise ManifestError("review must be an object")
@@ -578,10 +601,48 @@ def _family_section(manifest: Mapping[str, Any], block: Mapping[str, Any]) -> Di
 # ── the run ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 
+def _computed_sample_qc(manifest: Mapping[str, Any], block: Mapping[str, Any]) -> Dict[str, Any]:
+    """Run engines/sample_qc. A configured gate that cannot run is a FAIL, never a pass or a silent omission."""
+    from engines.sample_qc import run_sample_qc
+
+    try:
+        cfg = _json(manifest, block.get("config"), "config")
+        if not isinstance(cfg, dict):
+            raise LayerUnavailable(["config_missing"])
+        vcf_value = block.get("vcf") or ((manifest.get("layers") or {}).get(gr.SMALL_VARIANT) or {}).get("vcf")
+        vcf = _path(manifest, vcf_value)
+        if vcf is None:
+            raise LayerUnavailable(["vcf_missing"])
+        related = block.get("related_vcfs") or []
+        if not isinstance(related, list):
+            raise LayerUnavailable(["related_vcfs_must_be_a_list"])
+        doc: Dict[str, Any] = run_sample_qc(
+            sample_id=manifest["sample_id"],
+            run_id=manifest["run_id"],
+            assembly=manifest["assembly"],
+            reference=str((manifest.get("reference") or {}).get("name") or manifest["assembly"]),
+            vcf_path=vcf,
+            idxstats_path=_path(manifest, block.get("idxstats")),
+            config=cfg,
+            declared_sex=block.get("declared_sex"),
+            fingerprint_panel_path=_path(manifest, block.get("fingerprint_panel")),
+            expected_fingerprint_path=_path(manifest, block.get("expected_fingerprint")),
+            ped_path=_path(manifest, block.get("ped")),
+            related_vcf_paths=[p for p in (_path(manifest, r) for r in related) if p],
+        )
+    except LayerUnavailable as exc:
+        return {"verdict": SAMPLE_QC_FAIL, "blocking_reasons": ["sample_qc_not_run:" + ";".join(exc.reasons)]}
+    except ENGINE_ERRORS as exc:
+        return {"verdict": SAMPLE_QC_FAIL, "blocking_reasons": [f"sample_qc_refused:{type(exc).__name__}:{exc}"]}
+    return doc
+
+
 def _sample_qc(manifest: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     block = manifest.get("sample_qc")
     if not block:
         return None
+    if "document" not in block:
+        return _computed_sample_qc(manifest, block)
     try:
         doc = _json(manifest, block["document"], "sample_qc")
     except LayerUnavailable as exc:
@@ -653,6 +714,9 @@ def write_bundle(
             (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8"),
             "layer_document",
         )
+    sample_qc = result.get("sample_qc")
+    if isinstance(sample_qc, dict) and sample_qc.get("schema_version"):
+        emit("sample_qc.json", (json.dumps(sample_qc, indent=2, sort_keys=True) + "\n").encode("utf-8"), "sample_qc")
     report = result["unified_report"]
     emit("unified_report.json", (json.dumps(report, indent=2, sort_keys=True) + "\n").encode("utf-8"), "unified_report")
     emit("clinician_report.md", render_clinician_markdown(report).encode("utf-8"), "clinician_report")

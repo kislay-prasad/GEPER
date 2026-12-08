@@ -302,3 +302,53 @@ def test_family_with_missing_inputs_is_a_problem_not_a_section(run_dir: Path) ->
     inputs["vcfs"] = {"DAD": "trio.vcf"}
     result = _run(run_dir, supplementary={"family": inputs})
     assert result["supplementary_problems"] == ["family:vcf_and_vcfs_are_exclusive_and_vcfs_must_map_ped_ids"]
+
+
+def _snv_gate(run_dir: Path, minimum: int) -> str:
+    return _write(
+        run_dir / f"sample_qc_cfg_{minimum}.json",
+        {"metrics": {"snv_count": {"min": minimum, "required": True, "threshold_source": "SYNTHETIC test threshold"}}},
+    )
+
+
+def test_sample_qc_computed_in_the_workflow_gates_the_report(run_dir: Path) -> None:
+    passed = _run(run_dir, sample_qc={"config": _snv_gate(run_dir, 1)})
+    assert passed["sample_qc"]["schema_version"] == "geper-sample-qc/1"
+    assert passed["sample_qc"]["verdict"] == "pass", passed["sample_qc"]["blocking_reasons"]
+    assert passed["unified_report"]["sample_qc"]["verdict"] == "pass"
+
+    failed = _run(run_dir, sample_qc={"config": _snv_gate(run_dir, 10**9)})
+    assert failed["sample_qc"]["verdict"] == "fail"
+    by = {s["analysis_type"]: s for s in failed["unified_report"]["clinician_report"]["sections"]}
+    assert by["small_variant"].get("blocked_by_sample_qc")
+
+
+def test_sample_qc_that_cannot_run_is_a_fail_never_a_pass(run_dir: Path) -> None:
+    missing = _run(run_dir, sample_qc={"config": "absent.json"})
+    assert missing["sample_qc"]["verdict"] == "fail"
+    assert missing["sample_qc"]["blocking_reasons"][0].startswith("sample_qc_not_run:input_missing")
+    bad = _run(run_dir, sample_qc={"config": _write(run_dir / "bad_cfg.json", {"metrics": {}, "x": 1})})
+    assert bad["sample_qc"]["verdict"] == "fail"
+    assert bad["sample_qc"]["blocking_reasons"][0].startswith("sample_qc_refused:")
+
+
+def test_computed_sample_qc_is_written_to_the_bundle(run_dir: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
+    manifest = json.loads((run_dir / "analysis_manifest.json").read_text())
+    manifest["sample_qc"] = {"config": _snv_gate(run_dir, 1)}
+    (run_dir / "analysis_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    out = tmp_path_factory.mktemp("bundle_qc")
+    assert wf.main(["--manifest", str(run_dir / "analysis_manifest.json"), "--out", str(out)]) == 0
+    bundle = json.loads((out / "bundle_manifest.json").read_text())
+    assert "sample_qc.json" in {f["name"] for f in bundle["files"]} and bundle["sample_qc_verdict"] == "pass"
+
+
+@pytest.mark.parametrize(
+    "block",
+    [{"document": "x.json", "config": "c.json"}, {"vcf": "calls.vcf"}, {"config": "c.json", "threshold": 3}],
+)
+def test_malformed_sample_qc_block_is_refused(run_dir: Path, block: Dict[str, Any]) -> None:
+    manifest = json.loads((run_dir / "analysis_manifest.json").read_text())
+    manifest["sample_qc"] = block
+    (run_dir / "analysis_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(wf.ManifestError):
+        wf.load_manifest(run_dir / "analysis_manifest.json")

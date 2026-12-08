@@ -14,8 +14,12 @@ What the laboratory configuration decides (``geper-lab-analysis-config/1``; path
       "layers": {"mitochondrial": {"caller_config": "mt_caller.json", "qc_config": "mt_qc.json", "rcrs_fasta": "rcrs.fa"}},
       "supplementary": {"aneuploidy": {"config": "aneu.json", "assay_type": "wgs", "baseline": "baseline.json"},
                         "roh": {"assay_type": "wgs"}, "mosaicism": {"config": "mosaic.json"}},
-      "sample_qc": {"document": "..."}
+      "sample_qc": {"config": "sample_qc.json", "fingerprint_panel": "panel.tsv"}   # or {"document": "..."}
     }
+
+With ``sample_qc.config`` the workflow computes the sample-QC gate (engines/sample_qc) from GEPER's VCF and, when Kim's
+idxstats artefact verifies, the read-count sex evidence. Per-case inputs (declared sex, expected fingerprint, PED) are not
+carried by the laboratory configuration; metrics that need them are reported not assessed.
 
 No thresholds are invented here: every engine threshold comes from the laboratory files. Without a laboratory configuration only
 the small-variant layer is ordered, which reproduces today's behaviour in the shared format.
@@ -107,9 +111,15 @@ def load_lab_config(path: str) -> Dict[str, Any]:
         }
     sample_qc = raw.get("sample_qc")
     if sample_qc is not None:
-        if not isinstance(sample_qc, dict) or set(sample_qc) != {"document"}:
-            raise LabConfigError("sample_qc must be {'document': path}")
-        sample_qc = {"document": _abs_from(base, sample_qc["document"], "sample_qc.document")}
+        if not isinstance(sample_qc, dict) or set(sample_qc) not in (
+            {"document"},
+            {"config"},
+            {"config", "fingerprint_panel"},
+        ):
+            raise LabConfigError(
+                "sample_qc must be {'document': path} or {'config': path[, 'fingerprint_panel': path]}"
+            )
+        sample_qc = {k: _abs_from(base, v, f"sample_qc.{k}") for k, v in sample_qc.items()}
     return {"ordered_layers": list(ordered), "layers": layers, "supplementary": supplementary, "sample_qc": sample_qc}
 
 
@@ -195,7 +205,15 @@ def build_analysis_manifest(
         "supplementary": supplementary,
     }
     if lab.get("sample_qc"):
-        manifest["sample_qc"] = dict(lab["sample_qc"])
+        sample_qc = dict(lab["sample_qc"])
+        if "config" in sample_qc:
+            if not geper_vcf:
+                problems.append("sample_qc:vcf_not_available")  # the workflow then reports the gate as failed
+            else:
+                sample_qc["vcf"] = geper_vcf
+            if "idxstats" in artifacts:
+                sample_qc["idxstats"] = artifacts["idxstats"]
+        manifest["sample_qc"] = sample_qc
     return manifest, problems
 
 

@@ -301,3 +301,19 @@ def test_end_to_end_bundle_from_real_workflow(tmp_path: Path) -> None:
     report = json.loads((out / "unified_report.json").read_text())
     assert report["sample_qc"]["verdict"] == "not_supplied"
     assert (tmp_path / "geper_out" / "analysis_manifest.json").is_file()
+
+
+def test_sample_qc_config_is_computed_from_geper_vcf_and_kim_idxstats(tmp_path: Path) -> None:
+    lab = ga.load_lab_config(_lab_config(tmp_path, {"sample_qc": {"config": "qc.json", "fingerprint_panel": "p.tsv"}}))
+    manifest, _ = _build(tmp_path, lab, _kim_work_dir(tmp_path))
+    qc = manifest["sample_qc"]
+    assert qc["vcf"].endswith("in.vcf") and qc["idxstats"].endswith("idxstats.tsv")
+    assert Path(qc["config"]).is_absolute() and Path(qc["fingerprint_panel"]).is_absolute()
+
+
+@pytest.mark.parametrize(
+    "block", [{"document": "d.json", "config": "c.json"}, {"fingerprint_panel": "p.tsv"}, {"config": "c", "ped": "f"}]
+)
+def test_malformed_sample_qc_lab_block_is_refused(tmp_path: Path, block: Dict[str, Any]) -> None:
+    with pytest.raises(ga.LabConfigError):
+        ga.load_lab_config(_lab_config(tmp_path, {"sample_qc": block}))

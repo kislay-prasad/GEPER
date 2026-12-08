@@ -1,6 +1,6 @@
 """
 INDIA-READINESS item 2 (docs/india_readiness/02_ACMG_CRITERIA_AUDIT.md): GEPER evaluates 17 of the 28 ACMG/AMP criteria in a
-documented partial form and never evaluates 11. No product surface may claim more. This guard scans every source and template
+documented partial form, nine only from reviewed laboratory case evidence, and never evaluates two. No product surface may claim more. This guard scans every source and template
 that renders text a clinician, patient, hospital or buyer reads, and fails on a completeness or compliance claim.
 
 It also pins the audit's count of never-triggering criteria to the engine, so the document cannot drift from the code: the nine
@@ -64,5 +64,5 @@ def test_the_audit_counts_eleven_unavailable_criteria_matching_the_engine():
     # PP1 and BS4 run code but cannot return `triggered` (no segregation data). If that changes, the audit document must too.
     assert _methods_without_a_triggered_return("_pp1", "_bs4") == {"_pp1": True, "_bs4": True}
     doc = (REPO / "docs" / "india_readiness" / "02_ACMG_CRITERIA_AUDIT.md").read_text(encoding="utf-8")
-    assert "| **Unavailable** (can never trigger) | **11** |" in doc
+    assert "| **Unavailable** (can never trigger) | **2** |" in doc
     assert "| **Implemented** (follows the criterion and its SVI specification closely) | **0** |" in doc

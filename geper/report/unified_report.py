@@ -83,15 +83,59 @@ def _qc_rows(doc: Mapping[str, Any]) -> List[Dict[str, Any]]:
     return rows
 
 
+def _sample_qc_gate(sample_qc: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    if sample_qc is None:
+        return {"verdict": "not_supplied", "reasons": [], "blocks": False}
+    verdict = sample_qc.get("verdict")
+    reasons = [str(r) for r in (sample_qc.get("blocking_reasons") or [])]
+    if verdict not in ("pass", "fail", "not_assessed"):
+        # An unreadable gate is treated as failed, never as passed.
+        return {"verdict": "fail", "reasons": reasons + ["sample_qc_verdict_invalid"], "blocks": True}
+    return {"verdict": verdict, "reasons": reasons, "blocks": verdict == "fail"}
+
+
+def _blocked_by_sample_qc(
+    clinician: Dict[str, Any], patient: Dict[str, Any], reasons: Sequence[str]
+) -> "tuple[Dict[str, Any], Dict[str, Any]]":
+    why = "; ".join(reasons) or "no reason recorded"
+    clinician = dict(clinician)
+    clinician.update(
+        {
+            "presented_state": gr.STATE_UNAVAILABLE,
+            "blocked_by_sample_qc": True,
+            "summary": [
+                {
+                    "text": "Sample-level QC failed (" + why + "). No result from this sample can be used until the "
+                    "failure is investigated; the layer's own result is withheld.",
+                    "sources": ["sample_qc"],
+                }
+            ],
+            "findings": [],
+            "references": [],
+        }
+    )
+    patient = dict(patient)
+    patient.update(
+        {"presented_state": gr.STATE_UNAVAILABLE, "summary": [bij.patient_state_sentence(gr.STATE_UNAVAILABLE)]}
+    )
+    return clinician, patient
+
+
 def build_unified_report(
     documents: Sequence[Mapping[str, Any]],
     *,
     sample_id: str,
     review: Optional[Mapping[str, Any]] = None,
+    sample_qc: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Both audiences' reports from one list of documents. ``review`` is the clinical review record:
-    ``{status, reviewer?, signed_at?, approved_followup?: [str]}``; default draft."""
+    ``{status, reviewer?, signed_at?, approved_followup?: [str]}``; default draft.
+
+    ``sample_qc`` is the sample-level QC gate (``{verdict: pass | fail | not_assessed, blocking_reasons: [...]}``). A failed
+    sample QC (identity, sex or contamination) means no result of this sample can be trusted: every performed layer is
+    presented as unavailable to both audiences, whatever its own document says. ``not_assessed`` is shown to the clinician."""
     rev = _review(review)
+    qc_gate = _sample_qc_gate(sample_qc)
     by_layer = _index_documents(documents)
     if by_layer and next(iter(by_layer.values())).get("sample_id") != sample_id:
         raise UnifiedReportError("documents do not belong to the requested sample")
@@ -128,8 +172,11 @@ def build_unified_report(
                 "analysed_scope": doc.get("analysed_scope") or [],
             }
         )
+        patient_section = bij.explain_for_patient(doc)
+        if qc_gate["blocks"] and doc.get("performed"):
+            clinician, patient_section = _blocked_by_sample_qc(clinician, patient_section, qc_gate["reasons"])
         clinician_sections.append(clinician)
-        patient_sections.append(bij.explain_for_patient(doc))
+        patient_sections.append(patient_section)
 
     released = rev["status"] == "released"
     patient: Dict[str, Any] = {"audience": ar.AUDIENCE_PATIENT, "released": released}
@@ -148,6 +195,7 @@ def build_unified_report(
         "schema_version": SCHEMA_VERSION,
         "sample_id": sample_id,
         "review": {k: rev.get(k) for k in ("status", "reviewer", "signed_at")},
+        "sample_qc": {"verdict": qc_gate["verdict"], "blocking_reasons": qc_gate["reasons"]},
         "source_documents": sources,
         "clinician_report": {
             "audience": ar.AUDIENCE_CLINICIAN,
@@ -188,6 +236,16 @@ def render_clinician_markdown(report: Mapping[str, Any]) -> str:
     ]
     if report["clinician_report"]["sign_off_required"]:
         lines += ["> DRAFT: not released. Requires review and sign-off by a qualified professional.", ""]
+    qc = report.get("sample_qc") or {}
+    if qc.get("verdict") == "fail":
+        lines += [
+            "> SAMPLE QC FAILED: "
+            + ("; ".join(qc.get("blocking_reasons") or []) or "no reason recorded")
+            + ". Every result of this sample is withheld.",
+            "",
+        ]
+    elif qc.get("verdict") in ("not_assessed", "not_supplied"):
+        lines += ["> Sample identity, sex and contamination checks were not assessed for this run.", ""]
     for s in report["clinician_report"]["sections"]:
         lines += [f"## {s['title']}: {_STATE_LABEL[s['presented_state']]}", ""]
         for b in s["summary"]:

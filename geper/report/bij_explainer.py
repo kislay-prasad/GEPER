@@ -313,6 +313,11 @@ def explain_for_patient(document: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
+def patient_state_sentence(state: str) -> Dict[str, Any]:
+    """The fixed patient sentence for a presented state (used when the unified report overrides a state)."""
+    return {"text": _PATIENT_STATE_TEXT[state], "sources": ["section_state"]}
+
+
 def text_of(explanation: Mapping[str, Any]) -> str:
     """All generated sentences of an explanation, joined (used by the safety checks)."""
     parts: List[str] = [str(explanation.get("title", ""))]

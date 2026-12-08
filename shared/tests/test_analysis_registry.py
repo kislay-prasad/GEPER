@@ -96,18 +96,18 @@ def test_current_snapshot_matches_the_audit() -> None:
         gr.COPY_NUMBER_VARIANT: ar.PARTIALLY_IMPLEMENTED,
         gr.STRUCTURAL_VARIANT: ar.PARTIALLY_IMPLEMENTED,
         gr.MITOCHONDRIAL: ar.PARTIALLY_IMPLEMENTED,
-        gr.REPEAT_EXPANSION: ar.MISSING,
+        gr.REPEAT_EXPANSION: ar.PARTIALLY_IMPLEMENTED,
         gr.RNA: ar.MISSING,
-        gr.METHYLATION: ar.MISSING,
+        gr.METHYLATION: ar.PARTIALLY_IMPLEMENTED,
     }
     assert {t: ar.REGISTRY[t].validation_state for t in gr.ANALYSIS_TYPES} == {
         gr.SMALL_VARIANT: ar.TECHNICALLY_TESTED,
         gr.COPY_NUMBER_VARIANT: ar.TECHNICALLY_TESTED,
         gr.STRUCTURAL_VARIANT: ar.TECHNICALLY_TESTED,
         gr.MITOCHONDRIAL: ar.TECHNICALLY_TESTED,
-        gr.REPEAT_EXPANSION: ar.NOT_VALIDATED,
+        gr.REPEAT_EXPANSION: ar.TECHNICALLY_TESTED,
         gr.RNA: ar.NOT_VALIDATED,
-        gr.METHYLATION: ar.NOT_VALIDATED,
+        gr.METHYLATION: ar.TECHNICALLY_TESTED,
     }
     assert not (REPO / ar.VALIDATION_REPORT_DIR).exists() or not any((REPO / ar.VALIDATION_REPORT_DIR).iterdir())
 

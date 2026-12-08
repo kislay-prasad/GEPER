@@ -1024,7 +1024,7 @@ def bound_connections(world, sessions_a, make_dao):
 def _closed_tables(role: str) -> tuple[str, ...]:
     """The tables a request / background role holds no SELECT on: the three credential tables, and (MIGRATION 0024) `staff_invitations` for the WORKER only --
     `clinical_web` reads it (without the token hash), the worker never needs it."""
-    return ("sessions", "patient_sessions", "totp_backup_codes") + (("staff_invitations",) if role == "worker" else ())
+    return ("sessions", "patient_sessions", "totp_backup_codes", "directory_listings") + (("staff_invitations",) if role == "worker" else ())
 
 
 # MIGRATION 0024: the organisation columns an operator alone may read or write; `clinical_web` / `clinical_worker` hold SELECT on every other column
@@ -1047,7 +1047,7 @@ class TestEveryOrganisationScopedTable:
         tables = org_scoped_tables(conn)
         # MIGRATION 0024 (hospital onboarding): 40 -> 41 organisation-scoped tables; the new one is `staff_invitations` (the test name keeps its history)
         # MIGRATION 0026 (patient-facing reports): 41 -> 43, `patient_report_templates` and `patient_reports`
-        assert len(tables) == 44 and "record_provenance" in tables and "staff_invitations" in tables and "patient_reports" in tables, tables
+        assert len(tables) == 45 and "directory_listings" in tables and "record_provenance" in tables and "staff_invitations" in tables and "patient_reports" in tables, tables
         with_b = [
             t
             for t in tables
@@ -1087,6 +1087,7 @@ class TestEveryOrganisationScopedTable:
         # 41 tables - the 3 credential tables closed to both roles (- `staff_invitations` for the worker, which holds no privilege on it: 0024)
         # MIGRATION 0026: + the two patient-report tables, for both roles
         # MIGRATION 0027: + record_provenance, read-only for both roles
+        # MIGRATION 0028: `directory_listings` is closed to both roles, so the readable count does not change
         assert readable == (41 if role == "web" else 40)
 
     @pytest.mark.parametrize("role", ["web", "worker"])

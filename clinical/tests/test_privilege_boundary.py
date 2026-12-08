@@ -256,6 +256,8 @@ def conn(request):
             cur.execute(f"ALTER ROLE {role} LOGIN PASSWORD '{_LOCAL_TEST_PASSWORD}'")
         cur.execute(SCHEMA_PATH.read_text(encoding="utf-8"))
         if precutover(request):
+            # newest first: 0028 references `platform_operators`, which 0024 creates
+            cur.execute(ROLLBACK_0024.with_name("0028_hospital_directory.rollback.sql").read_text(encoding="utf-8"))
             cur.execute(ROLLBACK_0024.read_text(encoding="utf-8"))
             cur.execute(ROLLBACK_0023.read_text(encoding="utf-8"))
     connection.commit()

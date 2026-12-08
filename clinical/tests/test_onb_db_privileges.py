@@ -37,6 +37,12 @@ from clinical.tests.verify_data11_support import (  # noqa: F401  (fixtures and 
 # ruff: noqa: F811
 
 PLATFORM_FUNCTIONS = {
+    # 0028: the hospital directory listing
+    "platform_directory_get(uuid)",
+    "platform_directory_save(uuid,jsonb,timestamp with time zone)",
+    "platform_directory_set_logo(uuid,bytea,timestamp with time zone)",
+    "platform_directory_publish(uuid,text,timestamp with time zone)",
+    "platform_directory_withdraw(uuid,text)",
     # ONB-41 (migration 0025): the credential verifier (password, activation code, backup codes, counters, single-use marks)
     "platform_cred_password_check(text,text,timestamp with time zone)",
     "platform_cred_activation_check(text,text,timestamp with time zone)",
@@ -83,6 +89,11 @@ AUTH_FUNCTIONS = {
     "auth_password_reset_complete(bytea,text,inet)",
 }
 INTERNAL_FUNCTIONS = {  # nobody holds EXECUTE: helpers, the maintenance purge, trigger functions
+    "_directory_synthetic(uuid)",  # 0028
+    "_directory_non_production()",  # 0028
+    "_directory_visible(boolean)",  # 0028
+    "_directory_operator_view(uuid)",  # 0028
+    "_directory_current(uuid,timestamp with time zone)",  # 0028
     "_operator_bind(uuid,uuid)",
     "_platform_operator()",
     "_platform_operator_admin()",
@@ -521,10 +532,10 @@ class TestTheNewFunctionsHaveExactlyTheDesignedExecuteGrants:
         new = created_here - existing_before_0024
         assert new == NEW_FUNCTIONS, new ^ NEW_FUNCTIONS
         assert (
-            len(PLATFORM_FUNCTIONS) == 31  # 21 + the WP1b read-policy predicate + the 8 ONB-41 credential functions + the ONB-51 read (0025)
+            len(PLATFORM_FUNCTIONS) == 36  # 21 + the WP1b read-policy predicate + the 8 ONB-41 credential functions + the ONB-51 read (0025) + 5 directory listing (0028)
             and len(TENANT_FUNCTIONS) == 5
             and len(AUTH_FUNCTIONS) == 3
-            and len(INTERNAL_FUNCTIONS) == 12
+            and len(INTERNAL_FUNCTIONS) == 17
         )
 
     def test_each_new_function_is_executable_by_exactly_its_designed_role_and_public_holds_none(self, world):

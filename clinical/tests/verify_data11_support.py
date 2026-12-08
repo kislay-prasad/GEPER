@@ -34,7 +34,8 @@ IP = "203.0.113.7"
 WEB, WORKER, AUTH, APP, RETENTION = (f"clinical_{n}" for n in ("web", "worker", "auth", "app", "retention"))
 # MIGRATION 0024 (hospital onboarding, design docs/review/ONBOARDING_DESIGN.md 2a/2b): a SIXTH role, the operator plane of the platform. 5 -> 6 roles.
 PLATFORM = "clinical_platform"
-ALL_ROLES = (WEB, WORKER, AUTH, APP, RETENTION, PLATFORM)
+DIRECTORY = "clinical_directory"  # MIGRATION 0028: the public hospital directory's own login
+ALL_ROLES = (WEB, WORKER, AUTH, APP, RETENTION, PLATFORM, DIRECTORY)
 CREDENTIAL_TABLES = ("sessions", "patient_sessions", "totp_backup_codes")  # closed to web and worker by 0022
 
 
@@ -65,7 +66,7 @@ def build_database(sql_files: Optional[Iterable[Any]] = None):
     connection = superuser(autocommit=True)
     connection.execute("DROP SCHEMA IF EXISTS clinical_private CASCADE")
     connection.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
-    for role in _ROLES:
+    for role in dict.fromkeys((*_ROLES, DIRECTORY)):
         connection.execute(f"DO $$ BEGIN CREATE ROLE {role}; EXCEPTION WHEN duplicate_object THEN NULL; END $$;")
         connection.execute(f"ALTER ROLE {role} LOGIN PASSWORD '{_LOCAL_TEST_PASSWORD}'")  # noqa: S608
     for path in sql_files or (SCHEMA_PATH,):

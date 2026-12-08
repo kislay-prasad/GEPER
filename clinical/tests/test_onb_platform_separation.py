@@ -211,6 +211,11 @@ class TestTheCensusOfBothApps:
             ("/platform/organisations/{org_id}/reactivation", ("POST",)),
             ("/platform/organisations/{org_id}/reactivation-requests", ("POST",)),
             ("/platform/organisations/{org_id}/suspension", ("POST",)),
+            ("/platform/organisations/{org_id}/listing", ("GET",)),
+            ("/platform/organisations/{org_id}/listing", ("PUT",)),
+            ("/platform/organisations/{org_id}/listing/logo", ("PUT",)),
+            ("/platform/organisations/{org_id}/listing/publication", ("POST",)),
+            ("/platform/organisations/{org_id}/listing/withdrawal", ("POST",)),
         ]
     )
 

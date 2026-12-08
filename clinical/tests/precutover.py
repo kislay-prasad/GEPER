@@ -28,8 +28,16 @@ ROLLBACK_0024 = (
 )
 
 
+# MIGRATION 0028 (hospital directory) references `platform_operators`, so it is rolled back before 0024.
+ROLLBACK_0028 = (
+    pathlib.Path(__file__).resolve().parent.parent
+    / "migrations_rollback"
+    / "0028_hospital_directory.rollback.sql"
+)
+
+
 def sql() -> str:
-    return ROLLBACK_0024.read_text(encoding="utf-8") + "\n" + ROLLBACK_0023.read_text(encoding="utf-8")
+    return ROLLBACK_0028.read_text(encoding="utf-8") + "\n" + ROLLBACK_0024.read_text(encoding="utf-8") + "\n" + ROLLBACK_0023.read_text(encoding="utf-8")
 
 
 def apply(connection) -> None:

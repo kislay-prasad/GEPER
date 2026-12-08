@@ -675,7 +675,7 @@ class TestReadinessCannotReportHealthyForTheWrongGeneration:
                 cur.execute("RESET ROLE")
             connection.rollback()
 
-        assert app_via_catalog == 48, (  # + 0026's patient_report_templates and patient_reports, + 0027's record_provenance
+        assert app_via_catalog == 49, (  # + 0028's directory_listings, + 0026's patient_report_templates and patient_reports, + 0027's record_provenance
             app_via_catalog
         )  # 34 + the six tables migrations 0014-0016, 0018 and 0019 grant to clinical_app + 0020's report_legal_hold_events (= 41) + MIGRATION 0024's four tables
         # (`staff_invitations`, `platform_operators`, `platform_operator_backup_codes`, `platform_sessions`): the catalogue census counts every table, whatever the role may touch
@@ -686,9 +686,10 @@ class TestReadinessCannotReportHealthyForTheWrongGeneration:
         # MIGRATION 0024: three more tables are closed to the request role -- the operator namespace (`platform_operators`,
         # `platform_operator_backup_codes`, `platform_sessions`) -- so information_schema hides SIX from clinical_web: the three credential
         # tables and those three. `staff_invitations` stays visible (column-level SELECT counts as a privilege for information_schema).
-        assert app_via_is == app_via_catalog - 6, (
+        # MIGRATION 0028: `directory_listings` is closed to every application role, a seventh hidden table
+        assert app_via_is == app_via_catalog - 7, (
             f"information_schema hides {app_via_catalog - app_via_is} tables from clinical_web; expected exactly the three credential "
-            "tables and the three operator tables (0024). Re-read the measurement in this docstring before adjusting anything."
+            "tables, the three operator tables (0024) and the directory table (0028). Re-read the measurement in this docstring before adjusting anything."
         )
         assert retention_via_catalog == app_via_catalog
         assert retention_via_is < retention_via_catalog, (

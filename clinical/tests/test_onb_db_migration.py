@@ -90,18 +90,19 @@ class TestFreshApplyAndTheLedger:
         from clinical.tests.migration_db import connect, scratch_database
 
         with scratch_database("onb_fresh") as dsn, connect(dsn) as c:
-            assert migrate.migrate(c) == tuple(range(1, 28))  # 0027 (patient report provenance) is the 27th
+            assert migrate.migrate(c) == tuple(range(1, 29))  # 0028 (hospital directory) is the 28th
             c.commit()
             ledger = history(c)
             files = migrate.discover()
             assert [(m.version, m.name, m.checksum) for m in files] == ledger
-            assert ledger[-4][:2] == (24, "platform_operators_and_onboarding")
-            assert ledger[-3][:2] == (25, "platform_credential_verifier_and_onboarding_audit")
-            assert ledger[-2][:2] == (26, "patient_facing_reports")
-            assert ledger[-1][:2] == (27, "patient_report_provenance")
+            assert ledger[-5][:2] == (24, "platform_operators_and_onboarding")
+            assert ledger[-4][:2] == (25, "platform_credential_verifier_and_onboarding_audit")
+            assert ledger[-3][:2] == (26, "patient_facing_reports")
+            assert ledger[-2][:2] == (27, "patient_report_provenance")
+            assert ledger[-1][:2] == (28, "hospital_directory")
             # the checksum is the LF-normalised SHA-256 of the file's bytes
             raw = MIGRATION.read_bytes()
-            assert ledger[-4][2] == hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest() == migrate.checksum_of(raw)
+            assert ledger[-5][2] == hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest() == migrate.checksum_of(raw)
             state = migrate.inspect_state(c)
             assert state.ok and not state.pending and state.current_version == max(m.version for m in files), (
                 state
@@ -206,7 +207,7 @@ class TestUpgradeFromTheStateAfter0023:
         with scratch_database("onb_upgrade") as dsn, connect(dsn) as c:
             migrate.migrate(c, _upto(23))
             c.commit()
-            assert migrate.inspect_state(c).pending == (24, 25, 26, 27)
+            assert migrate.inspect_state(c).pending == (24, 25, 26, 27, 28)
             active, disabled = _world_at_0023(c)
             columns = _preexisting_columns(c)
             before = data_digest(c, columns)
@@ -350,6 +351,8 @@ class TestRollbackThenReapply:
             c.commit()
             for role in ("clinical_web", "clinical_worker"):
                 assert not c.execute("SELECT has_table_privilege(%s, 'organisations', 'INSERT')", (role,)).fetchone()[0]
+            # 0028 references the operator table 0024 creates: newest first
+            c.execute((ROOT / "clinical" / "migrations_rollback" / "0028_hospital_directory.rollback.sql").read_text(encoding="utf-8"))
             c.execute(ROLLBACK.read_text(encoding="utf-8"))
             c.commit()
             for role in ("clinical_web", "clinical_worker"):

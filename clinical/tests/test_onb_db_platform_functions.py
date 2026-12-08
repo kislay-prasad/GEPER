@@ -39,6 +39,12 @@ NOT_BOUND = "this transaction is not bound to a platform operator"
 # every platform function, classified. BOUND_REQUIRED: the actor is the bound operator, an unbound call is 42501. UNBOUND_BY_DESIGN: no operator exists
 # or is yet bound when it is called (they authenticate by their own rules, below).
 BOUND_REQUIRED = {
+    # 0028: the hospital directory listing
+    "platform_directory_get": ("gen_random_uuid()",),
+    "platform_directory_save": ("gen_random_uuid()", "'{}'::jsonb", "NULL::timestamptz"),
+    "platform_directory_set_logo": ("gen_random_uuid()", "NULL::bytea", "now()"),
+    "platform_directory_publish": ("gen_random_uuid()", "'x'", "now()"),
+    "platform_directory_withdraw": ("gen_random_uuid()", "'x'"),
     "platform_cred_current_password_ok": ("'x'",),  # ONB-41 (0025): the BOUND operator's own current password
     "platform_cred_step_up_secret": ("now()",),  # ONB-41 (0025): the BOUND operator's encrypted authenticator secret
     "platform_operator_change_password": ("'$2b$04$' || repeat('x', 53)", "NULL::uuid"),

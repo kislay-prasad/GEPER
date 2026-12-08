@@ -1945,6 +1945,7 @@ ORG_SCOPED_TABLES = (
     "patient_report_templates",
     "patient_reports",
     "record_provenance",  # migration 0027: read through data_provenance.HISTORY_SQL, which binds org_id
+    "directory_listings",  # migration 0028: no application role touches it; only the platform_directory_* and directory_* functions
 )
 
 

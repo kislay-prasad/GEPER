@@ -46,7 +46,7 @@ from clinical.tests.verify_data11_support import (  # noqa: F401  (fixtures and 
 
 BOUND_ROLES = (WEB, WORKER, RETENTION)
 EXPECTED_ORG_TABLES = (
-    44  # 40 until MIGRATION 0024 added `staff_invitations`, 41 until 0026 added `patient_report_templates` and `patient_reports`, 43 until 0027 added `record_provenance`; the census below DERIVES the list and pins the count
+    45  # 45 since 0028 added `directory_listings`; 40 until MIGRATION 0024 added `staff_invitations`, 41 until 0026 added `patient_report_templates` and `patient_reports`, 43 until 0027 added `record_provenance`; the census below DERIVES the list and pins the count
 )
 
 
@@ -89,6 +89,8 @@ PLATFORM_POLICIES = {
 }
 # the tables the WORKER holds no privilege on beyond the three credential tables (0024: the worker has nothing on `staff_invitations`)
 WORKER_EXTRA_CLOSED = ("staff_invitations",)
+# MIGRATION 0028: no application role holds any privilege on the directory table; it is reached only through functions
+NO_PRIVILEGE = ("directory_listings",)
 
 
 def census_findings(conn) -> list[str]:
@@ -232,7 +234,7 @@ class TestTheCensus:
             "SELECT rolname, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolreplication, rolinherit FROM pg_roles WHERE rolname = ANY(%s)",
             (list(ALL_ROLES),),
         ).fetchall()
-        assert len(rows) == 6  # MIGRATION 0024: the sixth role, clinical_platform
+        assert len(rows) == 7  # MIGRATION 0024: clinical_platform; MIGRATION 0028: clinical_directory
         for name, sup, bypass, createrole, createdb, repl, _inherit in rows:
             assert not (sup or bypass or createrole or createdb or repl), name
         assert (
@@ -393,7 +395,7 @@ class TestCrossTenantMatrix:
         assert snapshot(world.conn, world.tables) == before  # and nothing was persisted by any of it
         if role == WEB or role == WORKER:
             # MIGRATION 0024: the worker also holds nothing on `staff_invitations`; the request role reads it column by column (no token hash)
-            closed = list(CREDENTIAL_TABLES) + (list(WORKER_EXTRA_CLOSED) if role == WORKER else [])
+            closed = list(CREDENTIAL_TABLES) + list(NO_PRIVILEGE) + (list(WORKER_EXTRA_CLOSED) if role == WORKER else [])
             assert sorted(result["select_denied_by_privilege"]) == sorted(closed)
             assert (
                 result["own_rows_visible"] >= 37
@@ -439,7 +441,7 @@ class TestTheMatrixIsDiscriminating:
             for t in world.tables:
                 conn.execute(f"ALTER POLICY tenant_bound ON public.{t} USING (true) WITH CHECK (true)")  # noqa: S608
             result = attack_matrix(world, role, "a", "b")
-            readable = [t for t in world.tables if t not in CREDENTIAL_TABLES and not (role == WORKER and t in WORKER_EXTRA_CLOSED)]
+            readable = [t for t in world.tables if t not in CREDENTIAL_TABLES + NO_PRIVILEGE and not (role == WORKER and t in WORKER_EXTRA_CLOSED)]
             for t in readable:
                 assert any(v.startswith(f"{t}:") for v in result["violations"]), (
                     f"the matrix did not notice the open policy on {t}"

@@ -8,6 +8,7 @@ All items were reproduced in this cycle on commit `29eac0c` (branch base) in a d
 | QA-BUG-001 | Medium | 03 Patient | Date of birth in the future is accepted | Open — pinned by `xfail(strict)` test |
 | QA-BUG-002 | Medium | 03 Patient / 09 DB | No duplicate-patient detection | Open — pinned by `xfail(strict)` test |
 | QA-FINDING-003 | Medium–Low | 02 Security / 11 Audit | `audit_log` is not tamper-proof against the table owner | Open — pinned by `xfail(strict)` test |
+| QA-BUG-010 | Medium | 05 QC / 08 Review | A failed-QC sample can be flipped back to passed with one plain call | Open |
 | QA-BUG-005 | Medium | 04 Pipeline | Protected C3 full-engine tests error (17) — fixture feeds sites-only VCF, sign-off refuses | Open — carried from repo's own report, reproduced |
 | QA-OBS-004 | Low | 11 Audit | Data-change audit rows have no source IP | Open (decision needed) |
 | QA-OBS-006 | Low | 10 Performance | Login p50 ≈ 1.6 s with 10 simultaneous logins on 4 vCPU | Open (capacity planning) |
@@ -62,3 +63,11 @@ All items were reproduced in this cycle on commit `29eac0c` (branch base) in a d
 
 ## QA-ENV-008 · `pip install -e .` missing from the quick-start  *(Info)*
 `kim_pipeline/tests/test_offline_mode_and_vep_wiring.py` and `test_vcf_full_pipeline_wiring.py` spawn `main.py`, which imports `shared`. They pass after `pip install -e .` (verified: 25 passed).
+
+## QA-BUG-010 · Failed QC can be silently reversed  *(Medium)*
+**Found by:** the end-to-end clinical workflow test `qa/clinical_api/test_qa_e2e_workflow.py` (catalogue → patient → consent → order → place → sample → QC, over HTTP on the real app and a real PostgreSQL).
+**Steps:** as a Lab technician, `POST /lab/samples/{id}/qc` with `{"qc_status":"passed"}`; then `{"qc_status":"failed","qc_reason":"re-check"}`; then `{"qc_status":"passed"}` again.
+**Expected:** a recorded *failed* verdict is final, or can only be changed by a different person / with a reason and a second approval.
+**Actual:** all three calls return `204`; the sample ends as `passed`. `record_qc` (`clinical/data_access.py` ~line 7735) is a plain `UPDATE samples SET qc_status = …`. Each change is audited (3 audit rows), but nothing prevents or flags the reversal and no reason is required to go failed → passed.
+**Impact:** "failed QC cannot proceed" is only as strong as the one technician who recorded it.
+**Suggested fix:** make a failed verdict terminal (new sample / documented override by a second role), or require `qc_reason` plus a second person for failed → passed.

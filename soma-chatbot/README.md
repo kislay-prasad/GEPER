@@ -1,0 +1,187 @@
+# SOMA-1
+
+SOMA-1 is a locally run AI assistant prototype built around Ollama. The Python agent orchestrates conversation and tools; Ollama supplies the language model.
+
+## What a teammate gets from GitHub
+
+Cloning this repository downloads the **Python source code and setup files**, not the GPT-OSS model weights. The Windows setup script downloads the model separately through Ollama and creates the local alias `soma-1:latest`.
+
+The model is approximately 13 GB to download. Each teammate needs enough disk space and suitable hardware to run it.
+
+## Quick start (Windows)
+
+1. Install Git and Python 3.10+.
+2. Install Ollama for Windows from https://ollama.com/download.
+3. Open PowerShell and run:
+
+   ```powershell
+   git clone https://github.com/kislay-prasad/SOMA-chatbot.git
+   cd SOMA-chatbot
+   .\setup.ps1
+   ```
+
+4. If setup reports all required support modules are present, start SOMA:
+
+   ```powershell
+   .\.venv\Scripts\python.exe .\soma_web.py
+   ```
+
+   This opens the web interface at http://127.0.0.1:8765. For the terminal version run `soma_agent.py` instead.
+
+The setup script checks Ollama, downloads `gpt-oss:20b` if needed, creates the `soma-1:latest` Ollama alias, and prepares a Python virtual environment.
+
+If PowerShell blocks local scripts, run this once in that PowerShell window, then retry setup:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+```
+
+## Current repository contents and limitations
+
+- `soma_web.py`, `soma/web/` — web interface. To add integrations see `docs/WEB_ARCHITECTURE.md`.
+- `soma_agent.py` — terminal program, model conversation and tool routing.
+- `soma/` — GEPER backend client, VCF intake, comparison, reports and the chat session.
+- `clinvar_tool.py`, `local_clinvar_tool.py`, `variant_validator.py` — ClinVar lookups and identity checks.
+- `github_inspector_v2.py` — read-only GitHub API inspector for `kislay-prasad/GEPER`.
+- `tests/` — automated tests using synthetic data only.
+- `setup.ps1`, `requirements.txt` — Windows setup.
+
+Not included in this repository: the model weights, the ClinVar SQLite snapshot, patient JSON files and `geper_knowledge.md`. Set `SOMA_CLINVAR_DB` to the full path of your `clinvar_snapshot.sqlite`, or place it at `data\clinvar_snapshot.sqlite`.
+
+## Working with the GEPER backend
+
+SOMA reads from a running GEPER clinical API with **your own** GEPER account, so GEPER's roles, consent checks and audit log apply. SOMA does not start or install GEPER.
+
+```powershell
+$env:SOMA_GEPER_URL = "http://127.0.0.1:8000"
+```
+
+A server on another machine must use `https`. Then, inside SOMA:
+
+| Command | What it does |
+|---|---|
+| `/login` | Email, password (hidden) and authenticator code |
+| `/patient <patient-uuid>` | Choose a patient; clears the previous patient's data and conversation |
+| `/upload <file.vcf> [GRCh38]` | Read a `.vcf` or `.vcf.gz` on this computer |
+| `/compare` | Compare with variants of analyses whose reports are all approved or released |
+| `/compare <report-uuid>` | Compare with one signed final report, including gene and classification |
+| `/report` | Save the last comparison to `reports\` |
+| `/logout`, `/status`, `/new`, `/help` | Session control |
+
+Rules the comparison follows:
+
+- Program code compares, not the language model. Only chromosome, position, REF and ALT are compared.
+- Draft, under-review, returned and retracted reports are withheld.
+- A signed report is used only if its SHA-256 checksum matches.
+- `CONCORDANT` is given only when nothing was left unchecked.
+- Indels are not left-aligned, so the same indel written at two positions shows as a difference.
+
+### Current limits
+
+- **Files are not sent to GEPER for processing.** The GEPER API accepts a server-side file path, not an upload. This needs a new backend endpoint.
+- GEPER has no route that lists a patient's report ids, so `/compare <report-uuid>` needs the id from GEPER.
+- The web interface keeps conversations in memory only; they are gone when SOMA stops.
+- Tested against GEPER's real HTTP routes with a fake data layer, **not** against a live GEPER server with its database.
+
+## Patients and MRN
+
+Choose a patient by the hospital **MRN** (medical record number) or by the GEPER patient UUID, in the web interface or with `/patient <MRN or UUID>`.
+
+- SOMA shows the patient's MRN, name, date of birth and sex from GEPER, so you can confirm the right person before comparing.
+- A conversation holds one patient. The same patient entered by MRN or by UUID counts as the same patient.
+- If GEPER has **more than one record with the same MRN**, SOMA refuses to choose and lists the records: a duplicate must be resolved in GEPER.
+- Only the identifiers (MRN and UUID) are passed to the language model, never the name or date of birth. Persistent memory never stores messages that mention an MRN.
+
+**What GEPER must provide.** GEPER already has an `external_identifiers` table, unique per organisation, type and value, but no API reads it yet. SOMA expects:
+
+| Request | Answer |
+|---|---|
+| `GET /clinic/patients?mrn=<value>` | The usual patient page, filtered to exact MRN matches, with `mrn` in every item |
+| `GET /clinic/patients/{patient_id}` | The patient, including `mrn` (or `null`) |
+
+Until GEPER does this, SOMA refuses MRN lookups ("this GEPER server cannot look patients up by MRN yet") rather than risk choosing the wrong patient; UUIDs keep working. This is checked against GEPER's real routes in `tests/test_geper_contract.py`.
+
+## Following the GEPER UI and backend specification
+
+SOMA applies the parts of GEPER's UI and backend integration specification that concern a chatbot:
+
+- **Real backend only.** Every GEPER feature calls a route confirmed in GEPER's code; nothing is simulated.
+- **Sign-out ends the GEPER session** (`POST /auth/logout`), not just SOMA's copy.
+- **Errors are told apart:** expired session, access refused, not found, conflict, invalid input, too many requests, server error and "password change required".
+- **Find a patient by name** (`GET /clinic/patients?q=`): the list shows date of birth, sex and MRN, and you choose. A name never selects a patient.
+- **Case sheet** shows the patient's consents and orders as GEPER lists them. "Your role cannot read these" is kept apart from "none".
+- **Your identity:** after sign-in the account card shows your name and hospital from `GET /auth/me/signing-identity`.
+- **The model follows the specification's language rules.** It does not:
+  - treat "not assessed" as "normal";
+  - call a draft or a generated PDF a released report;
+  - use a "Doctor" role;
+  - suggest a way around separation of duties, QC, consent or legal holds;
+  - offer features GEPER does not have.
+
+**Blocked, not guessed.** GEPER's worklist (`GET /exceptions/worklist`) needs an `owner` value that GEPER does not document or connect to a user's roles, so SOMA does not show a worklist yet.
+
+## Persistent memory
+
+SOMA stores conversations and a small set of long-term facts in a local SQLite file (`data\soma_memory.sqlite` by default, git-ignored; override with `SOMA_MEMORY_DB`). No extra dependencies.
+
+- **Short-term:** every turn of the current conversation is sent to Ollama (`num_ctx` 16384, override with `SOMA_NUM_CTX`). Older turns are folded into a stored summary once history exceeds ~24k characters.
+- **Long-term:** explicit statements from *you* ("my name is ...", "our project is called ...", "we selected ...", "I prefer ...", "remember that ...") are saved as facts and injected into every prompt. Ordinary chat, questions and model output are **not** promoted to long-term memory. Messages containing patient/clinical identifiers (GEPER ids, HGVS variants, rsIDs, RefSeq/Ensembl ids, DOB/MRN/SSN, e-mail addresses, long numbers) are stored only as a placeholder, and any turn that runs a patient-data tool is withheld entirely (question, reply, title and derived facts). The filter is identifier-based: free-text patient details with no identifier are not detected.
+- **Recall:** questions such as "what did I tell you earlier?" or "what were we discussing yesterday?" retrieve labelled records from stored conversations instead of guessing.
+- **Resume:** SOMA resumes the most recent conversation on start.
+
+Commands: `/new [title]`, `/list`, `/resume <id>`, `/memory`, `/forget <memory id>`, `/help`.
+
+Persistent memory is used by the terminal version (`soma_agent.py`). The web interface keeps its conversations in memory only, for the length of the session.
+
+If the database cannot be opened SOMA warns and continues with non-persistent memory.
+
+Repository-inspection questions are answered in their existing isolated, evidence-only path; they are recorded in the conversation but do not receive memory context.
+
+Tests: `python -m unittest discover -s tests -v`. The end-to-end tests use a local stand-in for Ollama, so they verify what SOMA sends to the model, not GPT-OSS behaviour. Manual check with the real model: say "My name is Kim." and "Our project is called GEPER.", exit, restart, then ask "What is my name?" and "What is our project called?".
+
+## Settings
+
+| Variable | Default |
+|---|---|
+| `SOMA_GEPER_URL` | `http://127.0.0.1:8000` |
+| `SOMA_MODEL` | `soma-1:latest` |
+| `SOMA_OLLAMA_URL` | `http://localhost:11434/api/chat` |
+| `SOMA_ALLOW_REMOTE_OLLAMA` | unset; set to `1` only for an approved model server |
+| `SOMA_CLINVAR_DB` | `data\clinvar_snapshot.sqlite` |
+| `SOMA_WEB_PORT` | `8765` |
+| `SOMA_MEMORY_DB` | `data\soma_memory.sqlite` |
+| `SOMA_NUM_CTX` | `16384` |
+
+A model without tool support (for example `llama3`) can still converse, but cannot use the ClinVar, patient-file or GitHub tools through natural language.
+
+## Tests
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+The Markdown renderer has its own test (needs Node): `node tests/js/markdown.test.mjs`.
+
+To include the GEPER contract tests, point at a GEPER checkout first (needs `fastapi` and `uvicorn`):
+
+```powershell
+$env:SOMA_GEPER_SRC = "C:\path\to\GEPER"
+```
+
+## Model details
+
+- Base model: `gpt-oss:20b`
+- Local SOMA alias: `soma-1:latest`
+- The alias is created locally from the base model. It is not a separately trained or fine-tuned model.
+- Model weights are downloaded by Ollama, not stored in this Git repository.
+
+## GitHub repository inspection
+
+The inspector reads the public `kislay-prasad/GEPER` repository. It does not write to GEPER. An optional GitHub token can be supplied through the `GITHUB_TOKEN` environment variable to increase API rate limits. Never commit tokens.
+
+## Safety and privacy
+
+- This is a development prototype, not a clinically validated or regulated diagnostic system.
+- Its output is not a substitute for qualified clinical review.
+- Never commit real patient records, identifiable health information, database snapshots, API tokens, passwords, virtual environments, or local cache contents.
+- This repository is public. Publish only code and documentation you are comfortable making public.

@@ -264,3 +264,41 @@ def test_invalid_manifests_are_refused(run_dir: Path, mutate: Any, message: str)
     with pytest.raises(wf.ManifestError, match=message):
         wf.load_manifest(run_dir / "analysis_manifest.json")
     assert wf.main(["--manifest", str(run_dir / "analysis_manifest.json"), "--out", str(run_dir / "o")]) == 2
+
+
+def _family_inputs(run_dir: Path) -> Dict[str, Any]:
+    """The family engine's synthetic trio, with the proband renamed to this manifest's sample."""
+    import importlib.util
+
+    fam = FIX / "engine_family"
+    spec = importlib.util.spec_from_file_location("engine_family_synth_wf", fam / "synth.py")
+    assert spec is not None and spec.loader is not None
+    synth = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(synth)
+    (run_dir / "trio.ped").write_text((fam / "trio.ped").read_text().replace("CHILD", SAMPLE), encoding="utf-8")
+    (run_dir / "trio.vcf").write_text((fam / "trio_multi.vcf").read_text().replace("CHILD", SAMPLE), encoding="utf-8")
+    (run_dir / "genes.bed").write_bytes((fam / "genes.bed").read_bytes())
+    cfg = _write(run_dir / "family.json", synth.config())
+    return {"ped": "trio.ped", "vcf": "trio.vcf", "config": cfg, "gene_intervals": "genes.bed"}
+
+
+def test_family_observations_attach_without_touching_findings(run_dir: Path) -> None:
+    baseline = _run(run_dir)["documents"]["small_variant"]
+    result = _run(run_dir, supplementary={"family": _family_inputs(run_dir)})
+    assert result["supplementary_problems"] == []
+    doc = result["documents"]["small_variant"]
+    assert gr.validate_document(doc) == []
+    (fam,) = [s for s in doc["supplementary_sections"] if s["analysis"] == "family_segregation"]
+    assert fam["proband_id"] == SAMPLE and fam["applied_to_acmg_classification"] is False
+    assert doc["findings"] == baseline["findings"] and doc["section_state"] == baseline["section_state"]
+
+
+def test_family_with_missing_inputs_is_a_problem_not_a_section(run_dir: Path) -> None:
+    inputs = _family_inputs(run_dir)
+    del inputs["ped"]
+    result = _run(run_dir, supplementary={"family": inputs})
+    assert result["supplementary_problems"] == ["family:ped_missing"]
+    inputs = _family_inputs(run_dir)
+    inputs["vcfs"] = {"DAD": "trio.vcf"}
+    result = _run(run_dir, supplementary={"family": inputs})
+    assert result["supplementary_problems"] == ["family:vcf_and_vcfs_are_exclusive_and_vcfs_must_map_ped_ids"]

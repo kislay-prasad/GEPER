@@ -6,8 +6,12 @@ never applies an ACMG/AMP criterion and never classifies a variant. Every observ
 > not applied to ACMG/AMP classification; requires reviewer assessment (PS2/PM6/PM3/BP2 candidates)
 
 `geper/pipeline/acmg_rules.py` is unchanged and still reports PS2, PM3, PM6 and BP2 as never integrated. No registry layer
-exists for this analysis; adding one is an owner decision. The engine is pure stdlib, streams plain or gzip VCF, and
-nothing in the pipeline calls it yet.
+exists for this analysis; adding one is an owner decision. The engine is pure stdlib, streams plain or gzip VCF.
+
+**Wiring.** `geper/engines/workflow.py` runs it as the `family` supplementary analysis of an analysis manifest
+(`{"ped", "vcf" | "vcfs", "config", "gene_intervals"}`; the proband is always the manifest's sample). The section is
+attached to the small-variant document; the unified report does not render supplementary sections. The bridge does not yet
+build a `family` block: parental VCFs and the PED are per-case inputs, not part of the laboratory configuration.
 
 ## Public API
 

@@ -114,6 +114,8 @@ SUPPLEMENTARY_KEYS: Dict[str, Tuple[str, ...]] = {
     "roh": ("vcf", "assay_type", "sample", "config"),
     "aneuploidy": ("idxstats", "assay_type", "config", "baseline"),
     "mosaicism": ("config", "sample", "caller_config"),
+    # The proband is always this manifest's sample; vcf is one joint VCF, or vcfs maps each PED ID to its own VCF.
+    "family": ("ped", "vcf", "vcfs", "config", "gene_intervals"),
 }
 
 SAMPLE_QC_FAIL = "fail"
@@ -513,6 +515,9 @@ def _supplementary_sections(
                     config=aneuploidy.AneuploidyConfig(**cfg),
                     baseline=_json(manifest, block.get("baseline"), "baseline"),
                 )
+            elif name == "family":
+                sections.append(_family_section(manifest, block))
+                continue
             else:
                 cfg = _json(manifest, block.get("config"), "config")
                 if not isinstance(cfg, dict):
@@ -531,6 +536,43 @@ def _supplementary_sections(
         except ENGINE_ERRORS as exc:
             problems.append(f"{name}:engine_refused:{type(exc).__name__}:{exc}")
     return sections, problems
+
+
+def _family_section(manifest: Mapping[str, Any], block: Mapping[str, Any]) -> Dict[str, Any]:
+    """Trio/family observations (engines/family). Observations only: nothing here is applied to ACMG classification."""
+    from engines.family import analyse_family
+
+    ped = _path(manifest, block.get("ped"))
+    cfg = _json(manifest, block.get("config"), "config")
+    if ped is None:
+        raise LayerUnavailable(["ped_missing"])
+    if not isinstance(cfg, dict):
+        raise LayerUnavailable(["config_missing"])
+    vcf_paths: Any
+    if block.get("vcfs") is not None:
+        if block.get("vcf") is not None or not isinstance(block["vcfs"], dict):
+            raise LayerUnavailable(["vcf_and_vcfs_are_exclusive_and_vcfs_must_map_ped_ids"])
+        vcf_paths = {}
+        for pid, rel in block["vcfs"].items():
+            resolved = _path(manifest, rel)
+            if resolved is None:
+                raise LayerUnavailable([f"vcf_missing:{pid}"])
+            vcf_paths[str(pid)] = resolved
+    else:
+        vcf_paths = _path(manifest, block.get("vcf"))
+        if vcf_paths is None:
+            raise LayerUnavailable(["vcf_missing"])
+    sv = (manifest.get("layers") or {}).get("small_variant") or {}
+    section: Dict[str, Any] = analyse_family(
+        ped_path=ped,
+        proband_id=manifest["sample_id"],
+        vcf_paths=vcf_paths,
+        assembly=manifest["assembly"],
+        config=cfg,
+        gene_intervals_path=_path(manifest, block.get("gene_intervals")),
+        results_json_path=_path(manifest, sv.get("results")),
+    )
+    return section
 
 
 # ── the run ────────────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -108,6 +108,19 @@ COMPLETION_STATUSES: Tuple[str, ...] = (COMPLETION_COMPLETED, COMPLETION_FAILED,
 # ── provenance (same values as geper/pipeline/provenance.py VersionStatus) ──────────────────────────────────────────────────
 PROVENANCE_STATUSES: Tuple[str, ...] = ("not_consulted", "unknown", "timestamp_only", "hash_only", "version_known")
 
+# ── implementation / validation status (the registry's two axes; stamped into every document) ───────────────────────────
+IMPLEMENTED = "implemented"
+PARTIALLY_IMPLEMENTED = "partially_implemented"
+MISSING = "missing"
+IMPLEMENTATION_STATES: Tuple[str, ...] = (IMPLEMENTED, PARTIALLY_IMPLEMENTED, MISSING)
+NOT_VALIDATED = "not_validated"
+TECHNICALLY_TESTED = (
+    "technically_tested"  # engineering tests exist and run in CI; says nothing about correctness for patients
+)
+ANALYTICALLY_VALIDATED = "analytically_validated"
+CLINICALLY_VALIDATED = "clinically_validated"
+VALIDATION_STATES: Tuple[str, ...] = (NOT_VALIDATED, TECHNICALLY_TESTED, ANALYTICALLY_VALIDATED, CLINICALLY_VALIDATED)
+
 SCOPE_KINDS: Tuple[str, ...] = ("genome", "chromosome", "region", "gene", "locus", "transcript")
 ASSEMBLIES: Tuple[str, ...] = ("GRCh37", "GRCh38")
 
@@ -238,7 +251,9 @@ def small_variant_section_state(
 # ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 
 
-def not_tested_document(analysis_type: str, *, sample_id: str, run_id: str, reason: str) -> Dict[str, Any]:
+def not_tested_document(
+    analysis_type: str, *, sample_id: str, run_id: str, reason: str, validation_status: Mapping[str, Any]
+) -> Dict[str, Any]:
     """The document for a layer whose assay was not performed: says so, and carries nothing else."""
     return build_document(
         analysis_type=analysis_type,
@@ -246,6 +261,7 @@ def not_tested_document(analysis_type: str, *, sample_id: str, run_id: str, reas
         not_tested_reason=reason,
         sample_id=sample_id,
         run_id=run_id,
+        validation_status=validation_status,
     )
 
 
@@ -255,8 +271,11 @@ def build_document(
     performed: bool,
     sample_id: str,
     run_id: str,
+    validation_status: Mapping[str, Any],
+    analysis_id: Optional[str] = None,
     engine: Optional[Mapping[str, Any]] = None,
     assembly: Optional[str] = None,
+    reference: Optional[Mapping[str, Any]] = None,
     inputs: Sequence[Mapping[str, Any]] = (),
     completion: Optional[Mapping[str, Any]] = None,
     qc: Optional[Mapping[str, Any]] = None,
@@ -278,10 +297,13 @@ def build_document(
         "analysis_type": analysis_type,
         "performed": performed,
         "not_tested_reason": not_tested_reason,
+        "analysis_id": analysis_id if analysis_id is not None else f"{run_id}:{analysis_type}",
         "sample_id": sample_id,
         "run_id": run_id,
+        "validation_status": copy.deepcopy(dict(validation_status)),
         "engine": copy.deepcopy(dict(engine)) if engine is not None else None,
         "assembly": assembly,
+        "reference": copy.deepcopy(dict(reference)) if reference is not None else None,
         "inputs": copy.deepcopy([dict(i) for i in inputs]),
         "completion": copy.deepcopy(dict(completion))
         if completion is not None
@@ -344,9 +366,16 @@ def validate_document(document: Any) -> List[str]:
         out.append("analysis_type_unknown")
     if not isinstance(d.get("performed"), bool):
         out.append("performed_not_boolean")
-    for key in ("sample_id", "run_id"):
+    for key in ("analysis_id", "sample_id", "run_id"):
         if not _nonempty_str(d.get(key)):
             out.append(f"{key}_missing")
+    vs = d.get("validation_status")
+    if (
+        not isinstance(vs, Mapping)
+        or vs.get("implementation_state") not in IMPLEMENTATION_STATES
+        or vs.get("validation_state") not in VALIDATION_STATES
+    ):
+        out.append("validation_status_invalid")
     for key in ("inputs", "analysed_scope", "unanalysed_scope", "findings", "provenance", "limitations"):
         if not isinstance(d.get(key), list):
             out.append(f"{key}_not_a_list")
@@ -365,6 +394,14 @@ def validate_document(document: Any) -> List[str]:
             out.append("engine_identity_missing")
         if d.get("assembly") not in ASSEMBLIES:
             out.append("assembly_unsupported")
+        ref = d.get("reference")
+        if not isinstance(ref, Mapping) or not _nonempty_str(ref.get("name")) or not _nonempty_str(ref.get("version")):
+            out.append("reference_genome_missing")
+        else:
+            if ref.get("assembly") is not None and ref.get("assembly") != d.get("assembly"):
+                out.append("reference_assembly_contradicts_assembly")
+            if ref.get("fasta_sha256") is not None and not _is_sha256(ref.get("fasta_sha256")):
+                out.append("reference_fasta_sha256_invalid")
 
     for i, inp in enumerate(d.get("inputs") or []):
         if not isinstance(inp, Mapping) or not _nonempty_str(inp.get("role")) or not _nonempty_str(inp.get("name")):

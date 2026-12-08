@@ -5,25 +5,28 @@ axes apart, because collapsing them is how an unvalidated capability gets descri
 
   implementation_state   implemented | partially_implemented | missing
                          what code exists, with the components and the features that are and are not there
-  validation_state       not_validated | analytically_validated | clinically_validated
-                         what evidence exists that the code's output is CORRECT; engineering tests are not validation
+  validation_state       not_validated | technically_tested | analytically_validated | clinically_validated
+                         what evidence exists: technically_tested = engineering tests exist and CI runs them (it says
+                         nothing about correctness for patients); the two validated states need a validation study
 
-``status_label`` combines them into the four words a reader needs: ``clinically_validated`` only when the validation axis says
+``status_label`` combines them into the words a reader needs: ``clinically_validated`` only when the validation axis says
 so, otherwise the implementation state.
 
 How a row may change (enforced by shared/tests/test_analysis_registry.py)
-  * Every component and test path must exist in the repository.
-  * ``validation_state`` above ``not_validated`` requires ``validation_report`` naming an existing file under docs/validation/.
-    No such file exists today, so EVERY layer is ``not_validated``, including the small-variant pipeline: its clinical
-    validation (VALIDATION_READINESS_RUBRIC.md domain D1) is unscored. Its reports are drafts that require the human review
-    the product's intended use mandates; that is unchanged by this registry.
-  * ``clinically_validated`` requires ``implemented`` (a partial implementation cannot be clinically validated).
-  * A ``missing`` layer lists no components.
+  * Every component and test path must exist in the repository, under a tree the CI workflow runs.
+  * ``analytically_validated`` / ``clinically_validated`` require ``validation_report`` naming an existing file under
+    docs/validation/. No such file exists today, so NO layer is validated, including the small-variant pipeline (its
+    clinical validation, VALIDATION_READINESS_RUBRIC.md domain D1, is unscored).
+  * ``clinically_validated`` requires ``implemented``; a ``missing`` layer lists no components.
 
-What this registry does NOT do (yet)
-  Nothing imports it. It changes no report, no route and no pipeline behaviour. ``validated_for_clinical_reporting`` is the
-  gate a unified report will call (a later, separately approved phase); wiring it in today would mark every existing report
-  as unvalidated, which is accurate but is a product decision, not an engineering one (docs/GENOMIC_RESULT_FORMAT.md).
+Reporting gates (``presented_section_state``)
+  * Patient report: only layers ``validated_for_clinical_reporting``: clinically validated, or carrying a recorded
+    ``clinical_reporting_basis``. Only the existing small-variant pipeline has one: its intended use is a draft
+    classification that a qualified reviewer approves before release, which this registry records rather than changes.
+  * Clinician report: additionally, layers that are at least ``technically_tested``, shown as research use only.
+
+What this registry does NOT do
+  No pre-existing pipeline, report or route imports it; only new engine and unified-report code does.
 
 Pure stdlib; no I/O at import. ``python -m shared.analysis_registry`` prints the registry as JSON.
 """
@@ -36,16 +39,18 @@ from typing import Any, Dict, Optional, Tuple
 
 from shared import genomic_result as gr
 
-IMPLEMENTED = "implemented"
-PARTIALLY_IMPLEMENTED = "partially_implemented"
-MISSING = "missing"
-IMPLEMENTATION_STATES: Tuple[str, ...] = (IMPLEMENTED, PARTIALLY_IMPLEMENTED, MISSING)
+IMPLEMENTED = gr.IMPLEMENTED
+PARTIALLY_IMPLEMENTED = gr.PARTIALLY_IMPLEMENTED
+MISSING = gr.MISSING
+IMPLEMENTATION_STATES = gr.IMPLEMENTATION_STATES
 
-NOT_VALIDATED = "not_validated"
-ANALYTICALLY_VALIDATED = "analytically_validated"
-CLINICALLY_VALIDATED = "clinically_validated"
-VALIDATION_STATES: Tuple[str, ...] = (NOT_VALIDATED, ANALYTICALLY_VALIDATED, CLINICALLY_VALIDATED)
+NOT_VALIDATED = gr.NOT_VALIDATED
+TECHNICALLY_TESTED = gr.TECHNICALLY_TESTED
+ANALYTICALLY_VALIDATED = gr.ANALYTICALLY_VALIDATED
+CLINICALLY_VALIDATED = gr.CLINICALLY_VALIDATED
+VALIDATION_STATES = gr.VALIDATION_STATES
 
+REGISTRY_SCHEMA = "geper-analysis-registry/1"
 VALIDATION_REPORT_DIR = "docs/validation/"
 AUDIT = "docs/GENOMIC_EXPANSION_AUDIT.md"
 
@@ -82,6 +87,9 @@ class AnalysisCapability:
     limitations: Tuple[str, ...]
     tests: Tuple[str, ...]  # repository-relative engineering tests (not validation)
     audit_reference: str
+    # Why results of a layer that is NOT clinically validated may still reach a clinical report: only the existing
+    # small-variant pipeline has one (its intended use: draft classification for mandatory human review). None otherwise.
+    clinical_reporting_basis: Optional[str] = None
 
     @property
     def status_label(self) -> str:
@@ -105,7 +113,7 @@ REGISTRY: Dict[str, AnalysisCapability] = {
         analysis_type=gr.SMALL_VARIANT,
         title="Small variants (SNV, indel, MNV) with ACMG/AMP interpretation",
         implementation_state=IMPLEMENTED,
-        validation_state=NOT_VALIDATED,
+        validation_state=TECHNICALLY_TESTED,
         validation_report=None,
         supported_assemblies=("GRCh37", "GRCh38"),
         input_requirements=(
@@ -169,12 +177,16 @@ REGISTRY: Dict[str, AnalysisCapability] = {
             "kim_pipeline/tests/test_pipeline_variant_calling.py",
         ),
         audit_reference=AUDIT + " section 1.1",
+        clinical_reporting_basis=(
+            "Existing intended use (GEPER_CLINICAL_PLATFORM_SPEC.md): a draft ACMG/AMP classification that a qualified "
+            "reviewer must approve before release. Clinical validation (VALIDATION_READINESS_RUBRIC.md D1) is outstanding."
+        ),
     ),
     gr.COPY_NUMBER_VARIANT: AnalysisCapability(
         analysis_type=gr.COPY_NUMBER_VARIANT,
         title="Copy-number variants",
         implementation_state=PARTIALLY_IMPLEMENTED,
-        validation_state=NOT_VALIDATED,
+        validation_state=TECHNICALLY_TESTED,
         validation_report=None,
         supported_assemblies=("GRCh37", "GRCh38"),
         input_requirements=(
@@ -223,7 +235,7 @@ REGISTRY: Dict[str, AnalysisCapability] = {
         analysis_type=gr.STRUCTURAL_VARIANT,
         title="Structural variants (deletions, duplications, inversions, insertions, breakends, translocations)",
         implementation_state=PARTIALLY_IMPLEMENTED,
-        validation_state=NOT_VALIDATED,
+        validation_state=TECHNICALLY_TESTED,
         validation_report=None,
         supported_assemblies=("GRCh37", "GRCh38"),
         input_requirements=(
@@ -269,7 +281,7 @@ REGISTRY: Dict[str, AnalysisCapability] = {
         analysis_type=gr.MITOCHONDRIAL,
         title="Mitochondrial DNA variants and heteroplasmy",
         implementation_state=PARTIALLY_IMPLEMENTED,
-        validation_state=NOT_VALIDATED,
+        validation_state=TECHNICALLY_TESTED,
         validation_report=None,
         supported_assemblies=("GRCh38",),
         input_requirements=(
@@ -376,39 +388,96 @@ def capability(analysis_type: str) -> AnalysisCapability:
     return REGISTRY[analysis_type]
 
 
+def validation_status(analysis_type: str) -> Dict[str, str]:
+    """The stamp every genomic-result document carries: the layer's two registry axes at the time it was produced."""
+    row = capability(analysis_type)
+    return {
+        "implementation_state": row.implementation_state,
+        "validation_state": row.validation_state,
+        "registry_schema": REGISTRY_SCHEMA,
+    }
+
+
+def build_result(**kwargs: Any) -> Dict[str, Any]:
+    """``genomic_result.build_document`` with ``validation_status`` stamped from this registry. Engines use this."""
+    return gr.build_document(validation_status=validation_status(kwargs["analysis_type"]), **kwargs)
+
+
+def not_tested_result(analysis_type: str, *, sample_id: str, run_id: str, reason: str) -> Dict[str, Any]:
+    return gr.not_tested_document(
+        analysis_type,
+        sample_id=sample_id,
+        run_id=run_id,
+        reason=reason,
+        validation_status=validation_status(analysis_type),
+    )
+
+
 def validated_for_clinical_reporting(analysis_type: str) -> Tuple[bool, str]:
-    """Whether results of this layer may be presented as clinical findings, and why. Unknown layers fail closed."""
+    """Whether results of this layer may appear as clinical findings (doctor report as findings; patient report after
+    release), and why. Clinically validated layers may; so may a layer with a recorded ``clinical_reporting_basis``
+    (only the existing small-variant pipeline). Unknown layers fail closed."""
+    row = REGISTRY.get(analysis_type)
+    if row is None:
+        return False, "unknown_analysis_type"
+    if row.implementation_state == MISSING:
+        return False, "not_implemented"
+    if row.validation_state == CLINICALLY_VALIDATED:
+        return True, CLINICALLY_VALIDATED
+    if row.clinical_reporting_basis:
+        return True, "existing_intended_use_pending_validation"
+    return False, "not_clinically_validated"
+
+
+def research_display_permitted(analysis_type: str) -> Tuple[bool, str]:
+    """Whether a clinician-facing report may SHOW this layer's findings under a 'not validated, research use only' banner:
+    the layer must exist and be at least technically tested. Never applies to the patient report."""
     row = REGISTRY.get(analysis_type)
     if row is None:
         return False, "unknown_analysis_type"
     if row.implementation_state == MISSING:
         return False, "not_implemented"
     if row.validation_state == NOT_VALIDATED:
-        return False, "not_validated"
+        return False, "not_technically_tested"
     return True, row.validation_state
 
 
-def presented_section_state(document: Dict[str, Any]) -> Tuple[str, Tuple[str, ...]]:
-    """The state a unified report may SHOW for one genomic-result document.
+AUDIENCE_CLINICIAN = "clinician"
+AUDIENCE_PATIENT = "patient"
 
-    ``not_tested`` is shown as such. Any other state of a layer that is not validated for clinical reporting is shown as
-    ``unavailable`` (its findings are not presented); an invalid document is ``unavailable`` too. Otherwise the derived state.
+
+def presented_section_state(document: Dict[str, Any], audience: str = AUDIENCE_PATIENT) -> Tuple[str, Tuple[str, ...]]:
+    """The state a report for ``audience`` may SHOW for one genomic-result document.
+
+    * invalid document -> ``unavailable``; ``not_tested`` -> ``not_tested``.
+    * patient: the derived state only for a layer ``validated_for_clinical_reporting``; otherwise ``unavailable``.
+      (Whether the report has been released by a clinician is checked by the report builder, not here.)
+    * clinician: as for the patient, and additionally the derived state of a ``research_display_permitted`` layer, with a
+      ``research_use_only`` reason the renderer must show as a banner.
+    The registry is read NOW, not the stamp inside the document (a stale stamp cannot widen what is shown).
     """
+    if audience not in (AUDIENCE_CLINICIAN, AUDIENCE_PATIENT):
+        raise ValueError(f"unknown audience {audience!r}")
     problems = gr.validate_document(document)
     if problems:
         return gr.STATE_UNAVAILABLE, ("invalid_document",) + tuple(problems)
     state = document["section_state"]
+    reasons = tuple(document["section_state_reasons"])
     if state == gr.STATE_NOT_TESTED:
-        return state, tuple(document["section_state_reasons"])
-    allowed, reason = validated_for_clinical_reporting(document["analysis_type"])
-    if not allowed:
-        return gr.STATE_UNAVAILABLE, (f"analysis_{reason}", f"derived_state:{state}")
-    return state, tuple(document["section_state_reasons"])
+        return state, reasons
+    allowed, why = validated_for_clinical_reporting(document["analysis_type"])
+    if allowed:
+        return state, reasons + (f"reporting_basis:{why}",)
+    if audience == AUDIENCE_CLINICIAN:
+        shown, level = research_display_permitted(document["analysis_type"])
+        if shown:
+            return state, reasons + ("research_use_only", f"validation_state:{level}")
+    return gr.STATE_UNAVAILABLE, (f"analysis_{why}", f"derived_state:{state}")
 
 
 def registry_document() -> Dict[str, Any]:
     return {
-        "schema_version": "geper-analysis-registry/1",
+        "schema_version": REGISTRY_SCHEMA,
         "result_schema_version": gr.SCHEMA_VERSION,
         "layers": [REGISTRY[t].to_dict() for t in gr.ANALYSIS_TYPES],
     }

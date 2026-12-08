@@ -13,6 +13,7 @@ import pytest
 from shared import genomic_result as gr
 
 SHA = "a" * 64
+VS = {"implementation_state": gr.PARTIALLY_IMPLEMENTED, "validation_state": gr.TECHNICALLY_TESTED}
 
 
 def _complete(**overrides: Any) -> Dict[str, Any]:
@@ -23,7 +24,9 @@ def _complete(**overrides: Any) -> Dict[str, Any]:
         sample_id="S1",
         run_id="R1",
         engine={"name": "test-engine", "version": "0.0.1", "ruleset_version": "test/1"},
+        validation_status=VS,
         assembly="GRCh38",
+        reference={"name": "GRCh38", "version": "GCA_000001405.15 no-alt analysis set", "assembly": "GRCh38"},
         inputs=[{"role": "calls", "name": "calls.vcf", "sha256": SHA, "size_bytes": 10}],
         completion={"status": gr.COMPLETION_COMPLETED, "attested_by": "caller_manifest"},
         qc={
@@ -99,14 +102,16 @@ class TestSectionStates:
         assert doc["section_state"] == gr.STATE_NEGATIVE
 
     def test_not_performed_is_not_tested_and_carries_nothing(self) -> None:
-        doc = gr.not_tested_document(gr.RNA, sample_id="S1", run_id="R1", reason="RNA sequencing not ordered")
+        doc = gr.not_tested_document(
+            gr.RNA, sample_id="S1", run_id="R1", reason="RNA sequencing not ordered", validation_status=VS
+        )
         assert doc["section_state"] == gr.STATE_NOT_TESTED
         assert doc["findings"] == [] and doc["inputs"] == []
         assert gr.validate_document(doc) == []
 
     def test_not_tested_requires_a_reason(self) -> None:
         with pytest.raises(ValueError, match="not_tested_reason_missing"):
-            gr.not_tested_document(gr.RNA, sample_id="S1", run_id="R1", reason="")
+            gr.not_tested_document(gr.RNA, sample_id="S1", run_id="R1", reason="", validation_status=VS)
 
 
 class TestMissingFactsNeverYieldNegative:
@@ -194,6 +199,18 @@ class TestValidation:
             ({"assembly": "hg19"}, "assembly_unsupported"),
             ({"assembly": None}, "assembly_unsupported"),
             ({"engine": None}, "engine_identity_missing"),
+            ({"reference": None}, "reference_genome_missing"),
+            ({"reference": {"name": "GRCh38", "version": ""}}, "reference_genome_missing"),
+            (
+                {"reference": {"name": "GRCh37", "version": "x", "assembly": "GRCh37"}},
+                "reference_assembly_contradicts_assembly",
+            ),
+            ({"reference": {"name": "GRCh38", "version": "x", "fasta_sha256": "zz"}}, "reference_fasta_sha256_invalid"),
+            (
+                {"validation_status": {"implementation_state": "done", "validation_state": "x"}},
+                "validation_status_invalid",
+            ),
+            ({"analysis_id": ""}, "analysis_id_missing"),
             ({"sample_id": " "}, "sample_id_missing"),
             ({"inputs": [{"role": "calls", "name": "x.vcf", "sha256": "abc"}]}, "inputs[0]:sha256_invalid"),
             ({"completion": {"status": gr.COMPLETION_COMPLETED}}, "completion_attestation_source_missing"),

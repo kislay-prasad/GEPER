@@ -12,11 +12,13 @@ Structured QA cycle over the GEPER backend: clinical platform (API + PostgreSQL)
 | Automated tests run | ≈ 15,150 (≈ 250 new in `qa/`, the rest the repository's own suites) |
 | Product-test failures | 0, except 17 known errors in the protected C3 test (QA-BUG-005) |
 | High-severity defects | **None found** |
-| Open defects | QA-BUG-001 future DOB accepted · QA-BUG-002 duplicate patients · QA-FINDING-003 audit log rewritable by table owner · QA-BUG-005 C3 end-to-end gate red |
+| Open defects | QA-BUG-001 future DOB accepted · QA-BUG-002 duplicate patients · QA-FINDING-003 audit log rewritable by table owner · QA-BUG-005 C3 end-to-end gate red · QA-BUG-010 failed QC can be reversed |
 | Held under test | authentication & MFA, role gating, hospital-to-hospital isolation, injection resistance, QC gate, "VUS is never negative", report integrity hash, backup→restore, no PHI in logs |
 
 ### ⚠ What was NOT tested (read this)
-**No true end-to-end run was performed.** Each layer was tested separately; one sample was never driven through *FASTQ → alignment → variant calling → annotation/AI → ACMG → report → approval → release → portal*. Blocked here by: no freebayes, no model weights/GPU, network to ClinVar/gnomAD blocked, no HTTP route that creates a report, and the repo's own real-engine test (C3) being red. Also not done: AI-model RAM/GPU profiling, high-load/soak tests, live kill-and-resume, human review of final PDFs. These need a staging stack with the real tools.
+**Partial end-to-end run added (later pass):** (a) HTTP clinical workflow test `qa/clinical_api/test_qa_e2e_workflow.py` passes (found QA-BUG-010); (b) the real engine ran on `geper/test_data/nuclear_test.vcf` (5 variants, exit 0, 36-page draft PDF; BRCA1/TP53 Pathogenic + Likely Benign, PRNP VUS; QC UNRESOLVED; Enformer/Borzoi/AlphaMissense/MMSplice/SpliceBERT skipped, `--ai-only`, network blocked, CPU). geper.in and `site/` are static, with no upload UI. Still **no full FASTQ → report → release run**.
+
+**Original statement: no true end-to-end run was performed in the first pass.** Each layer was tested separately; one sample was never driven through *FASTQ → alignment → variant calling → annotation/AI → ACMG → report → approval → release → portal*. Blocked here by: no freebayes, no model weights/GPU, network to ClinVar/gnomAD blocked, no HTTP route that creates a report, and the repo's own real-engine test (C3) being red. Also not done: AI-model RAM/GPU profiling, high-load/soak tests, live kill-and-resume, human review of final PDFs. These need a staging stack with the real tools.
 
 ## The four deliverables
 | # | Deliverable | File |

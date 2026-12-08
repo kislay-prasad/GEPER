@@ -51,3 +51,15 @@
 * A first full clinical run was cut off at 91 % by my own 50-minute `timeout`; it was re-run in three database shards with no timeout and these are the numbers above.
 * One QA run briefly shared a scratch database with another suite, which produced spurious failures; that run was discarded and repeated alone (all clean).
 * Timings are in-process on one 4-vCPU box — baselines, not capacity.
+
+
+## Addendum: end-to-end pass
+
+| Run | Result |
+|---|---|
+| HTTP clinical workflow (`qa/clinical_api/test_qa_e2e_workflow.py`): admin test, patient, consent, order, sample, QC, role and cross-hospital refusals | passed; found **QA-BUG-010** (failed QC flipped to passed, 204, audited) |
+| Real engine, `nuclear_test.vcf`, `--ai-only --max-variants 5`, network blocked, CPU | exit 0, status complete, 5 variants, 36-page draft PDF; BRCA1/TP53 Pathogenic and Likely Benign, PRNP VUS; QC UNRESOLVED; model plugins skipped |
+| Repo e2e tests (bridge, geper/api) | 70 passed |
+| geper.in / `site/` | static marketing site, no upload or app; no FASTQ/VCF website test possible |
+
+Not done: FASTQ alignment and variant calling (no freebayes), model weights/GPU, live ClinVar/gnomAD, human review of the PDF.

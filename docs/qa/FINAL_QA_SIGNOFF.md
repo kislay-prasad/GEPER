@@ -25,6 +25,7 @@
 | 1 | QA-BUG-001 future date of birth accepted | data quality; trivial fix |
 | 2 | QA-BUG-002 duplicate patients not detected | wrong-record risk; needs a matching policy |
 | 3 | QA-BUG-005 C3 real-engine end-to-end gate is red (17 errors) | the only full real-engine + sign-off test cannot go green; fixture/rule decision needed (protected files) |
+| 3b | QA-BUG-010 failed QC can be reversed to passed with one call | require a reason and a second role, or block the reversal |
 | 4 | QA-FINDING-003 audit log rewritable by table owner | add immutability trigger / WORM export for evidentiary logging |
 | 5 | **Not exercised here:** real alignment + variant calling, real model inference, live evidence databases, GPU/RAM of models, long-running and high-load behaviour, live crash/resume | must be run on a staging stack with real tools, weights, network and GPU |
 | 6 | Human review of final PDF layout and wording | not done by QA |

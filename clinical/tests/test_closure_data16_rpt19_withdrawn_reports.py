@@ -321,6 +321,9 @@ class TestData16NoPortalRouteCanEmitAWithdrawnReportOrAnArtefact:
         "/portal/logout",
         "/portal/me/genome/chromosomes",
         "/portal/me/genome/chromosomes/{name}",
+        # INDIA-READINESS / DPDP s.11: counts and recipients only, never a report id or content. Covered by the withdrawal-adjacent
+        # routes read back in `test_the_serialised_responses_carry_no_finding_classification_variant_gene_text_hash_approver_or_reason`.
+        "/portal/me/data-summary",
     }
 
     def test_the_census_only_two_modules_serve_a_patient_session_and_every_route_is_one_this_file_covers(self):
@@ -901,7 +904,7 @@ class TestRpt19TheNoticeIsFixedClearAndContainsNothingClinical:
                     )
         assert str(replacement) in responses[0].text, "positive control: the valid replacement is listed as a report"
         # the other withdrawal-adjacent routes carry nothing of it either
-        for path in ("/portal/me/trends", "/portal/me/tests", "/portal/me"):
+        for path in ("/portal/me/trends", "/portal/me/tests", "/portal/me", "/portal/me/data-summary"):
             _assert_no_clinical_content(_get(client, cookie, path).content, *forbidden_values[:-1])
         dao_session = dao.patient_login(org["first_email"], org["org_id"], PASSWORD)
         item = dao.get_my_released_report(dao_session, run["report_id"])

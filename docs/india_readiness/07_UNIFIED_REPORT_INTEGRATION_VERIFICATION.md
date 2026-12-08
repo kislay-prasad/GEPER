@@ -32,4 +32,23 @@ Merge the unified module only behind the release path: it renders from a release
 the platform itself, and every patient view writes a release event. Owner: Engineering. Clinical lead signs off the
 patient-facing wording.
 
-No code was changed for this item in this workstream, because the module lives on another, unmerged branch.
+## Render gate (follow-up): U-1 to U-4 closed on the platform side
+
+`DataAccess.get_report_render_gate(session, report_id)` and `GET /review/reports/{report_id}/render-gate` give every renderer ONE
+answer, read from the database and never from the caller:
+
+| Gap | Status | How |
+|---|---|---|
+| U-1 caller-supplied status | **IMPLEMENTED (platform side)** | `state` is `reports.state`; the gate takes nothing but the report id |
+| U-2 retraction | **IMPLEMENTED (platform side)** | the portal's own withdrawal predicate (`_PORTAL_REPORT_WITHDRAWN_SQL`: retraction, tombstones, no live portal release) |
+| U-3 consent withdrawal | **IMPLEMENTED (platform side)** | the Policy C consent predicate used by submission and review (`_CALLSET_CONSENT_OK_SQL`) |
+| U-4 amendments | **IMPLEMENTED (platform side)** | `superseded_by`: a released, live amendment of the report |
+| U-5 release events | **NOT STARTED** | a patient view must go through the portal, which already writes them; the unified module must not serve patients directly |
+| U-6 one renderer | **BLOCKED** on merging the unified module (PR #58) | that module must call the gate and refuse when `clinician_view` is `blocked`, mark `draft` output, and render patient sections only when `patient_view_allowed` |
+
+Decisions: `patient_view_allowed` only when released to the portal, not withdrawn, consent holds and not superseded;
+`clinician_view` is `final` under the same conditions, `draft` for an unreleased live report (must be marked "DRAFT, NOT FOR
+CLINICAL USE"), `blocked` otherwise. Tests: `clinical/tests/test_india_report_render_gate.py`.
+
+The unified module itself is still not merged. Its builder still accepts `review.status` from its caller; when it is merged, that
+parameter must be replaced by the gate's answer (U-1 is closed only for callers that use the gate).

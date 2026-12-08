@@ -18093,6 +18093,102 @@ class DataAccess:
         out.sort(key=lambda h: h["events"][0]["recorded_at"])
         return out
 
+    # ── INDIA-READINESS / unified report integration (docs/india_readiness/07_UNIFIED_REPORT_INTEGRATION_VERIFICATION.md, U-1..U-4) ──
+
+    REPORT_RENDER_GATE_ROLES = ("Orderer", "Interpreter", "Approver", "Administrator", "Auditor")
+
+    @auditable(
+        action="report_render_gate_read",
+        resource_type="report",
+        requires_session=True,
+        auditable=False,
+        reason="a status read: it returns the report's gate (state, withdrawal, consent, supersession) and no report content",
+    )
+    def get_report_render_gate(self, session: Session, report_id: uuid.UUID) -> dict[str, Any]:
+        """
+        THE ONE ANSWER A REPORT RENDERER MUST ASK FOR before it renders anything (the unified doctor/patient report, a PDF, a
+        portal page). Every input it decides on is READ FROM THE DATABASE here, never taken from the caller (U-1):
+
+          * `state`: `reports.state` (draft, under_review, approved, released, returned);
+          * `withdrawn`: the SAME predicate the patient portal uses (`_PORTAL_REPORT_WITHDRAWN_SQL`: a retraction, a tombstone on
+            the report, its interpretation or its VCF, or no live portal release) (U-2);
+          * `consent_holds`: the SAME Policy C predicate submission and review use (`_CALLSET_CONSENT_OK_SQL`) (U-3);
+          * `superseded_by`: a RELEASED, live amendment of this report, if any (U-4).
+
+        Decisions:
+          * `patient_view_allowed`: released, not withdrawn, consent holds, not superseded. The ONLY case a patient-facing section
+            may render.
+          * `clinician_view`: `final` under the same conditions; `draft` for a report not yet released and not withdrawn or
+            tombstoned (render it ONLY marked "DRAFT, NOT FOR CLINICAL USE"); `blocked` otherwise.
+          * `reasons`: every condition that failed, in words, for the renderer to show.
+
+        It does not render, release or write a release event. A patient view must still go through the portal, which writes the
+        release event and the audit row (U-5, U-6).
+        """
+        self._require_any_role(session, self.REPORT_RENDER_GATE_ROLES)
+        row = self._query_one(
+            "SELECT rep.id, rep.state, rep.approved_at, rep.tombstoned_at IS NOT NULL, "
+            " EXISTS (SELECT 1 FROM report_retractions rw WHERE rw.org_id = rep.org_id AND rw.report_id = rep.id), "
+            " EXISTS (SELECT 1 FROM release_events rl WHERE rl.org_id = rep.org_id AND rl.report_id = rep.id "
+            "         AND rl.consumer = 'patient_portal' AND rl.tombstoned_at IS NULL), "
+            " " + _PORTAL_REPORT_WITHDRAWN_SQL + ", "
+            " " + self._CALLSET_CONSENT_OK_SQL + ", "
+            " (SELECT amd.amendment_report_id FROM amendments amd "
+            "   JOIN reports nr ON nr.org_id = amd.org_id AND nr.id = amd.amendment_report_id "
+            "   WHERE amd.org_id = rep.org_id AND amd.original_report_id = rep.id AND nr.state = 'released' "
+            "   AND nr.tombstoned_at IS NULL ORDER BY amd.created_at DESC, amd.id DESC LIMIT 1), "
+            " o.order_id, o.patient_id, (i.tombstoned_at IS NOT NULL OR v.tombstoned_at IS NOT NULL) "
+            "FROM reports rep "
+            "JOIN interpretations i ON i.org_id = rep.org_id AND i.id = rep.interpretation_id "
+            "JOIN vcfs v ON v.org_id = i.org_id AND v.id = i.vcf_id "
+            "JOIN sequencing_runs r ON r.org_id = v.org_id AND r.id = v.sequencing_run_id "
+            "JOIN samples s ON s.org_id = r.org_id AND s.sample_id = r.sample_id "
+            "JOIN orders o ON o.org_id = s.org_id AND o.order_id = s.order_id "
+            "WHERE rep.org_id = %s AND rep.id = %s",
+            (session.org_id, report_id),
+        )
+        if row is None:
+            raise NotFoundError(f"Report {report_id} not found")
+        (rid, state, approved_at, report_tombstoned, retracted, released_to_portal, withdrawn_if_released, consent_holds,
+         superseded_by, order_id, patient_id, lineage_tombstoned) = row
+        released = state == "released"
+        withdrawn = bool(withdrawn_if_released) if released else bool(retracted or report_tombstoned or lineage_tombstoned)
+        reasons: list[str] = []
+        if not released:
+            reasons.append(f"The report is not released (state: {state}).")
+        if retracted:
+            reasons.append("The report was retracted.")
+        if report_tombstoned or lineage_tombstoned:
+            reasons.append("The report, its interpretation or its variant file was removed under the retention policy.")
+        if released and not released_to_portal:
+            reasons.append("The report has no live release to the patient portal.")
+        if not consent_holds:
+            reasons.append("The consent behind the order was withdrawn or does not cover it.")
+        if superseded_by is not None:
+            reasons.append("A released amendment supersedes this report.")
+        final_ok = released and not withdrawn and bool(consent_holds) and superseded_by is None
+        if final_ok:
+            clinician_view = "final"
+        elif not released and not withdrawn and state != "returned":
+            clinician_view = "draft"
+        else:
+            clinician_view = "blocked"
+        return {
+            "report_id": rid,
+            "order_id": order_id,
+            "patient_id": patient_id,
+            "state": state,
+            "approved_at": approved_at,
+            "released_to_patient_portal": bool(released_to_portal),
+            "withdrawn": withdrawn,
+            "consent_holds": bool(consent_holds),
+            "superseded_by": superseded_by,
+            "patient_view_allowed": final_ok,
+            "clinician_view": clinician_view,
+            "draft_marking_required": clinician_view == "draft",
+            "reasons": reasons,
+        }
+
     # ── D-07: reconciliation: detect missing or corrupted objects, orphans, and a store that disagrees with the record ──
 
     @auditable(

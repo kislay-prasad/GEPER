@@ -1303,3 +1303,23 @@ def reconcile_final_artifacts(
         )
     return JSONResponse(content=jsonable_encoder(findings))
 
+
+@router.get(
+    "/reports/{report_id}/render-gate",
+    summary="Whether a report may be rendered, for whom, and why not (read from the database, never from the caller)",
+    responses=_COMMON,
+)
+def get_report_render_gate(
+    report_id: str,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    """`DataAccess.get_report_render_gate`: what a renderer must ask before rendering any section. Returns no report content."""
+    target = _target(report_id)
+    try:
+        gate = dao.get_report_render_gate(session, target)
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    return JSONResponse(content=jsonable_encoder(gate))

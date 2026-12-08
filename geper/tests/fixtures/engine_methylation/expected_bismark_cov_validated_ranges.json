@@ -48,7 +48,7 @@
     "attested_by": "geper-methylation 0.1.0: call file read to end of file and every region of the region set evaluated",
     "status": "completed"
   },
-  "digest_sha256": "083b6a346b946c6ddb020425df0d41ded6ee331cb8db2b7887a8ad63cc62c2ac",
+  "digest_sha256": "cd37e47ce461b9caaa930facf0bed686c23541a4fdeab356b13b04e5324872b5",
   "engine": {
     "assay": "bisulfite_seq",
     "name": "geper-methylation",
@@ -337,8 +337,8 @@
     }
   ],
   "validation_status": {
-    "implementation_state": "missing",
+    "implementation_state": "partially_implemented",
     "registry_schema": "geper-analysis-registry/1",
-    "validation_state": "not_validated"
+    "validation_state": "technically_tested"
   }
 }

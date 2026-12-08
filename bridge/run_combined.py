@@ -90,6 +90,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Path to a text (one HPO ID per line) or JSON (list of HPO ID strings) file of patient-observed HPO terms for GEPER's PP4 rule.",
     )
+    p.add_argument(
+        "--lab-analysis-config",
+        default=None,
+        metavar="JSON",
+        help="Laboratory analysis configuration (geper-lab-analysis-config/1): which analysis layers are ordered and the "
+        "laboratory's thresholds for them. Without it only the small-variant layer is produced in the shared format.",
+    )
+    p.add_argument(
+        "--no-genomic-analysis",
+        action="store_true",
+        help="Skip stage 3 (the shared-format analysis layers under <geper-output-dir>/genomic_results/).",
+    )
     return p
 
 
@@ -119,6 +131,8 @@ def main() -> int:
             max_variants=args.max_variants,
             hpo_terms=args.hpo_terms,
             phenotype_file=args.phenotype_file,
+            lab_analysis_config=args.lab_analysis_config,
+            genomic_analysis=not args.no_genomic_analysis,
         )
     except BridgeError as exc:
         print(f"\nCombined pipeline FAILED: {exc}", file=sys.stderr)
@@ -129,6 +143,10 @@ def main() -> int:
     print(f"  Filtered VCF (Kim)  : {result.filtered_vcf_path}")
     print(f"  GEPER results JSON  : {result.geper_results_json}")
     print(f"  GEPER report (MD)   : {result.geper_report_md}")
+    if result.genomic_results_dir:
+        print(f"  Analysis layers     : {result.genomic_results_dir}")
+    elif result.genomic_results_error:
+        print(f"  Analysis layers     : NOT PRODUCED ({result.genomic_results_error})")
     return 0
 
 

@@ -216,3 +216,38 @@ def test_a_previous_attempts_directory_is_set_aside_not_stored(store, output_roo
     assert store.get_submission(sub.id).status == "complete"
     assert clinical.genomic_batches == [] and clinical.exceptions == []
     assert not (Path(output_root) / sub.id / GENOMIC_RESULTS_DIRNAME).exists()
+
+
+def test_the_real_workflow_bundle_is_readable_by_the_worker(tmp_path):
+    """Directory contract with engines/workflow.write_bundle: the layer documents are stored, the bundle's own files
+    (unified report, bundle manifest, sample-QC gate) are skipped, and the batch is NOT refused because of them."""
+    import json as _json
+
+    from engines import workflow as wf
+
+    fix = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "engine_small_variant"
+    for src, name in (
+        ("synthetic_geper_results.json", "results.json"),
+        ("synthetic_calls.vcf", "calls.vcf"),
+    ):
+        (tmp_path / name).write_bytes((fix / src).read_bytes())
+    (tmp_path / "qc_cfg.json").write_text(
+        _json.dumps({"metrics": {"snv_count": {"min": 1, "threshold_source": "SYNTHETIC test threshold"}}})
+    )
+    manifest = {
+        "schema_version": wf.MANIFEST_SCHEMA,
+        "sample_id": "SYNTH_S1",
+        "run_id": "R",
+        "assembly": "GRCh38",
+        "reference": {"name": "r", "version": "GRCh38"},
+        "ordered_layers": ["small_variant"],
+        "layers": {"small_variant": {"results": "results.json", "vcf": "calls.vcf"}},
+        "sample_qc": {"config": "qc_cfg.json"},
+    }
+    (tmp_path / "m.json").write_text(_json.dumps(manifest))
+    out = tmp_path / "genomic_results"
+    assert wf.main(["--manifest", str(tmp_path / "m.json"), "--out", str(out)]) == 0
+    assert {"unified_report.json", "bundle_manifest.json", "sample_qc.json"} <= {p.name for p in out.iterdir()}
+    documents, problems = InterpretationWorker._read_genomic_result_documents(str(out))
+    assert problems == []
+    assert sorted(d["analysis_type"] for d in documents) == sorted(gr.ANALYSIS_TYPES)

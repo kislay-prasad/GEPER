@@ -58,7 +58,7 @@ FASTQ ─► QC ─► alignment ─► calling ─► [genomic extensions] ─�
 | Engines to shared documents | IMPLEMENTED | `geper/engines/workflow.py` called by `bridge/combined_pipeline.run_genomic_analysis` (stage 3, `bridge/genomic_analysis.py`) | Only small_variant is ordered unless a laboratory analysis configuration (`--lab-analysis-config`) supplies engine settings; CNV/SV, repeat, RNA and methylation have no production caller input yet |
 | Registry gates | IMPLEMENTED | `shared/analysis_registry.py` | — |
 | BIJ explainer, unified report | IMPLEMENTED BUT NOT INTEGRATED | `geper/report/bij_explainer.py`, `unified_report.py` | No PDF; the clinical renderer subprocess cannot import `shared/` |
-| Clinical storage of layer documents | Being built (migration 0026) | — | Previously MISSING. No table held one document per sample, run and layer. |
+| Clinical storage of layer documents | IMPLEMENTED; REQUIRES VALIDATION | `clinical/migrations/0026_genomic_result_documents.sql`, `clinical/genomic_results.py`, worker hook `_store_genomic_results`, `GET /clinic/patients/{id}/genome/results[/{type}]` | The web submission worker runs `geper/main.py` directly, not the bridge, so nothing on that path writes `genomic_results/` yet; only a bridge run does. Validation state is producer-stamped; no retention or erasure design |
 | Clinician view of layers | Being built | — | Only the CNV/SV chromosome map exists today |
 | Patient view | MISSING (by policy) | Portal serves release metadata only | Must reuse the database release predicate, never a status supplied by the caller |
 | Human review and release | IMPLEMENTED (small variants) | `clinical/data_access.py` approve and release gates | Layer documents are not covered by `content_hash`, so approval does not seal them yet |
@@ -169,7 +169,7 @@ Foundational work comes first: it unblocks several downstream analyses at once.
 | M1 | Workflow runner and analysis manifest | Every engine in production | **Done** (`engines/workflow.py`) |
 | M2 | Sample-QC engine (sex, contamination, identity, relatedness, Ti/Tv) and its gate in the unified report | Clinical safety for every layer; trio analysis | **Done** (not validated); per-case inputs through the bridge outstanding |
 | M3 | Kim genomic-extensions stage (chrM pileup, idxstats, bcftools stats) | Mitochondrial, aneuploidy, sample-QC inputs in production | **Done** (not validated) |
-| M4 | Clinical storage of layer documents (migration 0026) and clinician read API | Layers visible to clinicians, tenant-isolated | Being built |
+| M4 | Clinical storage of layer documents (migration 0026) and clinician read API | Layers visible to clinicians, tenant-isolated | **Done** (not validated); worker path does not yet produce documents |
 | M5 | Family / phase engine (de novo, compound heterozygosity, Mendelian checks) | PS2/PM6/PM3/BP2 *evidence for reviewers* | **Done** as a workflow supplementary analysis; bridge does not yet accept per-case PED/parental VCFs |
 | M6 | Bridge wiring: kim extensions → analysis manifest → runner → `genomic_results/` → worker storage | End-to-end integration | Bridge → runner → `genomic_results/` **done**; worker storage with M4 |
 | M7 | Layer documents covered by approval (`content_hash` version 2) and a unified-report PDF through the renderer | Sealed multi-layer reports | Next |

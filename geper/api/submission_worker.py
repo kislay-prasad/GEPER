@@ -127,6 +127,10 @@ RECORD_PENDING_FILENAME = "record_pending.json"
 # stored with clinical.data_access.DataAccess.record_genomic_result_documents right after the run is recorded; when it does not,
 # nothing happens (every run before the runner existed). See _store_genomic_results.
 GENOMIC_RESULTS_DIRNAME = "genomic_results"
+# Files the analysis workflow (geper/engines/workflow.py write_bundle) writes next to the layer documents. They are not layer
+# documents (the unified report, the checksummed bundle manifest and the sample-QC gate have no storage table yet) and are
+# skipped by name; any OTHER file that is not named after a layer still refuses the whole batch.
+_GENOMIC_BUNDLE_FILES = frozenset({"unified_report.json", "bundle_manifest.json", "sample_qc.json"})
 # The largest layer document read from disk (migration 0026's CHECK on the stored document is the same 32 MiB).
 _GENOMIC_RESULT_MAX_FILE_BYTES = 32 * 1024 * 1024
 
@@ -1034,7 +1038,7 @@ class InterpretationWorker:
 
         documents, problems = [], []
         for name in sorted(os.listdir(directory)):
-            if not name.endswith(".json"):
+            if not name.endswith(".json") or name in _GENOMIC_BUNDLE_FILES:
                 continue
             layer = name[: -len(".json")]
             path = os.path.join(directory, name)

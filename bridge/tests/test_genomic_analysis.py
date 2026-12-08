@@ -153,7 +153,8 @@ def test_artifact_path_escaping_the_extensions_directory_is_refused(tmp_path: Pa
 # --- manifest assembly ----------------------------------------------------------------------------------------------
 
 
-def _build(tmp_path: Path, lab: Any, work: Path) -> Any:
+def _build(tmp_path: Path, lab: Any, work: Path, case: Any = None) -> Any:
+    tmp_path.mkdir(parents=True, exist_ok=True)
     results = tmp_path / "geper_results.json"
     results.write_text("{}", encoding="utf-8")
     vcf = tmp_path / "in.vcf"
@@ -169,6 +170,7 @@ def _build(tmp_path: Path, lab: Any, work: Path) -> Any:
         caller_manifest=None,
         kim_work_dir=str(work),
         lab_config=lab,
+        case_inputs=case,
     )
 
 
@@ -317,3 +319,103 @@ def test_sample_qc_config_is_computed_from_geper_vcf_and_kim_idxstats(tmp_path: 
 def test_malformed_sample_qc_lab_block_is_refused(tmp_path: Path, block: Dict[str, Any]) -> None:
     with pytest.raises(ga.LabConfigError):
         ga.load_lab_config(_lab_config(tmp_path, {"sample_qc": block}))
+
+
+# ── per-case inputs ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def _case_file(tmp_path: Path, body: Dict[str, Any]) -> str:
+    path = tmp_path / "case" / "case.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(body), encoding="utf-8")
+    return str(path)
+
+
+def test_case_inputs_resolve_relative_to_the_case_file_and_must_exist(tmp_path: Path) -> None:
+    (tmp_path / "case").mkdir()
+    (tmp_path / "case" / "s.idxstats").write_text("chr1\t1\t1\t0\n", encoding="utf-8")
+    case = ga.load_case_inputs(
+        _case_file(
+            tmp_path, {"declared_sex": "unknown", "files": {"idxstats": "s.idxstats"}, "ordered_layers": ["rna"]}
+        )
+    )
+    assert case["declared_sex"] is None  # "unknown" and absent both mean not recorded
+    assert case["files"]["idxstats"] == str((tmp_path / "case" / "s.idxstats").resolve())
+    assert case["ordered_layers"] == ["rna"]
+    with pytest.raises(ga.CaseInputError, match="file not found"):
+        ga.load_case_inputs(_case_file(tmp_path, {"files": {"ped": "absent.ped"}}))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"nope": 1},
+        {"ordered_layers": ["telepathy"]},
+        {"declared_sex": "x"},
+        {"files": {"idxstats": "s.vcf"}},
+        {"files": {"family_vcf": "j.vcf"}, "parent_vcfs": {"P": "p.vcf"}},
+    ],
+)
+def test_malformed_case_inputs_are_refused(tmp_path: Path, body: Dict[str, Any]) -> None:
+    (tmp_path / "case").mkdir()
+    for n in ("s.vcf", "j.vcf", "p.vcf"):
+        (tmp_path / "case" / n).write_text("x", encoding="utf-8")
+    with pytest.raises(ga.CaseInputError):
+        ga.load_case_inputs(_case_file(tmp_path, body))
+
+
+def test_case_inputs_feed_the_manifest_family_sample_qc_and_orders(tmp_path: Path) -> None:
+    case_dir = tmp_path / "case"
+    case_dir.mkdir()
+    for n in ("trio.ped", "dad.vcf", "mom.vcf", "s.idxstats", "fp.json"):
+        (case_dir / n).write_text("x", encoding="utf-8")
+    case = ga.load_case_inputs(
+        _case_file(
+            tmp_path,
+            {
+                "ordered_layers": ["small_variant", "rna"],
+                "declared_sex": "female",
+                "files": {"ped": "trio.ped", "idxstats": "s.idxstats", "expected_fingerprint": "fp.json"},
+                "parent_vcfs": {"DAD": "dad.vcf", "MOM": "mom.vcf"},
+            },
+        )
+    )
+    lab = ga.load_lab_config(
+        _lab_config(
+            tmp_path,
+            {
+                "supplementary": {
+                    "family": {"config": "fam.json"},
+                    "aneuploidy": {"config": "a.json", "assay_type": "wgs"},
+                },
+                "sample_qc": {"config": "qc.json"},
+            },
+        )
+    )
+    manifest, problems = _build(tmp_path / "w", lab, tmp_path / "no_kim", case=case)
+    assert manifest["ordered_layers"] == ["small_variant", "rna"]  # the case's order overrides the laboratory default
+    fam = manifest["supplementary"]["family"]
+    assert fam["ped"].endswith("trio.ped") and set(fam["vcfs"]) == {SAMPLE, "DAD", "MOM"}
+    assert manifest["supplementary"]["aneuploidy"]["idxstats"].endswith("s.idxstats")  # case file when Kim has none
+    qc = manifest["sample_qc"]
+    assert (
+        qc["declared_sex"] == "female"
+        and qc["ped"].endswith("trio.ped")
+        and qc["expected_fingerprint"].endswith("fp.json")
+    )
+    assert "rna:no_production_input_source" in problems
+
+
+def test_family_without_a_pedigree_or_any_parental_file_is_a_problem_not_a_section(tmp_path: Path) -> None:
+    lab = ga.load_lab_config(_lab_config(tmp_path, {"supplementary": {"family": {"config": "fam.json"}}}))
+    manifest, problems = _build(tmp_path / "a", lab, tmp_path / "none")
+    assert "family" not in manifest["supplementary"] and "family:ped_not_supplied" in problems
+    (tmp_path / "ped.ped").write_text("x", encoding="utf-8")
+    case = {
+        "ordered_layers": None,
+        "declared_sex": None,
+        "files": {"ped": str(tmp_path / "ped.ped")},
+        "parent_vcfs": {},
+    }
+    manifest, problems = _build(tmp_path / "b", lab, tmp_path / "none", case=case)
+    assert "family" not in manifest["supplementary"] and "family:no_parental_or_joint_vcf" in problems

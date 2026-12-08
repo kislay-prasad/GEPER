@@ -1015,6 +1015,7 @@ class InterpretationWorker:
 
         # Migration 0026: the run is recorded; store its analysis-layer documents, if the run left any. Never raises: a failure
         # here leaves the small-variant record (already committed) untouched and is reported on the order instead.
+        self._run_analysis_workflow(submission, link, output_dir, results_path)
         self._store_genomic_results(submission, link, output_dir, recorded.sequencing_run_id)
 
         try:
@@ -1062,6 +1063,41 @@ class InterpretationWorker:
                 continue
             documents.append(document)
         return documents, problems
+
+    def _run_analysis_workflow(self, submission, link: "_ClinicalLink", output_dir: str, results_path) -> None:
+        """
+        Run the analysis workflow (api/analysis_workflow_step.py) for a run that has just been recorded, so its layer documents are
+        in `<output>/genomic_results/` for `_store_genomic_results`. Never raises. If the step could not produce its documents,
+        nothing is stored and the order gets an exception (the same reason code as an unstored batch); a layer that was ordered but
+        could not run is already `unavailable` inside its own document, never absent and never negative.
+        """
+        from .analysis_workflow_step import run_step
+
+        if not results_path or not os.path.isfile(results_path):
+            return
+        geper_root = os.path.dirname(os.path.abspath(self.geper_main_path))
+        step = run_step(submission=submission, output_dir=output_dir, results_path=results_path, geper_root=geper_root)
+        if step.problems:
+            logger.warning(f"[{submission.id}] analysis workflow inputs: {'; '.join(step.problems)}")
+        if step.error is None:
+            return
+        message = (
+            "The run was recorded, but its analysis-layer results could not be produced "
+            f"({step.error}). None was stored; the small-variant record is unaffected."
+        )
+        logger.error(f"[{submission.id}] {message}")
+        if submission.order_id:
+            try:
+                record_failure_exception(
+                    self.data_access,
+                    link.session,
+                    submission_id=submission.id,
+                    order_id=submission.order_id,
+                    reason_code="bij_ai_error_other",
+                    error_message=message,
+                )
+            except Exception as record_exc:  # noqa: BLE001
+                logger.error(f"[{submission.id}] the order exception for the failed analysis step could not be written: {record_exc}")
 
     def _store_genomic_results(self, submission, link: "_ClinicalLink", output_dir: str, sequencing_run_id) -> None:
         """

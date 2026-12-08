@@ -71,10 +71,13 @@ def _document(layer):
     )
 
 
-def _run(store, output_root, vcf_file, clinical, monkeypatch, layer_files=None):
+def _run(store, output_root, vcf_file, clinical, monkeypatch, layer_files=None, workflow=False):
     """Process one submission whose engine run writes the results file and, if `layer_files` is given (name -> bytes or dict),
     a genomic_results/ directory DURING the run."""
     monkeypatch.setenv("GEPER_SUBMISSION_OUTPUT_ROOT", output_root)
+    # These tests plant the genomic_results/ directory themselves (the storage contract). The worker's own analysis-workflow step
+    # is switched off here so it does not write beside the planted files; it is covered by test_worker_analysis_workflow.py.
+    monkeypatch.setenv("GEPER_ANALYSIS_WORKFLOW_ENABLED", "1" if workflow else "0")
     worker = InterpretationWorker(store, clinical)
     sub = store.create_submission(
         org_id=ORG,
@@ -192,6 +195,7 @@ def test_a_previous_attempts_directory_is_set_aside_not_stored(store, output_roo
     """Documents the engine did not write in THIS run are not this run's: the stale-output rule covers genomic_results/."""
     clinical = GenomicFakeClinical()
     monkeypatch.setenv("GEPER_SUBMISSION_OUTPUT_ROOT", output_root)
+    monkeypatch.setenv("GEPER_ANALYSIS_WORKFLOW_ENABLED", "0")  # this test is about the stale directory, not the workflow step
     worker = InterpretationWorker(store, clinical)
     sub = store.create_submission(
         org_id=ORG,

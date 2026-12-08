@@ -131,6 +131,7 @@ SAMPLE_QC_KEYS: Tuple[str, ...] = (
     "expected_fingerprint",
     "ped",
     "related_vcfs",
+    "show_genetic_sex",
 )
 
 
@@ -204,7 +205,7 @@ def load_manifest(path: "str | os.PathLike[str]") -> Dict[str, Any]:
         if not isinstance(sample_qc, dict):
             raise ManifestError("sample_qc must be an object")
         if "document" in sample_qc:
-            if set(sample_qc) != {"document"}:
+            if not set(sample_qc) <= {"document", "show_genetic_sex"}:
                 raise ManifestError("sample_qc: 'document' cannot be combined with engine inputs")
         else:
             unknown = sorted(set(sample_qc) - set(SAMPLE_QC_KEYS))
@@ -637,6 +638,26 @@ def _computed_sample_qc(manifest: Mapping[str, Any], block: Mapping[str, Any]) -
     return doc
 
 
+GENETIC_SEX_WITHHELD = "genetic_sex:details_withheld_by_default(see the sample-QC document)"
+
+
+def report_gate(manifest: Mapping[str, Any], sample_qc: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """What the unified report may say about the sample-QC gate. Genetic sex is NOT displayed by default (owner ruling): the
+    blocking reasons of the genetic-sex metric name the declared and inferred sex, so they are replaced by a fixed sentence unless
+    the manifest's ``sample_qc.show_genetic_sex`` is true. The verdict and every other reason are unchanged, and the full document
+    (with the sex metric) is still written to the bundle for the laboratory."""
+    if sample_qc is None:
+        return None
+    gate = dict(sample_qc)
+    if (manifest.get("sample_qc") or {}).get("show_genetic_sex") is True:
+        return gate
+    gate["blocking_reasons"] = [
+        GENETIC_SEX_WITHHELD if str(r).startswith("genetic_sex:") or ":genetic_sex:" in str(r) else r
+        for r in (sample_qc.get("blocking_reasons") or [])
+    ]
+    return gate
+
+
 def _sample_qc(manifest: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     block = manifest.get("sample_qc")
     if not block:
@@ -680,7 +701,7 @@ def run_workflow(manifest: Mapping[str, Any]) -> Dict[str, Any]:
         list(documents.values()),
         sample_id=manifest["sample_id"],
         review=manifest.get("review"),
-        sample_qc=sample_qc,
+        sample_qc=report_gate(manifest, sample_qc),
     )
     return {
         "documents": documents,

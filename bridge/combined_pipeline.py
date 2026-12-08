@@ -655,6 +655,7 @@ def run_genomic_analysis(
     geper_root: Path,
     geper_python: Optional[str],
     lab_analysis_config: Optional[str],
+    case_inputs: Optional[str] = None,
 ) -> None:
     """Stage 3 (bridge/genomic_analysis.py): build the analysis manifest and run engines.workflow. Records, never raises:
     the small-variant report produced above is the established clinical output and must not be lost to this step."""
@@ -662,6 +663,7 @@ def run_genomic_analysis(
 
     try:
         lab = ga.load_lab_config(lab_analysis_config) if lab_analysis_config else None
+        case = ga.load_case_inputs(case_inputs) if case_inputs else None
         checkpoint = _read_kim_checkpoint(kim_output_dir, sample_id)
         run_id = str(checkpoint.get("run_id") or "")
         if not run_id:
@@ -682,6 +684,7 @@ def run_genomic_analysis(
             caller_manifest=caller_manifest,
             kim_work_dir=result.kim_work_dir,
             lab_config=lab,
+            case_inputs=case,
         )
         result.genomic_results_problems = problems
         out_root = Path(result.geper_output_dir)
@@ -696,7 +699,7 @@ def run_genomic_analysis(
         if proc.returncode != 0:
             raise BridgeError("genomic_analysis", f"analysis workflow exited with code {proc.returncode}")
         result.genomic_results_dir = str(out_dir)
-    except (BridgeError, ga.LabConfigError, OSError, ValueError) as exc:
+    except (BridgeError, ga.LabConfigError, ga.CaseInputError, OSError, ValueError) as exc:
         result.genomic_results_error = str(exc)
         logger.error("genomic analysis step failed; the small-variant report is unaffected: %s", exc)
 
@@ -725,6 +728,7 @@ def run_combined(
     phenotype_file: Optional[str] = None,
     negative_result_report: bool = False,
     lab_analysis_config: Optional[str] = None,
+    case_inputs: Optional[str] = None,
     genomic_analysis: bool = True,
 ) -> CombinedPipelineResult:
     """Run the complete FASTQ -> Clinical Report workflow:
@@ -836,6 +840,7 @@ def run_combined(
                 geper_root=geper_root,
                 geper_python=geper_python,
                 lab_analysis_config=_abs(lab_analysis_config),
+                case_inputs=_abs(case_inputs),
             )
 
     except BridgeError as exc:

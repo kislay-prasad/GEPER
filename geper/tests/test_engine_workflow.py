@@ -352,3 +352,25 @@ def test_malformed_sample_qc_block_is_refused(run_dir: Path, block: Dict[str, An
     (run_dir / "analysis_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(wf.ManifestError):
         wf.load_manifest(run_dir / "analysis_manifest.json")
+
+
+_SEX_REASON = "genetic_sex:sex_mismatch:declared=female:inferred=XY-consistent:possible_sample_swap"
+
+
+def test_genetic_sex_is_not_displayed_by_default(run_dir: Path) -> None:
+    from report.unified_report import render_clinician_markdown, render_patient_markdown
+
+    qc = _write(
+        run_dir / "qc_sex.json",
+        {"sample_id": SAMPLE, "verdict": "fail", "blocking_reasons": [_SEX_REASON, "contamination:too_high"]},
+    )
+    result = _run(run_dir, sample_qc={"document": qc})
+    reasons = result["unified_report"]["sample_qc"]["blocking_reasons"]
+    assert result["unified_report"]["sample_qc"]["verdict"] == "fail"  # the gate still blocks
+    assert reasons == [wf.GENETIC_SEX_WITHHELD, "contamination:too_high"]
+    text = render_clinician_markdown(result["unified_report"]) + render_patient_markdown(result["unified_report"])
+    assert "XY" not in text and "declared=female" not in text
+    # the laboratory's own copy is untouched
+    assert result["sample_qc"]["blocking_reasons"][0] == _SEX_REASON
+    shown = _run(run_dir, sample_qc={"document": qc, "show_genetic_sex": True})
+    assert shown["unified_report"]["sample_qc"]["blocking_reasons"][0] == _SEX_REASON

@@ -35,7 +35,7 @@ import hashlib
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +51,8 @@ _LAB_SUPPLEMENTARY_KEYS = {
     "aneuploidy": ("config", "assay_type", "baseline"),
     "roh": ("config", "assay_type"),
     "mosaicism": ("config", "caller_config"),
+    # Thresholds for the family engine come from the laboratory; the pedigree and the parents' files are per case.
+    "family": ("config", "gene_intervals"),
 }
 
 
@@ -123,6 +125,133 @@ def load_lab_config(path: str) -> Dict[str, Any]:
     return {"ordered_layers": list(ordered), "layers": layers, "supplementary": supplementary, "sample_qc": sample_qc}
 
 
+# ── per-case inputs ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+CASE_ORDERABLE_LAYERS = (
+    "small_variant",
+    "copy_number_variant",
+    "structural_variant",
+    "mitochondrial",
+    "repeat_expansion",
+    "rna",
+    "methylation",
+)
+# role -> accepted file suffixes. Everything else about a case (thresholds, references, callers) is the laboratory's.
+CASE_FILE_SUFFIXES: Dict[str, Tuple[str, ...]] = {
+    "chrm_mpileup": (".mpileup", ".pileup", ".txt"),
+    "idxstats": (".idxstats", ".tsv", ".txt"),
+    "ped": (".ped",),
+    "family_vcf": (".vcf", ".vcf.gz"),
+    "expected_fingerprint": (".json", ".tsv", ".txt"),
+}
+CASE_VCF_SUFFIXES = (".vcf", ".vcf.gz")
+CASE_DECLARED_SEX = ("female", "male", "unknown")
+_CASE_KEYS = {"ordered_layers", "declared_sex", "files", "parent_vcfs"}
+MAX_PARENT_VCFS = 16
+
+
+class CaseInputError(ValueError):
+    """A per-case input that is malformed or names a file the resolver refuses. The submission is not accepted with it."""
+
+
+def normalize_case_inputs(raw: Any, resolve: Callable[[str, Tuple[str, ...]], str]) -> Dict[str, Any]:
+    """Check one case's analysis inputs and resolve every file through ``resolve(path, allowed_suffixes) -> absolute path``.
+
+    ``raw``::
+
+        {"ordered_layers": ["small_variant", "mitochondrial"],      # optional; absent = the laboratory's default
+         "declared_sex": "female" | "male" | "unknown",             # optional; "unknown" and absent both mean not recorded
+         "files": {"chrm_mpileup": "...", "idxstats": "...", "ped": "...", "family_vcf": "...", "expected_fingerprint": "..."},
+         "parent_vcfs": {"<PED individual id>": "..."}}
+
+    The resolver decides where files may live (the web API: inside the organisation's directory; the bridge CLI: relative to the
+    case file). Nothing is read here. Unknown keys, unknown layers or roles and a refused path raise ``CaseInputError``.
+    """
+    if not isinstance(raw, dict):
+        raise CaseInputError("analysis_inputs must be an object")
+    unknown = sorted(set(raw) - _CASE_KEYS)
+    if unknown:
+        raise CaseInputError(f"analysis_inputs: unknown keys {unknown}")
+    out: Dict[str, Any] = {"ordered_layers": None, "declared_sex": None, "files": {}, "parent_vcfs": {}}
+    layers = raw.get("ordered_layers")
+    if layers is not None:
+        if not isinstance(layers, list) or not layers or not all(isinstance(x, str) for x in layers):
+            raise CaseInputError("ordered_layers must be a non-empty list of layer names")
+        bad = sorted({x for x in layers if x not in CASE_ORDERABLE_LAYERS})
+        if bad:
+            raise CaseInputError(f"ordered_layers: not an orderable layer {bad}")
+        out["ordered_layers"] = list(dict.fromkeys(layers))
+    sex = raw.get("declared_sex")
+    if sex is not None:
+        if sex not in CASE_DECLARED_SEX:
+            raise CaseInputError(f"declared_sex must be one of {list(CASE_DECLARED_SEX)}")
+        out["declared_sex"] = None if sex == "unknown" else sex
+    files = raw.get("files") or {}
+    if not isinstance(files, dict):
+        raise CaseInputError("files must be an object")
+    bad = sorted(set(files) - set(CASE_FILE_SUFFIXES))
+    if bad:
+        raise CaseInputError(f"files: unknown roles {bad}")
+    for role, value in files.items():
+        out["files"][role] = _resolve_case_file(resolve, role, value, CASE_FILE_SUFFIXES[role])
+    parents = raw.get("parent_vcfs") or {}
+    if not isinstance(parents, dict) or len(parents) > MAX_PARENT_VCFS:
+        raise CaseInputError(f"parent_vcfs must be an object with at most {MAX_PARENT_VCFS} entries")
+    for pid, value in parents.items():
+        if not isinstance(pid, str) or not pid.strip() or any(c.isspace() for c in pid):
+            raise CaseInputError("parent_vcfs: keys are PED individual ids without whitespace")
+        out["parent_vcfs"][pid] = _resolve_case_file(resolve, f"parent_vcfs.{pid}", value, CASE_VCF_SUFFIXES)
+    if out["parent_vcfs"] and "family_vcf" in out["files"]:
+        raise CaseInputError("give either files.family_vcf (one joint VCF) or parent_vcfs, not both")
+    return out
+
+
+def _resolve_case_file(
+    resolve: Callable[[str, Tuple[str, ...]], str], label: str, value: Any, suffixes: Tuple[str, ...]
+) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise CaseInputError(f"{label} must be a path")
+    try:
+        return str(resolve(value, suffixes))
+    except CaseInputError:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- the resolver's own refusal type varies (the API raises VcfPathError)
+        raise CaseInputError(f"{label}: {getattr(exc, 'code', type(exc).__name__)}") from exc
+
+
+def shape_only_resolver(value: str, suffixes: Tuple[str, ...]) -> str:
+    """A resolver that checks the file NAME (suffix, length) but touches no filesystem: for validating a request's shape."""
+    if not value.lower().endswith(tuple(suffixes)) or len(value) > 4096 or "\x00" in value:
+        raise CaseInputError(f"path must end with one of {list(suffixes)}")
+    return value
+
+
+def file_resolver(base: Path) -> Callable[[str, Tuple[str, ...]], str]:
+    """The bridge CLI's resolver: relative paths are read from ``base``; the file must exist and have an accepted suffix."""
+
+    def resolve(value: str, suffixes: Tuple[str, ...]) -> str:
+        p = Path(value)
+        p = p if p.is_absolute() else (base / p)
+        p = p.resolve()
+        if not p.is_file():
+            raise CaseInputError(f"{value}: file not found")
+        if not p.name.lower().endswith(tuple(suffixes)):
+            raise CaseInputError(f"{value}: expected one of {list(suffixes)}")
+        return str(p)
+
+    return resolve
+
+
+def load_case_inputs(path: str) -> Dict[str, Any]:
+    """Read a case-inputs JSON file (bridge CLI ``--case-inputs``); relative paths are relative to that file."""
+    p = Path(path)
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise CaseInputError(f"cannot read case inputs {p}: {exc}") from exc
+    return normalize_case_inputs(raw, file_resolver(p.resolve().parent))
+
+
 def verified_extension_artifacts(kim_work_dir: str) -> Tuple[Dict[str, str], List[str]]:
     """``{role: absolute path}`` of Kim's extension artefacts that were produced and still match their recorded sha256.
     Problems (missing manifest, failed artefact, checksum mismatch) are returned, never raised."""
@@ -166,12 +295,25 @@ def build_analysis_manifest(
     geper_vcf: Optional[str],
     qc_metrics_json: Optional[str],
     caller_manifest: Optional[str],
-    kim_work_dir: str,
+    kim_work_dir: Optional[str],
     lab_config: Optional[Mapping[str, Any]],
+    case_inputs: Optional[Mapping[str, Any]] = None,
 ) -> Tuple[Dict[str, Any], List[str]]:
-    """The analysis manifest for ``engines.workflow`` (absolute paths) and the problems found while assembling it."""
+    """The analysis manifest for ``engines.workflow`` (absolute paths) and the problems found while assembling it.
+
+    Sources, in order of trust: Kim's sealed extension artefacts (checksum re-verified) win over the same role supplied with the
+    case; the laboratory configuration supplies every engine setting; the case supplies what was ordered for THIS sample and the
+    per-case files. A layer that is ordered but cannot be assembled stays ordered, so the workflow reports it unavailable."""
     lab = lab_config or {"ordered_layers": ["small_variant"], "layers": {}, "supplementary": {}, "sample_qc": None}
-    artifacts, problems = verified_extension_artifacts(kim_work_dir)
+    case = case_inputs or {"ordered_layers": None, "declared_sex": None, "files": {}, "parent_vcfs": {}}
+    if kim_work_dir:
+        artifacts, problems = verified_extension_artifacts(kim_work_dir)
+    else:
+        artifacts, problems = {}, []
+    for role in ("chrm_mpileup", "idxstats"):
+        if role not in artifacts and role in case["files"]:
+            artifacts[role] = case["files"][role]
+    ordered = list(case["ordered_layers"] or lab["ordered_layers"])
     small_variant: Dict[str, Any] = {"results": geper_results_json}
     for key, value in (("vcf", geper_vcf), ("qc_metrics", qc_metrics_json), ("caller_manifest", caller_manifest)):
         if value and Path(value).is_file():
@@ -180,6 +322,15 @@ def build_analysis_manifest(
     mt = lab["layers"].get("mitochondrial")
     if mt is not None and "chrm_mpileup" in artifacts:
         layers["mitochondrial"] = dict(mt, input=artifacts["chrm_mpileup"], input_format="mpileup")
+    for name in ordered:
+        if name not in layers and name in (
+            "copy_number_variant",
+            "structural_variant",
+            "repeat_expansion",
+            "rna",
+            "methylation",
+        ):
+            problems.append(f"{name}:no_production_input_source")  # ordered; the workflow reports it unavailable
     supplementary: Dict[str, Any] = {}
     for name, block in lab["supplementary"].items():
         entry = dict(block)
@@ -193,6 +344,19 @@ def build_analysis_manifest(
                 problems.append("roh:vcf_not_available")
                 continue
             entry["vcf"] = geper_vcf
+        if name == "family":
+            ped = case["files"].get("ped")
+            if not ped:
+                problems.append("family:ped_not_supplied")
+                continue
+            if "family_vcf" in case["files"]:
+                entry["vcf"] = case["files"]["family_vcf"]
+            elif case["parent_vcfs"] and geper_vcf:
+                entry["vcfs"] = {sample_id: geper_vcf, **case["parent_vcfs"]}
+            else:
+                problems.append("family:no_parental_or_joint_vcf")
+                continue
+            entry["ped"] = ped
         supplementary[name] = entry
     manifest: Dict[str, Any] = {
         "schema_version": ANALYSIS_MANIFEST_SCHEMA,
@@ -200,7 +364,7 @@ def build_analysis_manifest(
         "run_id": run_id,
         "assembly": assembly,
         "reference": {k: v for k, v in reference.items() if k in ("name", "version", "fasta_sha256") and v},
-        "ordered_layers": list(lab["ordered_layers"]),
+        "ordered_layers": ordered,
         "layers": layers,
         "supplementary": supplementary,
     }
@@ -213,6 +377,11 @@ def build_analysis_manifest(
                 sample_qc["vcf"] = geper_vcf
             if "idxstats" in artifacts:
                 sample_qc["idxstats"] = artifacts["idxstats"]
+            if case["declared_sex"]:
+                sample_qc["declared_sex"] = case["declared_sex"]
+            for role, key in (("ped", "ped"), ("expected_fingerprint", "expected_fingerprint")):
+                if role in case["files"]:
+                    sample_qc[key] = case["files"][role]
         manifest["sample_qc"] = sample_qc
     return manifest, problems
 

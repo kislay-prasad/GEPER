@@ -101,7 +101,15 @@ every skip in `unanalysed_summary`.
 
 ---
 
-## 2. Unified engine architecture (design, not yet implemented)
+## 2. Unified engine architecture (design)
+
+> **Implemented in Step 1 (2026-12-08), with two changes from the design below; see `docs/GENOMIC_RESULT_FORMAT.md`.**
+> 1. The names are `geper-genomic-result/1` in `shared/genomic_result.py`, and the registry is `shared/analysis_registry.py`.
+> 2. The registry keeps implementation (`implemented` / `partially_implemented` / `missing`) and validation
+>    (`not_validated` / `analytically_validated` / `clinically_validated`) as two separate axes, instead of the single
+>    combined state in 2.2.
+>
+> The sections below are kept as the original design record.
 
 ### 2.1 Engine contract: `geper-engine-result/1`
 
@@ -327,7 +335,7 @@ new layer; a regression test compares `geper_results.json` on the existing fixtu
 |---|---|---|---|---|---|
 | 1 | This audit | `docs/GENOMIC_EXPANSION_AUDIT.md` | none | Reviewed by owner | **Complete** |
 | 2 | Prioritisation | §4 of this document | none | Owner agrees the order (§8) | **Complete, pending owner agreement** |
-| 3.0 | Engine contract, capability registry, section states | `shared/engine_contract.py`, `shared/capability_registry.py`, `shared/tests/` | none (stdlib) | Contract tests; all five layers registered as `not_implemented`, SV and mt as `implemented_unvalidated` | Not started |
+| 3.0 | Shared genomic result format, validated-analysis registry, section states | `shared/genomic_result.py`, `shared/analysis_registry.py`, `shared/tests/` | none (stdlib) | Format and registry tests; every layer registered, none validated | **Implemented, not wired** (`docs/GENOMIC_RESULT_FORMAT.md`) |
 | 3a | CNV interpretation + SV/CNV report section | `clinical/genome_analysis/cnv_classification.py`, report join, new migration widening `record_class` | ClinGen dosage + recurrent regions, gnomAD-SV | Riggs worked examples reproduce; tenant tests; no change to the SNV path | Not started |
 | 3b | chrM caller + haplogroup | `kim_pipeline/pipeline/mito/`, `geper/pipeline/mtdna/haplogroup.py` | Mutect2, HaploGrep3 (licences to verify) | Synthetic heteroplasmy LoD tests; caller manifest; no FreeBayes chrM mixing | Not started |
 | 4 | STR engine | `geper/engines/repeat/`, `kim_pipeline/pipeline/str/`, catalogue file | STR caller (licence decision), STRchive | Threshold boundary tests; "beyond read length" guard | Not started |

@@ -6,7 +6,7 @@ every pin below that moved with it carries a comment naming 0024 and was re-deri
 
 What this file proves, as a matrix over the whole catalogue and not by sampling:
 
-  1. CENSUS         every table with an `org_id` column is derived from the catalogue (41 today), has row-level security enabled and exactly
+  1. CENSUS         every table with an `org_id` column is derived from the catalogue (42 today, since MIGRATION 0026), has row-level security enabled and exactly
                     the expected policies; a new organisation-scoped table WITHOUT them makes the census fail (negative control below).
   2. MATRIX         for each of web / worker / retention, bound to organisation A and then to B, on EACH of the 40 tables: SELECT of the other
                     organisation (and of NULL-organisation rows) shows nothing; UPDATE and DELETE of the other organisation's rows touch no
@@ -46,7 +46,7 @@ from clinical.tests.verify_data11_support import (  # noqa: F401  (fixtures and 
 
 BOUND_ROLES = (WEB, WORKER, RETENTION)
 EXPECTED_ORG_TABLES = (
-    41  # the register / cutover documents said 40 until MIGRATION 0024 added `staff_invitations`; the census below DERIVES the list and pins the count
+    42  # the register / cutover documents said 40 until MIGRATION 0024 added `staff_invitations` (41) and MIGRATION 0026 `genomic_result_documents` (42); the census below DERIVES the list and pins the count
 )
 
 
@@ -135,7 +135,7 @@ def census_findings(conn) -> list[str]:
 
 
 class TestTheCensus:
-    def test_the_list_is_derived_from_the_catalogue_and_is_the_forty_tables(self, world):  # 41 since 0024; the test name keeps its history
+    def test_the_list_is_derived_from_the_catalogue_and_is_the_forty_tables(self, world):  # 41 since 0024, 42 since 0026; the test name keeps its history
         tables = org_scoped_tables(world.conn)
         assert len(tables) == EXPECTED_ORG_TABLES, tables
         assert world.tables == tables

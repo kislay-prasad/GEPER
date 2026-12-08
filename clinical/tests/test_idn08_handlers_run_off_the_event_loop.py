@@ -114,7 +114,8 @@ class TestStructure:
         # directory, activity), and the four token routes of `auth_endpoints.py` (`/auth/activate/*`, `/auth/password-reset/complete`), which sit on the
         # route-class router `_token_router` that is merged into `router` (so `_token_router` joins the decorator names counted here). `PATCH /admin/organisation` is registered with `add_api_route` (a route class of its own), so the decorator census sees 95 and not 96: 94 decorated handlers + that one, which the route census above (`test_w132_structural_guards`) counts.
         # The route CLASS they use (`clinical/route_classes.py`) is a coroutine wrapper and therefore lives OUTSIDE every endpoint module.
-        assert count == 95, f"the census of route handlers changed: {count} (was 95)"
+        # 97 with MIGRATION 0026: the two read-only analysis-layer result GETs on `genome_endpoints.py`'s `clinic_genome_router` (plain `def`).
+        assert count == 97, f"the census of route handlers changed: {count} (was 97)"
 
 
 class TestTheHandlerReallyRunsOffTheLoop:

@@ -1790,7 +1790,8 @@ class TestTheRouteCensusGrewByExactlyTwo:
         # 107 with HOSPITAL ONBOARDING (migration 0024, WP4): thirteen routes (four token routes on `auth_endpoints.py`, nine Administrator routes on `admin_endpoints.py` and
         # the new `onboarding_endpoints.py`), each declared by name in `test_w132_structural_guards.py::TestTheRouteCensus` (extended, never loosened).
         # 109 with ONB-53 (option C): `GET` and `PUT /admin/organisation/retention-policy` on `admin_endpoints.py`, a module already in the set.
-        assert len(served_routes(app)) == 109, served_routes(app)
+        # 111 with MIGRATION 0026: the two read-only analysis-layer result GETs on `genome_endpoints.py`, a module already in the set.
+        assert len(served_routes(app)) == 111, served_routes(app)
         sites = {path for path, _ in _call_sites("_release_report")}
         assert sites & modules == set(), sites
         # The needle's single origin, proved rather than asserted.

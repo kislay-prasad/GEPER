@@ -122,6 +122,14 @@ ATTEMPT_FILENAME = "attempt.json"
 # 30-minute engine again. It is removed (renamed aside) once the record exists.
 RECORD_PENDING_FILENAME = "record_pending.json"
 
+# Migration 0026: OPTIONAL analysis-layer result documents (`geper-genomic-result/1`) a workflow runner may leave in the output
+# directory, one file per layer: `<output>/genomic_results/<analysis_type>.json`. When the directory exists, its documents are
+# stored with clinical.data_access.DataAccess.record_genomic_result_documents right after the run is recorded; when it does not,
+# nothing happens (every run before the runner existed). See _store_genomic_results.
+GENOMIC_RESULTS_DIRNAME = "genomic_results"
+# The largest layer document read from disk (migration 0026's CHECK on the stored document is the same 32 MiB).
+_GENOMIC_RESULT_MAX_FILE_BYTES = 32 * 1024 * 1024
+
 # Files an earlier attempt may have left in a submission's output directory that a later attempt must NOT be able to
 # mistake for its own. Before an engine run they are renamed aside (never deleted: they are the record of what the
 # earlier attempt produced); the renamed names are not `geper_results.json`, so `review list-pending` cannot find them.
@@ -134,6 +142,7 @@ _STALE_OUTPUT_NAMES = (
     RECORD_PENDING_FILENAME,
     CLINICAL_LINK_FILENAME,
     CLINICAL_LINK_MARKER_FILENAME,
+    GENOMIC_RESULTS_DIRNAME,  # a directory; renamed aside whole, like the files
 )
 
 
@@ -1000,6 +1009,10 @@ class InterpretationWorker:
             )
             return True
 
+        # Migration 0026: the run is recorded; store its analysis-layer documents, if the run left any. Never raises: a failure
+        # here leaves the small-variant record (already committed) untouched and is reported on the order instead.
+        self._store_genomic_results(submission, link, output_dir, recorded.sequencing_run_id)
+
         try:
             self._complete(submission, link, output_dir, record, results_path)
             self._clear_record_pending(output_dir)
@@ -1011,6 +1024,88 @@ class InterpretationWorker:
                 "clinical_record_write_failed",
             )
         return True
+
+    @staticmethod
+    def _read_genomic_result_documents(directory: str) -> tuple:
+        """(documents, problems) from `<output>/genomic_results/`. Every `*.json` file must be named after a known analysis layer,
+        hold one JSON object at most _GENOMIC_RESULT_MAX_FILE_BYTES long, and declare that same layer; anything else is a problem
+        (reason text without document content). Files that are not `*.json` are ignored."""
+        from clinical.genomic_results import ANALYSIS_TYPES
+
+        documents, problems = [], []
+        for name in sorted(os.listdir(directory)):
+            if not name.endswith(".json"):
+                continue
+            layer = name[: -len(".json")]
+            path = os.path.join(directory, name)
+            if layer not in ANALYSIS_TYPES:
+                problems.append(f"{name}: not named after a known analysis layer")
+                continue
+            if os.path.islink(path) or not os.path.isfile(path):
+                problems.append(f"{name}: not a regular file")
+                continue
+            if os.path.getsize(path) > _GENOMIC_RESULT_MAX_FILE_BYTES:
+                problems.append(f"{name}: larger than {_GENOMIC_RESULT_MAX_FILE_BYTES} bytes")
+                continue
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    document = json.load(fh)
+            except (OSError, ValueError) as exc:
+                problems.append(f"{name}: unreadable ({type(exc).__name__})")
+                continue
+            if not isinstance(document, dict) or document.get("analysis_type") != layer:
+                problems.append(f"{name}: does not hold a {layer} document")
+                continue
+            documents.append(document)
+        return documents, problems
+
+    def _store_genomic_results(self, submission, link: "_ClinicalLink", output_dir: str, sequencing_run_id) -> None:
+        """
+        Migration 0026. If the run left `<output>/genomic_results/<analysis_type>.json` documents, store them for the sequencing run
+        just recorded (DataAccess.record_genomic_result_documents: System role, all or nothing, digest and sample binding checked).
+        No directory: nothing to do (backwards compatible). NEVER RAISES and never changes the submission's outcome: the
+        small-variant record is already committed. A failure (unreadable or invalid documents, a refusal, the database) is logged
+        and recorded as a clinical exception on the order (`bij_ai_error_other`: engine output that cannot be stored, which is
+        not retried automatically -- the documents stay on disk for an operator), through the same idempotent path a cancelled
+        run uses, with the run's own system session. The refused attempt is also in the audit log (`genomic_results_recorded`,
+        outcome error), written by the data layer.
+        """
+        directory = os.path.join(output_dir, GENOMIC_RESULTS_DIRNAME)
+        if not os.path.isdir(directory):
+            return
+        try:
+            documents, problems = self._read_genomic_result_documents(directory)
+            if problems:
+                raise ValueError("; ".join(problems))
+            if not documents:
+                logger.info(f"[{submission.id}] {GENOMIC_RESULTS_DIRNAME}/ holds no layer document; nothing to store")
+                return
+            stored = self.data_access.record_genomic_result_documents(link.session, sequencing_run_id, documents)
+            layers = ", ".join(d["analysis_type"] for d in stored["documents"])
+            logger.info(f"[{submission.id}] stored {len(stored['documents'])} analysis-layer result document(s): {layers}")
+        except Exception as exc:  # noqa: BLE001 -- reported below; the recorded small-variant result stands
+            reasons = getattr(exc, "reasons", None)
+            detail = ", ".join(reasons) if reasons else str(exc)
+            message = (
+                f"The run was recorded, but its analysis-layer result documents ({GENOMIC_RESULTS_DIRNAME}/) could not be "
+                f"stored ({type(exc).__name__}: {detail}). None of them was stored; the small-variant record is unaffected, and "
+                "the documents remain in the run's output directory for review."
+            )
+            logger.error(f"[{submission.id}] {message}")
+            if submission.order_id:
+                try:
+                    record_failure_exception(
+                        self.data_access,
+                        link.session,
+                        submission_id=submission.id,
+                        order_id=submission.order_id,
+                        reason_code="bij_ai_error_other",
+                        error_message=message,
+                    )
+                except Exception as record_exc:  # noqa: BLE001
+                    logger.error(
+                        f"[{submission.id}] the order exception for the unstored layer documents could not be written: {record_exc}"
+                    )
 
     def reconcile_interrupted_submissions(self, limit: int = 100) -> int:
         """

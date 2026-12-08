@@ -438,6 +438,10 @@ class TestTheRouteCensus:
             # from the caller, and it is a RESOURCE id, never an identity one.
             ("/portal/me/reports", ("GET",)),
             ("/portal/me/reports/{report_id}", ("GET",)),
+            # INDIA-READINESS / DPDP ss.12-14 (migration 0026): the patient records and reads THEIR OWN data-principal requests. No
+            # identifier in any channel; recording a request changes nothing else.
+            ("/portal/me/requests", ("GET",)),
+            ("/portal/me/requests", ("POST",)),
             # w136. The patient's own released reports AS A SERIES. It takes NO
             # identifier at all — it is deliberately NOT the held
             # `GET /patients/{patient_id}/variant-trends`, which is a STAFF
@@ -639,6 +643,10 @@ class TestTheRouteCensus:
             ("/review/reports/{report_id}/review-history", ("GET",)),
             ("/review/claims/{claim_id}/acknowledgement", ("POST",)),
             ("/review/claims/{claim_id}/resolution", ("POST",)),
+            # INDIA-READINESS / DPDP (migration 0026): staff record, list and close data-principal requests (Legal and Privacy closes).
+            ("/review/data-principal-requests", ("GET",)),
+            ("/review/data-principal-requests", ("POST",)),
+            ("/review/data-principal-requests/{request_id}/events", ("POST",)),
             ("/review/reports/{report_id}/presented-artifacts", ("POST",)),
             ("/review/reports/{report_id}/presented-artifacts/verification", ("POST",)),
             ("/review/retraction-notifications", ("GET",)),
@@ -773,7 +781,8 @@ class TestTheRouteCensus:
         # 107 with HOSPITAL ONBOARDING (migration 0024, WP4): four token routes and nine Administrator routes (EXPECTED above names each).
         # 109 with ONB-53 (option C): `GET` and `PUT /admin/organisation/retention-policy`.
         # 110 with INDIA-READINESS / DPDP s.11: `GET /portal/me/data-summary` on `portal_endpoints.py`, a module already in the set.
-        assert len(census) == 110, census
+        # 115 with the DPDP data-principal requests (migration 0026): two portal routes, three review routes, on modules already in the set.
+        assert len(census) == 115, census
         assert all(path and path.startswith("/") for path, _ in census), census
         assert all(methods for _, methods in census), census
 

@@ -15684,7 +15684,7 @@ class DataAccess:
             (session.org_id, report_id),
         )
 
-    def _compute_report_content_hash(self, session: Session, report_id: uuid.UUID) -> str:
+    def _compute_report_content_hash(self, session: Session, report_id: uuid.UUID, cutoff: Any = None) -> str:
         """
         Deterministic SHA-256 over exactly what an Approver reviewed: the
         interpretation's run_document AND the full set of reviewer_claims
@@ -15798,7 +15798,41 @@ class DataAccess:
         id) is a genuine total order: id alone can never tie.
         """
         run_document, claim_rows = self._load_report_hash_inputs(session, report_id)
+        layers = self._load_report_genomic_layers(session, report_id, cutoff)
+        if layers:
+            return self._report_hash_digest(run_document, claim_rows, _claim_timestamp_utc, genomic_layers=layers)
         return self._report_hash_digest(run_document, claim_rows, _claim_timestamp_utc)
+
+    # The analysis-layer documents (migration 0026) that were LIVE for the report's sequencing run at `cutoff`: created by then and
+    # not superseded by a document created by then. Reached through report -> interpretation -> vcf -> sequencing run, the same
+    # chain the patient surfaces use. Shared with clinical/maintenance.py so both recompute the seal from the same rows.
+    REPORT_GENOMIC_LAYERS_SQL = (
+        "SELECT g.analysis_type, g.document FROM reports r "
+        "JOIN interpretations i ON i.org_id = r.org_id AND i.id = r.interpretation_id "
+        "JOIN vcfs v ON v.org_id = i.org_id AND v.id = i.vcf_id "
+        "JOIN genomic_result_documents g ON g.org_id = v.org_id AND g.sequencing_run_id = v.sequencing_run_id "
+        "WHERE r.org_id = %s AND r.id = %s AND g.created_at <= %s "
+        "  AND NOT EXISTS (SELECT 1 FROM genomic_result_documents n "
+        "                   WHERE n.org_id = g.org_id AND n.supersedes_id = g.id AND n.created_at <= %s) "
+        "ORDER BY g.analysis_type, g.id"
+    )
+
+    @staticmethod
+    def _genomic_layer_entries(rows: Iterable[Any]) -> list[dict[str, str]]:
+        """The hashed form of the live layer documents: the layer and the digest RECOMPUTED from the stored document (never the
+        `digest_sha256` column, so an altered row cannot vouch for itself). Empty when the run has no layer documents."""
+        entries = []
+        for analysis_type, document in rows:
+            if isinstance(document, (str, bytes)):
+                document = json.loads(document)
+            entries.append({"analysis_type": analysis_type, "digest_sha256": _genomic_results.document_digest(document)})
+        return sorted(entries, key=lambda e: e["analysis_type"])
+
+    def _load_report_genomic_layers(self, session: Session, report_id: uuid.UUID, cutoff: Any) -> list[dict[str, str]]:
+        if cutoff is None:
+            return []
+        rows = self._query(self.REPORT_GENOMIC_LAYERS_SQL, (session.org_id, report_id, cutoff, cutoff))
+        return self._genomic_layer_entries((r[0], r[1]) for r in rows)
 
     def _load_report_hash_inputs(self, session: Session, report_id: uuid.UUID) -> tuple[Any, list]:
         """The CURRENT run_document and CURRENT reviewer_claims rows that the approval hash covers (read-only)."""
@@ -15822,7 +15856,12 @@ class DataAccess:
         return run_document, claim_rows
 
     @staticmethod
-    def _report_hash_digest(run_document: Any, claim_rows: Iterable[Any], render_timestamp: Any) -> str:
+    def _report_hash_digest(
+        run_document: Any,
+        claim_rows: Iterable[Any],
+        render_timestamp: Any,
+        genomic_layers: Optional[Sequence[Mapping[str, str]]] = None,
+    ) -> str:
         """
         SHA-256 over the canonical JSON of the run document and the claims. `render_timestamp` turns a claim's
         `timestamptz` into the text that enters the hash. The CANONICAL renderer is `_claim_timestamp_utc`; the
@@ -15846,7 +15885,11 @@ class DataAccess:
                 }
             )
 
-        payload = {"run_document": run_document, "reviewer_claims": claims}
+        payload: dict[str, Any] = {"run_document": run_document, "reviewer_claims": claims}
+        if genomic_layers:
+            # Only when the run HAS layer documents, so every hash made before layer documents existed (and every report whose run
+            # has none) is byte-for-byte what it always was.
+            payload["genomic_layers"] = [dict(entry) for entry in genomic_layers]
         serialized = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
         return hashlib.sha256(serialized).hexdigest()
 
@@ -15868,7 +15911,7 @@ class DataAccess:
         Raises NotFoundError / ValueError exactly as `verify_report_integrity` always has.
         """
         report = self._query_one(
-            "SELECT content_hash FROM reports WHERE id = %s AND org_id = %s",
+            "SELECT content_hash, approved_at FROM reports WHERE id = %s AND org_id = %s",
             (report_id, session.org_id),
         )
         if report is None:
@@ -15879,14 +15922,21 @@ class DataAccess:
             raise ValueError(f"Report {report_id} has not been approved and has no content_hash to verify against.")
 
         run_document, claim_rows = self._load_report_hash_inputs(session, report_id)
-        if self._report_hash_digest(run_document, claim_rows, _claim_timestamp_utc) == stored_hash:
+        layers = self._load_report_genomic_layers(session, report_id, report[1])
+        if layers:
+            digest = self._report_hash_digest(run_document, claim_rows, _claim_timestamp_utc, genomic_layers=layers)
+        else:
+            digest = self._report_hash_digest(run_document, claim_rows, _claim_timestamp_utc)
+        if digest == stored_hash:
             return "match", None
-        zone = self._legacy_zone_reproducing(run_document, claim_rows, stored_hash)
+        zone = self._legacy_zone_reproducing(run_document, claim_rows, stored_hash, layers)
         if zone is not None:
             return "match_legacy_zone", zone
         return "no_match", None
 
-    def _legacy_zone_reproducing(self, run_document: Any, claim_rows: list, stored_hash: str) -> Optional[str]:
+    def _legacy_zone_reproducing(
+        self, run_document: Any, claim_rows: list, stored_hash: str, genomic_layers: Optional[Sequence[Mapping[str, str]]] = None
+    ) -> Optional[str]:
         """The first IANA zone (alphabetical, so deterministic) in which the PREVIOUS algorithm reproduces `stored_hash`,
         or None. Zones that render every claim timestamp identically are tried once."""
         try:
@@ -15907,7 +15957,7 @@ class DataAccess:
             tried.add(rendering)
             if (
                 self._report_hash_digest(
-                    run_document, claim_rows, lambda ts, zone=zone: ts.astimezone(zone).isoformat()
+                    run_document, claim_rows, lambda ts, zone=zone: ts.astimezone(zone).isoformat(), genomic_layers=genomic_layers
                 )
                 == stored_hash
             ):
@@ -16013,9 +16063,9 @@ class DataAccess:
 
         self._require_report_consent_and_order_active(session, report_id)  # RPT-03
 
-        content_hash = self._compute_report_content_hash(session, report_id)
-
         now = self._clock.now()
+        content_hash = self._compute_report_content_hash(session, report_id, now)
+
         self._execute(
             "UPDATE reports SET state = %s, approver_id = %s, approved_at = %s, content_hash = %s "
             "WHERE id = %s AND org_id = %s",

@@ -670,6 +670,8 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
         "/review/reports/{report_id}/signoff-state": ("GET",),
         # RPT-13: the audit-only read of a retracted report's original artefact (Auditor, Administrator).
         "/review/reports/{report_id}/retracted-final-report/{kind}": ("GET",),
+        # INDIA-READINESS: the report-render gate (database-backed answer for what a report may render).
+        "/review/reports/{report_id}/render-gate": ("GET",),
     }
 
     def test_each_is_served_once_with_the_declared_method_and_the_staff_dependency(self):
@@ -704,8 +706,8 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
             )
         ]
         assert (
-            len(handlers) == 31
-        )  # five writes and the three reads, plus the overnight-sprint routes (RPT-06/21/11/01, RPT-04, RPT-01) and RPT-13's audit read
+            len(handlers) == 32
+        )  # five writes and the three reads, plus the overnight-sprint routes (RPT-06/21/11/01, RPT-04, RPT-01) and RPT-13's audit read, plus the report-render gate (India readiness)
         for handler in handlers:
             calls = [
                 n

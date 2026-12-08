@@ -196,3 +196,52 @@ def test_the_step_is_off_when_the_operator_switches_it_off(store, output_root, v
     with patch("api.submission_worker.spawn_tracked", side_effect=engine):
         worker.process_queued_submission(sub)
     assert clinical.genomic_batches == [] and clinical.exceptions == []
+
+
+def test_a_trio_case_stores_family_observations_inside_the_small_variant_document(
+    store, output_root, vcf_file, monkeypatch, vcf_root, tmp_path
+):
+    import importlib.util
+
+    fam = FIX / "engine_family"
+    spec = importlib.util.spec_from_file_location("engine_family_synth_worker", fam / "synth.py")
+    synth = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(synth)
+    org_dir = vcf_root / str(ORG)
+    org_dir.mkdir(parents=True, exist_ok=True)
+    (org_dir / "trio.ped").write_text((fam / "trio.ped").read_text().replace("CHILD", "SYNTH_S1"), encoding="utf-8")
+    (org_dir / "trio.vcf").write_text(
+        (fam / "trio_multi.vcf").read_text().replace("CHILD", "SYNTH_S1"), encoding="utf-8"
+    )
+    lab = tmp_path / "lab"
+    lab.mkdir()
+    _write(lab / "family.json", synth.config())
+    lab_config = _write(
+        lab / "lab.json",
+        {
+            "schema_version": "geper-lab-analysis-config/1",
+            "ordered_layers": ["small_variant"],
+            "supplementary": {"family": {"config": "family.json"}},
+        },
+    )
+    clinical = GenomicFakeClinical()
+    _, done = _process(
+        store,
+        output_root,
+        vcf_file,
+        clinical,
+        monkeypatch,
+        analysis_inputs={
+            "files": {"ped": str((org_dir / "trio.ped").resolve()), "family_vcf": str((org_dir / "trio.vcf").resolve())}
+        },
+        lab_config=lab_config,
+    )
+    assert done.status == "complete" and clinical.exceptions == []
+    small = _docs(clinical)["small_variant"]
+    (section,) = [s for s in small["supplementary_sections"] if s["analysis"] == "family_segregation"]
+    assert section["status"] == "completed" and section["proband_id"] == "SYNTH_S1"
+    kinds = {o["type"] for o in section["observations"]}
+    assert "possible_de_novo" in kinds
+    assert section["applied_to_acmg_classification"] is False
+    assert all(o["applied_to_acmg_classification"] is False for o in section["observations"])
+    assert small["findings"] is not None and gr.validate_document(small) == []

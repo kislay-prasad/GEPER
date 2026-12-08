@@ -136,3 +136,29 @@ def test_proband_not_in_pedigree_is_refused():
             assembly="GRCh38",
             config=synth.config(),
         )
+
+
+def test_one_parser_serves_both_engines_and_they_agree_on_the_same_text():
+    """The family engine and the sample-QC engine share engines/pedigree.py: the same PED gives the same individuals, and a
+    PED that one refuses for a structural fault the other refuses too (each in its own error type)."""
+    from engines.family.ped import PedRefusal
+    from engines.family.ped import parse_ped_lines as family_parse
+    from engines.sample_qc.ped import parse_ped as qc_parse
+    from engines.sample_qc.vcf import SampleQcRefusal
+
+    text = "F C D M 1 2\nF D 0 0 1 1\nF M 0 0 2 1\n"
+    a, b = family_parse(text.splitlines()), qc_parse(text)
+    assert list(a.individuals) == list(b.individuals) and a.individuals == b.individuals
+    assert a.parents_of("C") == b.parents_of("C") == ("D", "M")
+    assert b.expected_kinship("C", "D") == 0.25
+    for bad in ("F C D M 1 2\nF D 0 0 2 1\nF M 0 0 2 1\n", "F A B 0 1 1\nF B A 0 1 1\n"):
+        with pytest.raises(PedRefusal) as fam:
+            family_parse(bad.splitlines())
+        with pytest.raises(SampleQcRefusal) as qc:
+            qc_parse(bad)
+        assert fam.value.reasons == qc.value.reasons
+    # only the family engine insists on one family; sample QC reads several and treats different families as unrelated
+    two = "F1 A 0 0 1 1\nF2 B 0 0 1 1\n"
+    with pytest.raises(PedRefusal):
+        family_parse(two.splitlines())
+    assert qc_parse(two).expected_kinship("A", "B") == 0.0

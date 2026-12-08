@@ -204,14 +204,14 @@ def test_pedigree_kinship_values() -> None:
 @pytest.mark.parametrize(
     "text, code",
     [
-        ("f A 0 0 1\n", "ped_malformed"),
-        ("f A 0 0 1 1\nf A 0 0 1 1\n", "ped_individual_listed_twice"),
-        ("f A X 0 1 1\n", "ped_father_not_listed_in_family"),
-        ("f A 0 0 2 1\nf B A 0 1 1\n", "ped_father_recorded_female"),
-        ("f A 0 0 1 1\nf B 0 A 1 1\n", "ped_mother_recorded_male"),
+        ("f A 0 0 1\n", "ped_line_malformed"),
+        ("f A 0 0 1 1\nf A 0 0 1 1\n", "ped_duplicate_individual"),
+        ("f A X 0 1 1\n", "ped_parent_not_listed:father"),
+        ("f A 0 0 2 1\nf B A 0 1 1\n", "ped_father_sex_contradiction"),
+        ("f A 0 0 1 1\nf B 0 A 1 1\n", "ped_mother_sex_contradiction"),
         ("f A A 0 1 1\n", "ped_individual_is_own_parent"),
-        ("f A B 0 1 1\nf B A 0 1 1\n", "ped_loop"),
-        ("g A 0 0 1 1\nf B A 0 1 1\n", "ped_father_not_listed_in_family"),
+        ("f A B 0 1 1\nf B A 0 1 1\n", "ped_ancestry_cycle"),
+        ("g A 0 0 1 1\nf B A 0 1 1\n", "ped_parent_not_listed:father"),
         ("# only a comment\n", "ped_empty"),
     ],
 )

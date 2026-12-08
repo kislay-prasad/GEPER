@@ -46,7 +46,7 @@
     "attested_by": "STAR Log.final.out 'Finished on' (written when the mapping job completes)",
     "status": "completed"
   },
-  "digest_sha256": "f40069e12b4228c0777e094ca04f8c8ea6e02ba5e64118851edc4430e778720c",
+  "digest_sha256": "5b571e90c721678ec3a39e378db729816c6e978647de0c3d244328b940f4db99",
   "engine": {
     "name": "geper-rna",
     "ruleset_version": "geper-rna-observation/1",
@@ -734,8 +734,8 @@
     }
   ],
   "validation_status": {
-    "implementation_state": "missing",
+    "implementation_state": "partially_implemented",
     "registry_schema": "geper-analysis-registry/1",
-    "validation_state": "not_validated"
+    "validation_state": "technically_tested"
   }
 }

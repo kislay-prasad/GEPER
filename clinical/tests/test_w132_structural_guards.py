@@ -631,6 +631,8 @@ class TestTheRouteCensus:
             ("/review/reports/{report_id}/submission", ("POST",)),
             ("/review/reports/{report_id}/approval", ("POST",)),
             ("/review/reports/{report_id}/release", ("POST",)),
+            # INDIA-READINESS / unified report integration (doc 07, U-1..U-4): what a renderer must ask first. Status only, no content.
+            ("/review/reports/{report_id}/render-gate", ("GET",)),
             # Overnight sprint, founder decisions RPT-06 / RPT-21 / RPT-11 / RPT-01: the Approver's return, the
             # acknowledgement and resolution of an open disagreement, the tracked retraction-notification worklist and the
             # record of the artefacts presented at sign-off. Each is one domain call behind the staff session.
@@ -773,7 +775,8 @@ class TestTheRouteCensus:
         # 107 with HOSPITAL ONBOARDING (migration 0024, WP4): four token routes and nine Administrator routes (EXPECTED above names each).
         # 109 with ONB-53 (option C): `GET` and `PUT /admin/organisation/retention-policy`.
         # 110 with INDIA-READINESS / DPDP s.11: `GET /portal/me/data-summary` on `portal_endpoints.py`, a module already in the set.
-        assert len(census) == 110, census
+        # 111 with the report render gate (doc 07): `GET /review/reports/{report_id}/render-gate` on `review_endpoints.py`.
+        assert len(census) == 111, census
         assert all(path and path.startswith("/") for path, _ in census), census
         assert all(methods for _, methods in census), census
 

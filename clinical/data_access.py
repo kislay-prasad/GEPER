@@ -16279,9 +16279,11 @@ class DataAccess:
             retract_report (the refusal of a second retraction),
             finalise_report (RPT-01: no final signed report is generated for
             a report retracted in the meantime), get_final_report_artifact
-            (RPT-13: a retracted report's artefact is never served again) and
+            (RPT-13: a retracted report's artefact is never served again),
             get_retracted_final_report_for_audit (RPT-13: the audit-only
-            reader serves ONLY a retracted report's original bytes).
+            reader serves ONLY a retracted report's original bytes) and
+            get_report_render_gate (India readiness: the gate that decides
+            whether a report may be shown to a patient or a clinician).
           - `_read_retracted`, which runs its own SELECT on purpose: it must see
             MORE THAN ONE row in order to refuse a report carrying two
             retractions, and `_query_one` here would hide the second.
@@ -18128,7 +18130,6 @@ class DataAccess:
         self._require_any_role(session, self.REPORT_RENDER_GATE_ROLES)
         row = self._query_one(
             "SELECT rep.id, rep.state, rep.approved_at, rep.tombstoned_at IS NOT NULL, "
-            " EXISTS (SELECT 1 FROM report_retractions rw WHERE rw.org_id = rep.org_id AND rw.report_id = rep.id), "
             " EXISTS (SELECT 1 FROM release_events rl WHERE rl.org_id = rep.org_id AND rl.report_id = rep.id "
             "         AND rl.consumer = 'patient_portal' AND rl.tombstoned_at IS NULL), "
             " " + _PORTAL_REPORT_WITHDRAWN_SQL + ", "
@@ -18149,8 +18150,10 @@ class DataAccess:
         )
         if row is None:
             raise NotFoundError(f"Report {report_id} not found")
-        (rid, state, approved_at, report_tombstoned, retracted, released_to_portal, withdrawn_if_released, consent_holds,
+        (rid, state, approved_at, report_tombstoned, released_to_portal, withdrawn_if_released, consent_holds,
          superseded_by, order_id, patient_id, lineage_tombstoned) = row
+        # Retraction is composed through the one-row reader every delivery-state gate uses (see `_read_retraction_row`), not read here.
+        retracted = self._read_retraction_row(session, report_id) is not None
         released = state == "released"
         withdrawn = bool(withdrawn_if_released) if released else bool(retracted or report_tombstoned or lineage_tombstoned)
         reasons: list[str] = []

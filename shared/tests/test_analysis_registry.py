@@ -204,7 +204,14 @@ def test_registry_document_is_json_and_cli_prints_it() -> None:
 
 
 # New code that is allowed to import the shared format/registry. Every pre-existing production module is outside these.
-_SHARED_MODULE_REF = re.compile(r"\b(?:genomic_result|analysis_registry)\b")
+# Import statements only: a docstring or comment that names the module (clinical/genomic_results.py explains why it keeps its own
+# smaller validator) is not a dependency, and neither is a name such as ``genomic_results_dir``.
+_SHARED_MODULE_REF = re.compile(
+    r"^\s*(?:from\s+shared(?:\.(?:genomic_result|analysis_registry))?\s+import\s+[^#\n]*\b(?:genomic_result|analysis_registry)\b"
+    r"|from\s+shared\.(?:genomic_result|analysis_registry)\b"
+    r"|import\s+shared\.(?:genomic_result|analysis_registry)\b)",
+    re.M,
+)
 NEW_CODE_PREFIXES = ("geper/engines/", "geper/report/unified_report.py", "geper/report/bij_explainer.py")
 
 
@@ -218,7 +225,6 @@ def test_only_new_engine_code_imports_these_modules() -> None:
                 continue
             rel = str(path.relative_to(REPO)).replace("\\", "/")
             text = path.read_text(encoding="utf-8", errors="replace")
-            # Whole words only: a name such as ``genomic_results_dir`` is not a reference to the module.
             if _SHARED_MODULE_REF.search(text) and not rel.startswith(NEW_CODE_PREFIXES):
                 offenders.append(rel)
     assert offenders == []

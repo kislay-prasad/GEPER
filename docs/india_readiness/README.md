@@ -21,7 +21,11 @@ than adding parallel ones.
 | 11 | [Execution plan](11_EXECUTION_PLAN.md) | The stacked PRs and the ranked remaining work |
 | 12 | [External dependency tracker](12_EXTERNAL_DEPENDENCY_TRACKER.md) | 40 items held by people outside engineering; none closed |
 | 13 | [Deployment readiness checklist](13_DEPLOYMENT_READINESS_CHECKLIST.md) | Security, infrastructure, backups, access, audit, monitoring, incidents, onboarding |
-| 14 | [Readiness dashboard](14_READINESS_DASHBOARD.md) | Not ready for a supervised pilot or launch; what stops each |
+| 14 | [Final acceptance report](14_READINESS_DASHBOARD.md) | Not ready for a supervised pilot or launch; what stops each; founder decision list |
+| 15 | [Lab partner shortlist](15_LAB_PARTNER_SHORTLIST.md) | 11 candidates, evaluation matrix, outreach draft (not sent); unverified items marked |
+| 16 | [India hosting plan](16_INDIA_HOSTING_PLAN.md) | Options, reference architecture, outbound-lookup review; nothing migrated |
+| 17 | [Pipeline and model verification](17_PIPELINE_AND_MODEL_VERIFICATION.md) | No model validated; Evo2 never executed; report outputs |
+| 18 | [Regulatory applicability matrix](18_REGULATORY_APPLICABILITY_MATRIX.md) | 33 requirements, sources, applicability; corrections to docs 04 and 06 |
 
 Owner legend: see 08 and 12. Status legend (IMPLEMENTED / PARTIAL / BLOCKED / NOT STARTED): see 11.
 

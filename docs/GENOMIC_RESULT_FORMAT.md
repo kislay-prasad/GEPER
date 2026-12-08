@@ -21,20 +21,20 @@ The registry never folds "the code exists" into "the result is correct".
 | Axis | Values | Meaning |
 |---|---|---|
 | `implementation_state` | `implemented`, `partially_implemented`, `missing` | What code exists. |
-| `validation_state` | `not_validated`, `analytically_validated`, `clinically_validated` | What evidence exists that the output is correct. Engineering tests are not validation. |
+| `validation_state` | `not_validated`, `technically_tested`, `analytically_validated`, `clinically_validated` | What evidence exists that the output is correct. `technically_tested` means engineering tests (unit, golden, synthetic positive/negative, QC-failure, reference handling, performance) run in CI; it is **not** validation. |
 | `status_label` | `clinically_validated` if the validation axis says so; otherwise the implementation state | The single word for a reader. |
 
 Current registry (2026-12-08):
 
 | Layer | Status label | Validation | What exists | What is missing |
 |---|---|---|---|---|
-| `small_variant` | implemented | not_validated | FreeBayes calling, VCF parsing, 19/28 ACMG criteria, fail-closed negative pathway | 9 ACMG criteria; gVCF, BAM, CRAM input |
-| `copy_number_variant` | partially_implemented | not_validated | External-caller ingestion, validation, storage (0010), map, API | Detection, Riggs 2020 interpretation, population frequency, report inclusion |
-| `structural_variant` | partially_implemented | not_validated | Same as CNV, plus breakend pairing | Detection, gene-overlap interpretation, population frequency, report inclusion |
-| `mitochondrial` | partially_implemented | not_validated | gnomAD-mt PM2_Supporting/BA1/BS1, heteroplasmy context, compartment gate | Low-level heteroplasmy detection, haplogroup, MITOMAP/HelixMTdb, mt predictors, large deletions |
-| `repeat_expansion` | missing | not_validated | — | Everything |
-| `rna` | missing | not_validated | — (DNA splice prediction belongs to `small_variant`) | Everything |
-| `methylation` | missing | not_validated | — | Everything |
+| `small_variant` | implemented | technically_tested (+ recorded reporting basis) | FreeBayes calling, VCF parsing, 19/28 ACMG criteria, fail-closed negative pathway; `geper/engines/small_variant` adapter cross-checked against the existing pathway; truth-set concordance tool; mosaicism flag | 9 ACMG criteria; gVCF/BAM/CRAM input; GIAB analytical validation |
+| `copy_number_variant` | partially_implemented | technically_tested | External-caller ingestion, storage, map, API; `geper/engines/cnv_sv` Riggs 2020 scoring (sections 1-3) | Detection; Riggs sections 4-5; clinical review of the transcription; population frequency; report inclusion |
+| `structural_variant` | partially_implemented | technically_tested | As CNV, plus breakend pairing and gene/breakpoint annotation; DEL/DUP scored as CNV | Detection; interpretation of INV/INS/BND/TRA; population frequency; report inclusion |
+| `mitochondrial` | partially_implemented | technically_tested | gnomAD-mt criteria, compartment gate; `geper/engines/mitochondrial` low-level heteroplasmy caller from mpileup | Pipeline wiring (no chrM pileup produced); haplogroup; MITOMAP/HelixMTdb; predictors; large deletions |
+| `repeat_expansion` | partially_implemented | technically_tested | `geper/engines/repeat_expansion`: 6-locus catalogue (unverified, pending director sign-off), ExpansionHunter VCF/TSV, CI-based categories | STR genotyping; threshold verification; more loci; interruptions/mosaicism; report inclusion |
+| `rna` | partially_implemented | technically_tested | `geper/engines/rna`: junctions vs GTF, robust-z expression outliers (cohort >= 50), fusion parsing, STAR QC; observations only | Alignment; intron retention; FRASER/OUTRIDER models; artefact model; ClinGen SVI RNA rules |
+| `methylation` | partially_implemented | technically_tested | `geper/engines/methylation`: Bismark/modkit/array parsers, lab regions and ranges, conversion/depth QC | Episignatures; CpG counting from reference; array control QC; lab ranges |
 
 **No layer is clinically or analytically validated**, the small-variant pipeline included: its clinical validation
 (`VALIDATION_READINESS_RUBRIC.md` domain D1) is unscored. That matches what the repository already says about itself; its
@@ -116,34 +116,44 @@ This is `geper/report/negative_result.py`'s rule ("a missing fact never yields a
   the derived state is kept in the reasons for audit);
 - otherwise the derived state.
 
-Today the gate refuses every layer.
+Two audiences (`AUDIENCE_PATIENT`, `AUDIENCE_CLINICIAN`):
 
-## 5. Decision needed before wiring (Step 6, not now)
+- **patient**: only a `clinically_validated` layer, or a layer with a recorded `clinical_reporting_basis`. Today that is
+  `small_variant` alone, on its existing basis (a draft for mandatory review), which keeps today's reports unchanged.
+- **clinician**: additionally a `technically_tested` layer, always labelled RESEARCH USE ONLY with its validation state in
+  the reasons.
 
-If the gate were wired into report rendering today, it would show **every** small-variant result as `unavailable`,
-because that layer is not yet validated. That is accurate, but it would change every existing report. The options are:
+The gate reads the registry when the report is built; a stale `validation_status` stamp inside a document cannot widen it.
 
-- (a) keep the existing small-variant report unchanged and apply the gate only to new layers;
-- (b) render the small-variant layer under an explicit "pending validation, draft for review" state.
+## 5. Resolved: the small-variant gate
 
-This is a product and clinical-owner decision. Step 1 deliberately wires nothing, so it changes no behaviour.
+Option (a) of the earlier decision was taken: `small_variant` is `technically_tested`, not clinically validated, and
+carries `clinical_reporting_basis` = its existing intended use (draft for mandatory review). Existing reports are unchanged;
+every new layer is withheld from patients until it is clinically validated.
 
-## 6. What this step does not do
+## 5a. Extension: `supplementary_sections`
 
-- It does not run, detect, annotate or classify anything.
+`geper/engines/small_variant/adapter.attach_supplementary_sections` may add a top-level `supplementary_sections` list
+(ROH / UPD pattern, aneuploidy screen, mosaicism flag from `geper/engines/genome_wide`) and re-seal the digest. They never
+change `findings` or `section_state`, and `geper/report/unified_report.py` does not render them: no registry layer covers
+them yet, so they reach neither report. Promoting ROH/UPD to its own layer needs a new analysis type, a registry row and a
+validation plan.
+
+## 6. What is not wired yet
+
+- The engines under `geper/engines/` produce documents from caller outputs; none is called by kim_pipeline, the clinical API or the PDF report yet.
 - It does not change `acmg_rules.py`, `findings_classification.py`, `negative_result.py`, `structural_vcf.py`, the clinical
   database or any report. `test_nothing_in_the_existing_pipeline_imports_these_modules_yet` proves no production module
   imports the new code.
 - It does not add database storage for genomic-result documents. That needs a migration and tenant-isolation tests, and
   belongs with the first phase that produces them.
 
-## 7. Verification
+## 7. Verification (2026-12-08, after the six engines were merged)
 
 | Check | Result |
 |---|---|
-| `python -m pytest shared/tests/` | 177 passed (with `psutil` installed, as CI installs it) |
-| New tests alone | 134 passed across the three new files |
-| `ruff check shared/` | clean |
-| `mypy --config-file=mypy-wide.ini` (both modules added) | clean, 189 files |
-| `mypy --strict` on both modules | clean. They are not added to `mypy.ini`, whose 14-file strict scope is pinned by `test_static_analysis_config.py`. |
-| Existing suites the new code reuses: `geper/tests/test_findings_classification.py`, `test_negative_result_reports.py`, `test_mtdna_*` (3 files); `clinical/tests/test_genome_structural.py`, `test_genome_analysis.py`, `test_genome_map_endpoints.py` | unchanged: 116 passed; 183 passed, 33 skipped (PostgreSQL-backed, run in CI) |
+| `python -m pytest shared/tests/` | 201 passed |
+| Engine, report and reused suites (`geper/tests/test_engine_*`, `test_bij_explainer.py`, `test_unified_report.py`, `test_mtdna_*`, `test_vcf_concordance.py`, `test_findings_classification.py`, `test_negative_result_reports.py`) | 912 passed, 217 subtests, 0 skipped |
+| `ruff check` | clean |
+| `mypy --config-file=mypy-wide.ini` (all engines and both report modules added) | clean, 231 files |
+| Full geper / clinical suites | run in CI on PR #58 (local interpreter is Python 3.13; the suite requires 3.11-3.12) |

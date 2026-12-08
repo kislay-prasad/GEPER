@@ -143,15 +143,28 @@ REGISTRY: Dict[str, AnalysisCapability] = {
             Component("geper/pipeline/acmg_rules.py", "ACMG/AMP criteria and combination"),
             Component("geper/report/findings_classification.py", "P/LP, VUS, benign, unclassified categories"),
             Component("geper/report/negative_result.py", "fail-closed negative-result pathway"),
+            Component(
+                "geper/engines/small_variant/adapter.py",
+                "shared-format adapter, cross-checked against the existing pathway",
+            ),
+            Component(
+                "scripts/validation/vcf_concordance.py", "truth-set concordance harness (not a hap.py replacement)"
+            ),
+            Component(
+                "geper/engines/genome_wide/mosaicism.py", "mosaicism flag; detection floor read from the caller config"
+            ),
         ),
         implemented_features=(
             "19 of 28 ACMG/AMP criteria evaluated per variant (ACMG_CRITERIA_COVERAGE.md)",
             "population, clinical, conservation, protein and splice-prediction evidence with per-source provenance",
             "fail-closed negative-result reports (QC thresholds, caller completion)",
+            "geper-genomic-result/1 adapter; any disagreement with the existing pathway makes the section unavailable",
+            "stdlib truth-set concordance tool (recall, precision, F1, genotype concordance by type and indel size)",
         ),
         missing_features=(
             "9 ACMG/AMP criteria never evaluated (PS2, PS4, PM3, PM6, PP2, PP5, BS2, BP2, BP5)",
             "gVCF, BAM and CRAM input",
+            "analytical validation against GIAB HG001-HG007 with hap.py / vcfeval and stratification BEDs",
         ),
         evidence_sources=(
             "ClinVar",
@@ -168,6 +181,7 @@ REGISTRY: Dict[str, AnalysisCapability] = {
         limitations=(
             _NO_VALIDATION_LIMITATION,
             "Structural variants, repeat expansions, deep-intronic/regulatory variants and low-level mosaicism are not excluded.",
+            "Mosaic variants below the FreeBayes --min-alternate-fraction (0.2) are not called.",
         ),
         tests=(
             "geper/tests/test_findings_classification.py",
@@ -175,6 +189,10 @@ REGISTRY: Dict[str, AnalysisCapability] = {
             "geper/tests/test_acmg_net_points.py",
             "geper/tests/test_variant_normalization.py",
             "kim_pipeline/tests/test_pipeline_variant_calling.py",
+            "geper/tests/test_engine_small_variant_adapter.py",
+            "geper/tests/test_engine_small_variant_integration.py",
+            "geper/tests/test_engine_genome_wide_mosaicism.py",
+            "geper/tests/test_vcf_concordance.py",
         ),
         audit_reference=AUDIT + " section 1.1",
         clinical_reporting_basis=(

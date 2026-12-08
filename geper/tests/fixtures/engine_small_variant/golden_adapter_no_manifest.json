@@ -15,7 +15,7 @@
     ],
     "status": "not_attested"
   },
-  "digest_sha256": "b2e0680cad7cc16ed5d376611ddf4a946923028aa064a5531950762dc0ad0252",
+  "digest_sha256": "b6387e96af79286678eb6049331bdc9a27c808cd9722a758fab1fdc5bc892326",
   "engine": {
     "adapter": {
       "name": "geper.engines.small_variant",
@@ -289,6 +289,7 @@
   "limitations": [
     "Not validated: no analytical or clinical validation study exists for this layer. Engineering tests show the code behaves as written, not that its results are correct for patients.",
     "Structural variants, repeat expansions, deep-intronic/regulatory variants and low-level mosaicism are not excluded.",
+    "Mosaic variants below the FreeBayes --min-alternate-fraction (0.2) are not called.",
     "Fail-closed: the shared derivation and the existing small-variant pathway do not agree (section_state_differs:shared_derivation=unavailable:existing_pathway=positive). The section is unavailable until the discrepancy is resolved by a reviewer."
   ],
   "not_tested_reason": null,

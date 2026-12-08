@@ -427,6 +427,9 @@ class TestTheRouteCensus:
             ("/exceptions/worklist", ("GET",)),
             ("/exceptions/{exception_id}", ("PATCH",)),
             ("/portal/me", ("GET",)),
+            # INDIA-READINESS / DPDP s.11 (docs/india_readiness/06_DPDP_GAP_CLOSURE.md, G-3). The patient's own data summary: counts,
+            # consent statuses, recipients and declared processors. No identifier in any channel; no report id or content.
+            ("/portal/me/data-summary", ("GET",)),
             ("/portal/me/tests", ("GET",)),
             # w135. The two patient report routes. They carry METADATA AND
             # RELEASE STATE and nothing else, because `reports` has no content
@@ -769,7 +772,8 @@ class TestTheRouteCensus:
         # RPT-13 (+1): the audit-only read of a retracted report's original artefact.
         # 107 with HOSPITAL ONBOARDING (migration 0024, WP4): four token routes and nine Administrator routes (EXPECTED above names each).
         # 109 with ONB-53 (option C): `GET` and `PUT /admin/organisation/retention-policy`.
-        assert len(census) == 109, census
+        # 110 with INDIA-READINESS / DPDP s.11: `GET /portal/me/data-summary` on `portal_endpoints.py`, a module already in the set.
+        assert len(census) == 110, census
         assert all(path and path.startswith("/") for path, _ in census), census
         assert all(methods for _, methods in census), census
 

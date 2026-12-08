@@ -1,64 +1,153 @@
-# 14. India deployment readiness dashboard, and what stops a pilot and a launch
+# 14. Final acceptance report: India readiness (2026-12-08)
 
-**Verdict (2026-12-08): GEPER is NOT ready for a supervised clinical pilot, and NOT ready for commercial launch in India.** The
-engineering that can be done without outside parties is largely in place or in review. What remains is held by a laboratory
-partner, a clinical geneticist, counsel, the regulator and data owners, as listed below.
+**Verdict: GEPER is NOT India-ready. It is not ready for a supervised clinical pilot and not ready for commercial launch.**
+Engineering that can be done without outside parties is largely done and in review. Every launch-critical item that remains is held by
+a laboratory partner, an independent clinical geneticist, counsel, the regulator, DBT or the founder. **The programme is not complete**:
+see section 3 for engineering that is still incomplete. Nothing here claims NABL accreditation, ISO 15189 conformity, a CDSCO
+classification or licence, clinical validation, complete ACMG/AMP support, DPDP compliance, GenomeIndia permission or any laboratory
+partnership. A feature existing in software is never offered here as evidence of compliance.
 
-Nothing here claims NABL accreditation, ISO 15189 conformity, CDSCO classification or licence, clinical validation, complete
-ACMG/AMP support, DPDP compliance, or GenomeIndia data-use permission.
+Status words: **ENG COMPLETE** · **ENG INCOMPLETE** · **EXTERNAL PERMISSION PENDING** · **CLINICAL VALIDATION PENDING** ·
+**LEGAL/REGULATORY PENDING** · **PRODUCTION DEPLOYMENT PENDING**.
 
-## 1. Dashboard by phase
+## 1. Repository and PR status (verified against GitHub, not earlier messages)
 
-| Phase | Engineering status | Overall status | Blocking item | Detail |
+All PRs are drafts. None is merged and none may be merged until the items in section 3 and 13 close. Stack order: #60 → #61, #62, #63, #64, #65, #66.
+
+| PR | Content | Clinical pytest (PostgreSQL) | ruff / mypy / pip-audit / kim / shared / geper / deployment | gitleaks |
 |---|---|---|---|---|
-| 1 ACMG/AMP | 26 of 28 criteria evaluable (17 from data, 9 from lab-asserted reviewed evidence); 2 unavailable (PP2, PP5); none claimed complete | **PARTIAL** | CLIN review (C-1, C-4) | doc 02, PR #61 |
-| 2 Indian genomics | GI-DB gate, dataset validator, manifest, source register; gnomAD SAS and 1000 Genomes SAS in use | **BLOCKED** for GenomeIndia | DBT permission (D-1) | doc 01, PR #62 |
-| 3 Clinical validation | Framework, statistics, empty criteria file, post-installation checklist | **BLOCKED** | Laboratory partner (F-2, B-1–B-6) | docs 03, 09, PR #63 |
-| 4 DPDP | s.11 summary; tracked requests with 90-day clock; opt-in refusal after withdrawal; breach runbook | **PARTIAL** | Legal L-1–L-8; founder F-3, F-4 | docs 06, 10 |
-| 5 NABL / ISO 15189 | Map, citation register, audit, retention locks, legal holds, two-person approval | **PARTIAL** | Lab SOPs and licensed-standard check (B-7, B-9) | doc 05 |
-| 6 CDSCO | Preliminary assessment and questions for counsel | **BLOCKED** | Intended use (F-1); counsel (R-1–R-3) | doc 04 |
-| 7 Clinical integration | Order → sample → run → interpretation → two-person review → release → portal works end to end; render gate added | **PARTIAL** | Unified module decision (F-6) | doc 07 |
-| 8 Deployment | Auth, MFA, tenant isolation, audit, readiness probe | **PARTIAL** | TLS, backups, scanning, monitoring (doc 13) | doc 13 |
+| #60 | Audit docs 01–08 (base) | pass | pass | **fail** (finding F-A) |
+| #61 | ACMG case-level evidence, slim-image fix | pass | pass | **fail** (F-A) |
+| #62 | Indian dataset validator, source register (one clean commit `ebac974`) | pass (earlier run), re-run in progress | pass | **fail** (F-A) |
+| #63 | Clinical validation framework | pass | pass | **fail** (F-A) |
+| #64 | Programme docs 11–18 | pass | pass | **fail** (F-A) |
+| #65 | DPDP Data Principal requests (one clean commit `ec73ef3`) | in progress | pass except geper in progress | **fail** (F-A) |
+| #66 | Report-render gate | in progress | pass except geper in progress | **fail** (F-A) |
+| #58 | Expansion branch (another workstream) | in progress on new head `bbc14d4` | in progress | in progress |
 
-## 2. Counts (computed from the status column of docs 12 and 13)
+**Finding F-A** is one false positive: `9e775b3:.gitleaksignore:generic-api-key:61`, a comment on PR #58's branch that quotes the line
+it allow-lists. CI scans every branch, so it turns every PR red. A full-history scan of a fresh clone (1211 commits, all branches) shows
+it as the **only** finding. The earlier findings are gone: `b9c4a74` (removed by the approved rewrite of #62) and `c2dbf53` (my own
+false positive, removed by the approved squash of #65; all DPDP work and tests preserved, tree identical). I asked #58's author to fix
+F-A on that PR; I did not touch their branch and added no suppression. Evidence: PR comments on #58, #61, #62, #65, #66.
 
-| | IMPLEMENTED | PARTIAL | BLOCKED | NOT STARTED |
-|---|---|---|---|---|
-| Deployment checklist (doc 13, 41 items) | 5 | 19 | 3 | 14 |
-| External dependencies (doc 12, 40 items) | 0 | 0 | 33 | 7 |
+## 2. Engineering completion (ENG COMPLETE only where tests exist and CI/local runs passed)
 
-## 3. What prevents a supervised pilot
+| Item | Status | Evidence |
+|---|---|---|
+| Case-level ACMG evidence (PS2, PM6, PM3, BP2, PP1, BS4, BS2, BP5, PS4) behind a two-person-reviewed lab file | ENG COMPLETE; CLINICAL VALIDATION PENDING | #61, `geper/tests/test_case_level_acmg_evidence.py`, doc 02 |
+| BP7 and PM4 corrections; population-priority defect F-1 | ENG COMPLETE | #60/#61, doc 02 |
+| Indian dataset validator, source register, GI-DB gate | ENG COMPLETE; EXTERNAL PERMISSION PENDING | #62, doc 01 |
+| Validation framework (statistics, empty criteria file, checklists) | ENG COMPLETE; CLINICAL VALIDATION PENDING | #63, doc 03, doc 09 |
+| DPDP: s.11 summary, tracked requests with 90-day clock, withdrawal handling, breach runbook | ENG COMPLETE for what code can do; LEGAL/REGULATORY PENDING | #60, #65, docs 06, 10 |
+| Report-render gate (database-backed: state, retraction, consent, amendments) | ENG COMPLETE | #66, 11 tests, doc 07 |
+| Route, permission and migration regression tests | ENG COMPLETE | 43 census files run serially against a private PostgreSQL: DPDP branch 1307 passed, 10 failed, of which 6 are base environment failures (no password for the legacy `clinical_app` login) and 4 were real regressions that are fixed; gate branch 1286 passed, 8 failed (6 base + 2 real, fixed); CI clinical job passes on #60–#64 |
+| Unified doctor/patient report wired to the release path | **ENG INCOMPLETE** | the module exists only on #58, no caller (doc 07 U-5, U-6); needs #58 merged or cherry-picked and a clinician to sign the patient wording |
+| Re-run of the full 43-file set in one pass after the last two fixes | **ENG INCOMPLETE** | fixed files were re-run individually and pass; CI on #65 and #66 is the arbiter and is still running |
+| Evo2 and every AI model | **CLINICAL VALIDATION PENDING** | doc 17: Evo2 never executed; others ran once on synthetic input; none validated |
+| Checkpoint/resume behaviour; GRCh37 unhinted gene path; rsID route to ClinVar | **ENG INCOMPLETE (not verified)** | doc 17 §2 |
 
-In order. Each must be closed before a single patient sample is reported through GEPER, even under supervision.
+## 4. ACMG implementation matrix (all 28 criteria; from the code audit in doc 02, re-read at the current commit)
 
-1. **No laboratory partner.** Without one there is no wet lab, no validation data, no NABL scope, no SOPs, and no qualified people to
-   approve reports (F-2).
-2. **No validation evidence.** V-1 (accuracy against GIAB), V-2 (precision), V-6 (negatives) and V-7 (installation verification) have
-   not been run; acceptance criteria have not been set by a laboratory director. The tooling exists (PR #63); the evidence does not.
-3. **Regulatory position unknown.** Whether the pilot itself needs a CDSCO test licence or performance-evaluation permission depends on
-   an intended use that has not been fixed and an opinion that has not been obtained (F-1, R-1, R-2).
-4. **No independent clinical review** of the classification logic (C-1) or concordance study (C-2).
-5. **Deployment basics missing:** TLS, scheduled encrypted backups with a tested restore, an image scan, monitoring and alerting
-   (doc 13 S-5, B-1, B-2, S-7, M-2).
-6. **DPDP decisions outstanding** that the pilot cannot run without: the consent notice and its version on each consent (L-3, G-6),
-   the withdrawal recording policy (F-3), a named grievance contact (F-4), the hospital's processor list (H-2).
-7. **Retention cannot be operated** until Legal rules on minors and on erasure versus retention (L-1, L-2).
+"Fully implemented to the published specification: **0 of 28**." No criterion is forced to fire; each fires only on its own evidence.
 
-## 4. What additionally prevents a commercial launch
+| Status | Count | Criteria |
+|---|---|---|
+| Partial (runs; proxy, default strength or subset of the spec) | 17 | PVS1, PS1, PS3, PM1, PM2, PM4, PM5, PP3, PP4, BA1, BS1, BS3, BP1, BP3, BP4, BP6, BP7 |
+| Partial, laboratory-asserted (fires only from a two-person-reviewed case file) | 9 | PS2, PM6, PM3, BP2, PP1, BS4, BS2, BP5, PS4 |
+| Never fires | 2 | PP2 (no constraint resource), PP5 (withheld by ClinGen SVI policy) |
 
-1. CDSCO licence on the route counsel advises (MD-7/MD-9 or other), with a QMS (ISO 13485 / Fifth Schedule), an IEC 62304 software
-   lifecycle file and an ISO 14971 risk file (R-3, F-7).
-2. NABL accreditation of the partner laboratory with GEPER in scope, and half-yearly LIS verification in operation (B-6).
-3. V-4 (Indian cohort) and V-5 (EQA) evidence.
-4. A penetration test and a capacity measurement at commercial volume (S-8, I-4).
-5. Processor contracts and the breach-notification chain (L-4, L-5).
-6. Optional but expected for Indian interpretation: written DBT permission for GenomeIndia frequencies (D-1).
+Known specification gaps left **unchanged on purpose** because changing classification logic needs a clinical geneticist's sign-off, not
+an engineer's: PM2 defaults to Moderate (SVI 2020 recommends Supporting); PP3/BP4 are not Pejaver-2022 calibrated; BS1 uses 0.01 for every
+gene; BP6 is applied though SVI advises against it; combination uses the Tavtigian points scale, not the 2015 table. Owner: CLIN (C-1, C-4).
 
-## 5. Pre-existing test failures (not regressions)
+## 5. Indian datasets and GI-DB (doc 01, #62)
 
-Measured in this container on the base branch and on each PR branch, with identical results:
+GI-DB reader exists and is **gated off** until DBT gives written permission for GEPER's commercial use (D-1): **EXTERNAL PERMISSION PENDING**.
+Provenance, checksum and genome-build validation are implemented. gnomAD South Asian and 1000 Genomes SAS are used and are **not** treated
+as representative Indian data. IndiGenomes is queried as an online service (`annotation/indigenomes.py`); its licence for commercial use is not established here.
 
-* `geper/tests/test_c3_grch37_full_engine.py` and `geper/tests/test_negative_result_subprocess.py`: the engine-driver subprocess
-  cannot start in this container.
-* `clinical/tests/test_verify_data11_privileges_and_bypass.py` (and related privilege tests that log in as `clinical_app`): the
-  private PostgreSQL used here has no login password for the retired `clinical_app` role. These run in CI.
+## 6. Clinical validation (doc 03, #63)
+
+Results obtained: **none.** No GIAB comparison, no precision run, no Indian cohort, no concordance study and no independent review has
+occurred. The framework and an empty acceptance-criteria file exist; synthetic test data is kept apart from real clinical data. Required:
+a laboratory partner (F-2), a laboratory director to set criteria, an independent clinical geneticist (C-1, C-2). **CLINICAL VALIDATION PENDING.**
+
+## 7. DPDP matrix (docs 06, 10, 18; Rules in force: 1, 2, 17–21 since 13 Nov 2025; Rule 4 since 13 Nov 2026; Rules 3, 5–16, 22, 23 from 13 May 2027)
+
+| Obligation | Engineering | Still needs |
+|---|---|---|
+| Consent records, purpose, withdrawal | IMPLEMENTED in code; withdrawal blocks release and portal view | Policy choice F-3; notice text L-3; version on each consent (G-6, PARTIAL) |
+| Access to own data (s.11) | IMPLEMENTED (`/portal/me/data-summary`) | Counsel check of content |
+| Grievance and requests (s.13, 90 days) | IMPLEMENTED (#65, migration 0026, 33 tests) | Named contact and SLA (F-4) |
+| Correction and erasure | Requests tracked; **the act itself is not automated** | Counsel ruling on erasure vs NABL retention (L-1) |
+| Retention, minors | Retention locks and legal holds exist | Age and exemption ruling (L-2) |
+| Breach handling | Runbook, affected-person SQL (plans cleanly on the schema) | Decision owner, notice templates, drill (L-4) |
+| Audit, roles, isolation | IMPLEMENTED, guard-tested | External penetration test (S-8) |
+| Encryption, backups | **NOT STARTED / PARTIAL**, see section 9 | Production deployment |
+| Cross-border | Lookups send variant coordinates only, no patient IDs (doc 16 addendum) | Counsel on whether that is a transfer |
+
+## 8. Regulatory applicability matrix
+
+See doc 18 (33 rows, each with source, binding-or-guidance, applicability, action and status). Key points, all **LEGAL/REGULATORY PENDING**:
+CDSCO software guidance is final (CDSCO/MD/GD/MDSW/01/2026, known only from summaries); Class C for human genetic testing is plausible and not
+established; the manufacturer and intended-use wording are founder decisions (F-1); NABL, ISO 15189, ISO 27001 and ISO 13485 are **not shown to be
+mandatory** for the software and are expected through the lab partner or the CDSCO QMS; DISHA is a draft; CERT-In 6-hour reporting and 180-day in-India log
+retention are in force. Several points could not be read at the primary source (CDSCO and Gazette pages were unreachable) and are marked UNVERIFIED.
+
+## 9. India hosting readiness (docs 13, 16)
+
+Nothing was migrated or changed. Today: API published on 127.0.0.1 only; non-root user, read-only filesystem, dropped capabilities, Docker
+secrets, healthchecks, `pip-audit` in CI (**PARTIAL**). **Not present:** TLS termination (the deployment guide says nothing terminates TLS), scheduled
+or encrypted backups with a tested restore, an image vulnerability scan, monitoring and alerting, a database `sslmode` setting, key management,
+an India region. No blanket health-data localisation rule was found in the primary sources that could be read; counsel to confirm (doc 16).
+**PRODUCTION DEPLOYMENT PENDING; ENG INCOMPLETE for TLS, backups, scanning, monitoring.**
+
+## 10. Doctor and patient reports (doc 17)
+
+Core engine: results JSON, full clinician report, short PDF, with draft banners. Platform: the patient portal serves only released, non-withdrawn,
+consented reports; #66 adds the single gate. The separate doctor/patient builder is on #58 only and is not connected: **ENG INCOMPLETE**. Patient wording is not
+clinician-reviewed.
+
+## 11. Laboratory partnership shortlist (doc 15)
+
+11 candidates researched from public sources; **no contact made, no partnership exists, willingness unknown for all**. NABL scope covering NGS was
+**not confirmed for any**. MedGenome and Strand are likely competitors. An outreach email is drafted and **not sent**. EXTERNAL PERMISSION PENDING.
+
+## 12. Security and CI results
+
+Full-history gitleaks: 1 finding (F-A) across 1211 commits and all branches. CI on #60–#64: clinical PostgreSQL, ruff, mypy, pip-audit, kim_pipeline, shared, geper
+and deployment build all pass. Pre-existing failures in the local private database (not regressions): tests that log in as the retired `clinical_app` role
+(no password in the private database; they run in CI), plus `geper/tests/test_c3_grch37_full_engine.py` and `test_negative_result_subprocess.py`, whose subprocess cannot start in this container.
+No test was skipped, disabled or weakened. Not run: an external penetration test, a capacity test, an image vulnerability scan.
+
+## 13. Remaining approvals and dependencies
+
+Detailed with owners in doc 12 (40 items, 0 closed) and doc 13 (41 items: 5 implemented, 19 partial, 3 blocked, 14 not started).
+
+* **External permission:** DBT permission for GenomeIndia (D-1); laboratory partner and hospital (F-2); IndiGenomes commercial-use terms.
+* **Independent clinical validation:** GIAB accuracy, precision, negatives, installation verification, Indian cohort, EQA; clinical-geneticist review of the classification logic and the case-evidence functions; clinician sign-off of patient wording.
+* **Legal/regulatory:** CDSCO classification and route; erasure vs retention; minors; consent notice; breach chain; processor contracts; cross-border position.
+
+## 14. Known limitations and risks
+
+* ACMG: zero criteria fully to specification; Moderate PM2 can inflate pathogenic totals relative to SVI 2020.
+* No model validated; Evo2 untested; regulatory-effect scores are uncalibrated.
+* South Asian reference data is not Indian population data.
+* No TLS, backups, scanning or monitoring in the shipped deployment.
+* Research documents 15, 16 and 18 were produced from public sources by delegated research; unverified items are marked in them and must be confirmed by counsel or the organisation concerned.
+
+## 15. Final launch-readiness verdict
+
+**NOT READY** for a supervised pilot or for commercial launch. The shortest honest path: appoint a laboratory partner and an independent clinical geneticist; fix the intended use; obtain regulatory and DPDP counsel's rulings; stand up TLS, encrypted backups with a tested restore, scanning and monitoring in an India region; run the validation; then re-assess.
+
+## Founder decision list (only decisions that need you)
+
+1. **F-A:** nothing needed from you beyond making sure #58's author fixes the `.gitleaksignore` comment (or approving a narrowly scoped allow-list entry for the one fingerprint).
+2. **Intended use, legal manufacturer and claims** (F-1). Everything regulatory depends on it.
+3. **Laboratory partner and pilot hospital** (F-2): approve outreach using doc 15 (nothing has been sent).
+4. **Consent-withdrawal recording policy** (F-3) and **named grievance contact with response times** (F-4).
+5. **Hosting region and provider** (F-5): approve a provider short-list from doc 16 before any migration.
+6. **What to do with #58's unified report module** (F-6): merge it behind the render gate, or defer.
+7. **QMS owner** (F-7) and **whether MFA is mandatory for every staff role** (F-8).
+8. **Counsel**: authorise engagement of Indian regulatory and privacy counsel for the questions in docs 12 and 18.

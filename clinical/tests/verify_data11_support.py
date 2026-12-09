@@ -184,6 +184,8 @@ _OVERRIDES: dict[str, dict[str, Any]] = {
             }
         ),
     },
+    # MIGRATION 0027: a request is due AFTER it is submitted and within 90 days; the catalogue-derived seeding gives every timestamp column the same literal
+    "data_principal_requests": {"due_by": "2026-09-01T12:00:00+00"},
     "call_set_events": {"actor_role": "Lab technician"},
     "report_legal_hold_events": {"event": "released"},
     "call_sets": {

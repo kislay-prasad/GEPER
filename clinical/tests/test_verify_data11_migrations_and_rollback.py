@@ -134,7 +134,7 @@ def _columns_now(conn):
 class TestFreshApplyEqualsSchemaSql:
     def test_every_migration_has_its_checksum_stamped_in_schema_sql_and_a_rollback_from_0014(self):
         migrations = migrate.discover()
-        assert [m.version for m in migrations] == list(range(1, 27))  # 0025: ONB-41 + ONB-51 (24 -> 25); 0026: genomic result documents (26)
+        assert [m.version for m in migrations] == list(range(1, 28))  # 0025: ONB-41 + ONB-51 (24 -> 25); 0026: genomic result documents (26); 0027: DPDP Data Principal requests (27)
         schema = re.sub(
             r"\s+", " ", (ROOT / "clinical" / "schema.sql").read_text(encoding="utf-8")
         )  # the stamp block is column-aligned
@@ -160,12 +160,12 @@ class TestFreshApplyEqualsSchemaSql:
         with scratch_database("v1_fresh") as dsn, connect(dsn) as c:
             applied = migrate.migrate(c)
             c.commit()
-            assert applied == tuple(range(1, 27)), applied
+            assert applied == tuple(range(1, 28)), applied
             snap_migrated = catalogue_snapshot(c)
             hist_migrated = history(c)
             differences = diff(snap_schema, snap_migrated)
             assert differences == {}, differences
-            assert hist_schema == hist_migrated and len(hist_migrated) == 26
+            assert hist_schema == hist_migrated and len(hist_migrated) == 27
             assert [(v, n, ck) for v, n, ck in hist_migrated] == [
                 (m.version, m.name, m.checksum) for m in migrate.discover()
             ]

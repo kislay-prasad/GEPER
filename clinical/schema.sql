@@ -6685,7 +6685,7 @@ CREATE POLICY tenant_bound_retention ON data_principal_request_events FOR ALL TO
 -- MIGRATION-ASSERT: to_regclass('guardian_authorisation_events') IS NOT NULL AND to_regclass('guardian_consent_policy_versions') IS NOT NULL
 -- MIGRATION-ASSERT: NOT has_table_privilege('clinical_web', 'guardians', 'UPDATE') AND NOT has_table_privilege('clinical_web', 'guardian_authorisations', 'DELETE')
 -- MIGRATION-ASSERT: NOT has_table_privilege('clinical_web', 'guardian_authorisation_events', 'UPDATE') AND NOT has_table_privilege('clinical_web', 'guardian_consent_policy_versions', 'UPDATE')
--- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'consents' AND column_name = 'authorised_by')
+-- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = 'public.consents'::regclass AND attname = 'authorised_by' AND NOT attisdropped)
 
 CREATE TABLE guardian_consent_policy_versions (
     org_id                    UUID        NOT NULL,
@@ -7084,6 +7084,6 @@ INSERT INTO schema_migrations (version, name, checksum) VALUES
     (25, 'platform_credential_verifier_and_onboarding_audit', '162fb77c4de5474e92bf0e82751fe718756ea52f409c8e47a882b996b280c629'),
     (26, 'genomic_result_documents', '4a21e5742ef6785029598e85873456e6eb855e480f2004ec690a7bb8e0b7ccdb'),
     (27, 'data_principal_requests', 'edd767a1f436dca829e9fa32cffe7340504ec3e0eb3d5a848da3f6f8dfaeb87e'),
-    (28, 'guardian_consent', 'c263f47d1625d829265bd687d89774712a9a1d12c1327a07e939b33f1c3034c7'),
+    (28, 'guardian_consent', 'dadbe29ea5ee379b9827cf172dea81a504151cdb51e71287160190dfed98ff87'),
     (29, 'data_principal_request_periods', '09e87c4b4b9df12d495e8b6c43cc2f6ce52da76c99e158e928c7783f7b27c7dd'),
     (30, 'breach_reporting_workflow', '99e59afc38b765ee31bc17d82f3265a32a92cf82851dfe6a9a6d7c909fd72249');

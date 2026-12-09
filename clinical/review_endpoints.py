@@ -1514,9 +1514,10 @@ class BreachDeliveryBody(BaseModel):
     note: Optional[str] = None
 
 
-def _breach_call(fn, *args, status_code: int = status.HTTP_200_OK):
+def _breach_call(call, status_code: int = status.HTTP_200_OK):
+    """Runs one domain call (passed as a thunk so the handler itself still contains exactly one `dao.` call) and maps its refusals."""
     try:
-        out = fn(*args)
+        out = call()
     except AuthorizationError:
         raise _forbidden()
     except NotFoundError:
@@ -1528,7 +1529,7 @@ def _breach_call(fn, *args, status_code: int = status.HTTP_200_OK):
 
 @router.get("/breach-incidents", summary="List breach incidents (Legal and Privacy, Administrator, Auditor)", responses=_COMMON)
 def list_breach_incidents(session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)):
-    return _breach_call(dao.list_breach_incidents, session)
+    return _breach_call(lambda: dao.list_breach_incidents(session))
 
 
 @router.post(
@@ -1538,15 +1539,12 @@ def list_breach_incidents(session: Session = Depends(_get_session), dao: DataAcc
     responses=_COMMON,
 )
 def declare_breach_incident(body: BreachIncidentBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)):
-    return _breach_call(
-        dao.declare_breach_incident, session, body.title, body.summary, body.incident_type, body.aware_at, body.occurred_at,
-        status_code=status.HTTP_201_CREATED,
-    )
+    return _breach_call(lambda: dao.declare_breach_incident(session, body.title, body.summary, body.incident_type, body.aware_at, body.occurred_at), status_code=status.HTTP_201_CREATED)
 
 
 @router.get("/breach-incidents/{incident_id}", summary="One incident and where each obligation stands", responses=_COMMON)
 def read_breach_incident(incident_id: str, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)):
-    return _breach_call(dao.get_breach_incident, session, _target(incident_id))
+    return _breach_call(lambda: dao.get_breach_incident(session, _target(incident_id)))
 
 
 @router.post(
@@ -1558,10 +1556,7 @@ def read_breach_incident(incident_id: str, session: Session = Depends(_get_sessi
 def add_breach_evidence(
     incident_id: str, body: BreachEvidenceBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
 ):
-    return _breach_call(
-        dao.add_breach_evidence, session, _target(incident_id), body.description, body.sha256, body.location_ref,
-        status_code=status.HTTP_201_CREATED,
-    )
+    return _breach_call(lambda: dao.add_breach_evidence(session, _target(incident_id), body.description, body.sha256, body.location_ref), status_code=status.HTTP_201_CREATED)
 
 
 @router.post(
@@ -1573,10 +1568,7 @@ def add_breach_evidence(
 def record_breach_affected(
     incident_id: str, body: BreachAffectedBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
 ):
-    return _breach_call(
-        dao.record_breach_affected, session, _target(incident_id), [e.model_dump() for e in body.patients],
-        status_code=status.HTTP_201_CREATED,
-    )
+    return _breach_call(lambda: dao.record_breach_affected(session, _target(incident_id), [e.model_dump() for e in body.patients]), status_code=status.HTTP_201_CREATED)
 
 
 @router.get(
@@ -1585,7 +1577,7 @@ def record_breach_affected(
     responses=_COMMON,
 )
 def breach_notice_worklist(incident_id: str, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)):
-    return _breach_call(dao.list_breach_notice_worklist, session, _target(incident_id))
+    return _breach_call(lambda: dao.list_breach_notice_worklist(session, _target(incident_id)))
 
 
 @router.post(
@@ -1597,10 +1589,7 @@ def breach_notice_worklist(incident_id: str, session: Session = Depends(_get_ses
 def record_breach_notice_delivery(
     incident_id: str, body: BreachDeliveryBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
 ):
-    return _breach_call(
-        dao.record_breach_notice_delivery, session, _target(incident_id), _target(body.patient_id), body.outcome, body.channel, body.note,
-        status_code=status.HTTP_201_CREATED,
-    )
+    return _breach_call(lambda: dao.record_breach_notice_delivery(session, _target(incident_id), _target(body.patient_id), body.outcome, body.channel, body.note), status_code=status.HTTP_201_CREATED)
 
 
 @router.post(
@@ -1612,9 +1601,7 @@ def record_breach_notice_delivery(
 def prepare_breach_report(
     incident_id: str, body: BreachReportBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
 ):
-    return _breach_call(
-        dao.prepare_breach_report, session, _target(incident_id), body.regime, body.content, status_code=status.HTTP_201_CREATED
-    )
+    return _breach_call(lambda: dao.prepare_breach_report(session, _target(incident_id), body.regime, body.content), status_code=status.HTTP_201_CREATED)
 
 
 @router.post(
@@ -1626,7 +1613,7 @@ def prepare_breach_report(
 def decide_breach_report(
     report_id: str, body: BreachDecisionBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
 ):
-    return _breach_call(dao.decide_breach_report, session, _target(report_id), body.decision, body.note, status_code=status.HTTP_201_CREATED)
+    return _breach_call(lambda: dao.decide_breach_report(session, _target(report_id), body.decision, body.note), status_code=status.HTTP_201_CREATED)
 
 
 @router.post(
@@ -1638,10 +1625,7 @@ def decide_breach_report(
 def record_breach_report_submission(
     report_id: str, body: BreachSubmissionBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
 ):
-    return _breach_call(
-        dao.record_breach_report_submission, session, _target(report_id), body.happened_at, body.note, body.reference,
-        status_code=status.HTTP_201_CREATED,
-    )
+    return _breach_call(lambda: dao.record_breach_report_submission(session, _target(report_id), body.happened_at, body.note, body.reference), status_code=status.HTTP_201_CREATED)
 
 
 @router.post(
@@ -1653,7 +1637,4 @@ def record_breach_report_submission(
 def record_breach_report_acknowledgement(
     report_id: str, body: BreachAcknowledgementBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
 ):
-    return _breach_call(
-        dao.record_breach_report_acknowledgement, session, _target(report_id), body.happened_at, body.reference, body.note,
-        status_code=status.HTTP_201_CREATED,
-    )
+    return _breach_call(lambda: dao.record_breach_report_acknowledgement(session, _target(report_id), body.happened_at, body.reference, body.note), status_code=status.HTTP_201_CREATED)

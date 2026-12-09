@@ -2121,6 +2121,19 @@ ORG_SCOPED_TABLES = (
     # statement there is, and there are none.
     "report_retractions",
     "retraction_notifications",
+    # INDIA READINESS / migrations 0028-0030. All eleven carry org_id (so none may be exempted) and every statement against them binds it:
+    # the guardian consent records, the per-organisation request periods, and the breach incident ledger.
+    "guardian_consent_policy_versions",
+    "guardians",
+    "guardian_authorisations",
+    "guardian_authorisation_events",
+    "data_principal_request_period_versions",
+    "breach_incidents",
+    "breach_evidence",
+    "breach_reports",
+    "breach_report_events",
+    "breach_affected_persons",
+    "breach_notice_deliveries",
     # DBP-32 / migration 0013. `test_genes` gained `org_id` (backfilled from its parent test, NOT NULL, composite FK
     # (test_id, org_id) -> tests), so it is no longer exempt: the interlock above permits an exemption only where the
     # column does not exist. Every statement against it binds org_id: the INSERT in create_test writes it and the
@@ -18809,6 +18822,13 @@ class DataAccess:
         Takes no patient identifier. Never shows the legal basis note (an internal record), only the period and, for a grievance, that the law
         allows at most 90 days."""
         self._require_patient_session(patient_session)
+        # The periods belong to the organisation, not to the patient; the read is still bound to the session's own patient (a login whose
+        # patient record is gone is told nothing), which is the shape every portal read has.
+        if not self._query_one(
+            "SELECT 1 FROM patients WHERE org_id = %s AND patient_id = %s",
+            (patient_session.org_id, patient_session.patient_id),
+        ):
+            raise NotFoundError("no patient record for this session")
         periods = self._request_periods(patient_session.org_id)
         return [
             {

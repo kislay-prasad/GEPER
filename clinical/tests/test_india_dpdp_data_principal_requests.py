@@ -1,5 +1,5 @@
 # ruff: noqa: F811
-"""INDIA-READINESS / DPDP Act 2023 ss.12-14: tracked Data Principal requests (migration 0026; docs/india_readiness/06_DPDP_GAP_CLOSURE.md,
+"""INDIA-READINESS / DPDP Act 2023 ss.12-14: tracked Data Principal requests (migration 0027; docs/india_readiness/06_DPDP_GAP_CLOSURE.md,
 gaps G-2, G-4, G-5).
 
 Pinned here:

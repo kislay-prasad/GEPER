@@ -79,7 +79,7 @@ a laboratory partner (F-2), a laboratory director to set criteria, an independen
 |---|---|---|
 | Consent records, purpose, withdrawal | IMPLEMENTED in code; withdrawal blocks release and portal view | Policy choice F-3; notice text L-3; version on each consent (G-6, PARTIAL) |
 | Access to own data (s.11) | IMPLEMENTED (`/portal/me/data-summary`) | Counsel check of content |
-| Grievance and requests (s.13, 90 days) | IMPLEMENTED (#65, migration 0026, 33 tests) | Named contact and SLA (F-4) |
+| Grievance and requests (s.13, 90 days) | IMPLEMENTED (#65, migration 0027, 33 tests) | Named contact and SLA (F-4) |
 | Correction and erasure | Requests tracked; **the act itself is not automated** | Counsel ruling on erasure vs NABL retention (L-1) |
 | Retention, minors | Retention locks and legal holds exist | Age and exemption ruling (L-2) |
 | Breach handling | Runbook, affected-person SQL (plans cleanly on the schema) | Decision owner, notice templates, drill (L-4) |

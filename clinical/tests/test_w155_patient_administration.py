@@ -1274,7 +1274,7 @@ class TestNoPublicPatientSelfRegistration:
         )
         # AUTH-14: `/portal/password` is the third. It is NOT a registration route: it needs a live patient session AND the current
         # password of THAT session's own credential, and it writes nothing but that credential's hash. It takes no identifier.
-        # DPDP (migration 0026): `/portal/me/requests` is the fourth. It is NOT a registration route either: it needs a live patient session, takes no
+        # DPDP (migration 0027): `/portal/me/requests` is the fourth. It is NOT a registration route either: it needs a live patient session, takes no
         # patient identifier (the patient comes from the session), and writes only a request record about that patient's own data (a grievance, a
         # correction or erasure request, ...). It creates no credential and no patient.
         assert portal_writes == ["/portal/login", "/portal/logout", "/portal/me/requests", "/portal/password"], portal_writes

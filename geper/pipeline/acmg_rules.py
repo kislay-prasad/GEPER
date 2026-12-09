@@ -2192,6 +2192,20 @@ class ACMGRuleEngine:
         return None
 
     @staticmethod
+    def _ensemble_models_all_calibrated(ensemble_result: Optional[Dict[str, Any]]) -> bool:
+        """True only when the ensemble fired at least one model and each fired model's own calibration status classifies as
+        calibrated (pipeline.models.status). Uncalibrated or unreported -> False."""
+        if not ensemble_result or not ensemble_result.get("models_used"):
+            return False
+        from pipeline.models.status import CALIBRATED, _classify_calibration_text
+
+        individual = ensemble_result.get("individual_scores") or {}
+        return all(
+            _classify_calibration_text(((individual.get(key) or {}).get("details") or {}).get("calibration_status")) == CALIBRATED
+            for key in ensemble_result["models_used"]
+        )
+
+    @staticmethod
     def _pp3_bp4(
         alphamissense_result: Optional[Dict[str, Any]],
         mmsplice_result: Optional[Dict[str, Any]],
@@ -2388,7 +2402,11 @@ class ACMGRuleEngine:
         # revisit with a genuine per-predictor declaration only if a
         # future model's applicability actually diverges from this
         # missense/non-missense split.
-        if ensemble_result and ensemble_result.get("models_used") and not is_confirmed_missense:
+        # OWNER RULING: an UNCALIBRATED Enformer/Borzoi prediction must never trigger PP3 or BP4. The ensemble contributes only when
+        # every model that fired reports a CALIBRATED status; an uncalibrated model or one that reports none (honest absence, not a
+        # guess) contributes nothing, and the rest of the evidence decides. The raw score stays visible in the AI-model section.
+        ensemble_calibrated = ACMGRuleEngine._ensemble_models_all_calibrated(ensemble_result)
+        if ensemble_result and ensemble_result.get("models_used") and not is_confirmed_missense and ensemble_calibrated:
             models_used = ensemble_result["models_used"]
             classification = ensemble_result.get("classification")
             consensus_score = ensemble_result.get("consensus_score")

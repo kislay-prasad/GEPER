@@ -1,4 +1,4 @@
--- clinical/migrations/0026_data_principal_requests.sql
+-- clinical/migrations/0027_data_principal_requests.sql
 -- ─────────────────────────────────────────────────────────────────────
 -- INDIA READINESS, DPDP gap closure (docs/india_readiness/06_DPDP_GAP_CLOSURE.md, gaps G-2, G-4, G-5).
 --
@@ -19,7 +19,7 @@
 -- organisation by the tenant policy (the two hold identical table privileges, as on every other table); `clinical_retention` reads;
 -- `clinical_auth` holds no grant but carries the `auth_all` policy every organisation-scoped table carries. No role may UPDATE or DELETE.
 --
--- ROLLBACK: clinical/migrations_rollback/0026_data_principal_requests.rollback.sql.
+-- ROLLBACK: clinical/migrations_rollback/0027_data_principal_requests.rollback.sql.
 --
 -- MIGRATION-ASSERT: to_regclass('data_principal_requests') IS NOT NULL
 -- MIGRATION-ASSERT: to_regclass('data_principal_request_events') IS NOT NULL

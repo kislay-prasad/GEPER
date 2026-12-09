@@ -76,7 +76,7 @@ touched AS (
     JOIN orders o ON o.org_id = s.org_id AND o.order_id = s.order_id
     WHERE acts.resource_type = 'report'
   UNION ALL
-    -- a data principal request (migration 0026)
+    -- a data principal request (migration 0027)
     SELECT acts.*, q.patient_id FROM acts
     JOIN data_principal_requests q ON q.org_id = :org AND q.request_id::text = acts.resource_id
     WHERE acts.resource_type = 'data_principal_request'

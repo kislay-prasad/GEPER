@@ -438,7 +438,7 @@ class TestTheRouteCensus:
             # from the caller, and it is a RESOURCE id, never an identity one.
             ("/portal/me/reports", ("GET",)),
             ("/portal/me/reports/{report_id}", ("GET",)),
-            # INDIA-READINESS / DPDP ss.12-14 (migration 0026): the patient records and reads THEIR OWN data-principal requests. No
+            # INDIA-READINESS / DPDP ss.12-14 (migration 0027): the patient records and reads THEIR OWN data-principal requests. No
             # identifier in any channel; recording a request changes nothing else.
             ("/portal/me/requests", ("GET",)),
             ("/portal/me/requests", ("POST",)),
@@ -601,6 +601,10 @@ class TestTheRouteCensus:
             # data-layer gate and audit. Still no patient route.
             ("/clinic/patients/{patient_id}/genome/map", ("GET",)),
             ("/clinic/patients/{patient_id}/genome/map/{name}", ("GET",)),
+            # Migration 0026: the stored analysis-layer result documents. Two more read-only staff GETs on the same
+            # module, same dependency, role gate first (GENOME_READ_ROLES), audited as genome_read. No patient route.
+            ("/clinic/patients/{patient_id}/genome/results", ("GET",)),
+            ("/clinic/patients/{patient_id}/genome/results/{analysis_type}", ("GET",)),
             # Stage 2 (test catalogue and order stage). The card the w157 and
             # w162 notes above describe -- "who may define a test panel" -- was
             # ruled: the Administrator manages a per-organisation catalogue
@@ -645,7 +649,7 @@ class TestTheRouteCensus:
             ("/review/reports/{report_id}/review-history", ("GET",)),
             ("/review/claims/{claim_id}/acknowledgement", ("POST",)),
             ("/review/claims/{claim_id}/resolution", ("POST",)),
-            # INDIA-READINESS / DPDP (migration 0026): staff record, list and close data-principal requests (Legal and Privacy closes).
+            # INDIA-READINESS / DPDP (migration 0027): staff record, list and close data-principal requests (Legal and Privacy closes).
             ("/review/data-principal-requests", ("GET",)),
             ("/review/data-principal-requests", ("POST",)),
             ("/review/data-principal-requests/{request_id}/events", ("POST",)),
@@ -782,9 +786,8 @@ class TestTheRouteCensus:
         # RPT-13 (+1): the audit-only read of a retracted report's original artefact.
         # 107 with HOSPITAL ONBOARDING (migration 0024, WP4): four token routes and nine Administrator routes (EXPECTED above names each).
         # 109 with ONB-53 (option C): `GET` and `PUT /admin/organisation/retention-policy`.
-        # 110 with INDIA-READINESS / DPDP s.11: `GET /portal/me/data-summary` on `portal_endpoints.py`, a module already in the set.
-        # 116: 115 with the DPDP data-principal requests (migration 0026) plus the report render gate (doc 07), +1 on `review_endpoints.py`.
-        assert len(census) == 116, census
+        # 118: 111 with MIGRATION 0026 (the two analysis-layer result GETs) plus 7 for INDIA-READINESS (data-summary, the DPDP data-principal requests, MIGRATION 0027: two portal routes and three review routes, and the report render gate).
+        assert len(census) == 118, census
         assert all(path and path.startswith("/") for path, _ in census), census
         assert all(methods for _, methods in census), census
 

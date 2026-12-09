@@ -42,6 +42,8 @@ ANALYSIS_TYPES: Tuple[str, ...] = (
     "repeat_expansion",
     "rna",
     "methylation",
+    "roh",
+    "aneuploidy",
 )
 SECTION_STATES: Tuple[str, ...] = ("positive", "negative", "uncertain", "unavailable", "not_tested")
 VALIDATION_STATES: Tuple[str, ...] = (

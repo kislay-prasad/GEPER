@@ -78,7 +78,7 @@ CREATE TABLE public.genomic_result_documents (
     id                  UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
     sequencing_run_id   UUID        NOT NULL,
     analysis_type       TEXT        NOT NULL CHECK (analysis_type IN (
-        'small_variant', 'copy_number_variant', 'structural_variant', 'mitochondrial', 'repeat_expansion', 'rna', 'methylation')),
+        'small_variant', 'copy_number_variant', 'structural_variant', 'mitochondrial', 'repeat_expansion', 'rna', 'methylation', 'roh', 'aneuploidy')),
     schema_version      TEXT        NOT NULL CHECK (schema_version = 'geper-genomic-result/1'),
     -- the pipeline's OPAQUE identifiers, as the document carries them (no patient identity); bound to the clinical run by the data layer
     pipeline_sample_id  TEXT        NOT NULL CHECK (pipeline_sample_id = btrim(pipeline_sample_id) AND length(pipeline_sample_id) BETWEEN 1 AND 200),

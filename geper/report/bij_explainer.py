@@ -39,6 +39,8 @@ LAYER_TITLES_CLINICIAN: Dict[str, str] = {
     gr.REPEAT_EXPANSION: "Repeat expansions",
     gr.RNA: "RNA analysis",
     gr.METHYLATION: "DNA methylation",
+    gr.ROH: "Runs of homozygosity (research use only)",
+    gr.ANEUPLOIDY: "Whole-chromosome copy-number screen (research use only)",
 }
 LAYER_TITLES_PATIENT: Dict[str, str] = {
     gr.SMALL_VARIANT: "Small changes in genes",
@@ -48,6 +50,8 @@ LAYER_TITLES_PATIENT: Dict[str, str] = {
     gr.REPEAT_EXPANSION: "Repeated stretches of DNA",
     gr.RNA: "How genes are read (RNA)",
     gr.METHYLATION: "Chemical tags on DNA (methylation)",
+    gr.ROH: "Long stretches of matching DNA",
+    gr.ANEUPLOIDY: "Extra or missing whole chromosomes",
 }
 
 # Published guidelines an interpretation scheme may name. Matched by a case-insensitive key contained in the scheme text.

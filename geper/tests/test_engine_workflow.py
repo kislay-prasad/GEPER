@@ -170,7 +170,7 @@ def test_failed_sample_qc_withholds_every_performed_layer(run_dir: Path) -> None
     report = _run(run_dir, sample_qc={"document": qc})["unified_report"]
     assert report["sample_qc"] == {"verdict": "fail", "blocking_reasons": ["declared_sex_mismatch"]}
     for s in report["clinician_report"]["sections"]:
-        if s["analysis_type"] == "structural_variant":
+        if s["analysis_type"] in ("structural_variant", "roh", "aneuploidy"):
             assert s["presented_state"] == gr.STATE_NOT_TESTED
         else:
             assert s["presented_state"] == gr.STATE_UNAVAILABLE and s["findings"] == []
@@ -226,8 +226,8 @@ def test_supplementary_sections_attach_to_the_small_variant_document(run_dir: Pa
     assert gr.validate_document(doc) == []
     assert [s["analysis"] for s in doc["supplementary_sections"]] == ["mosaicism_flag"]
     assert result["supplementary_problems"] == []
-    broken = _run(run_dir, supplementary={"aneuploidy": {"assay_type": "wgs"}})
-    assert broken["supplementary_problems"] == ["aneuploidy:config_missing"]
+    with pytest.raises(wf.ManifestError, match="unknown supplementary analysis 'aneuploidy'"):
+        _run(run_dir, supplementary={"aneuploidy": {"assay_type": "wgs"}})  # now a registry layer, not a supplementary section
 
 
 def test_cli_writes_a_checksummed_bundle(run_dir: Path, tmp_path_factory: pytest.TempPathFactory) -> None:

@@ -54,6 +54,8 @@ MITOCHONDRIAL = "mitochondrial"
 REPEAT_EXPANSION = "repeat_expansion"
 RNA = "rna"
 METHYLATION = "methylation"
+ROH = "roh"
+ANEUPLOIDY = "aneuploidy"
 ANALYSIS_TYPES: Tuple[str, ...] = (
     SMALL_VARIANT,
     COPY_NUMBER_VARIANT,
@@ -62,6 +64,8 @@ ANALYSIS_TYPES: Tuple[str, ...] = (
     REPEAT_EXPANSION,
     RNA,
     METHYLATION,
+    ROH,
+    ANEUPLOIDY,
 )
 
 # ── section states ──────────────────────────────────────────────────────────────────────────────────────────────────────────

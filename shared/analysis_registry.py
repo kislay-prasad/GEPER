@@ -601,6 +601,80 @@ REGISTRY: Dict[str, AnalysisCapability] = {
         ),
         audit_reference=AUDIT + " section 3.E",
     ),
+    gr.ROH: AnalysisCapability(
+        analysis_type=gr.ROH,
+        title="Runs of homozygosity (consanguinity and UPD screen)",
+        implementation_state=PARTIALLY_IMPLEMENTED,
+        validation_state=TECHNICALLY_TESTED,
+        validation_report=None,
+        supported_assemblies=("GRCh37", "GRCh38"),
+        input_requirements=(
+            InputRequirement("single-sample genotype VCF", "autosomal biallelic SNVs with genotypes; assembly must be declared", True),
+            InputRequirement("assay type and configuration", "wgs / array / exome / panel; windows and thresholds are configuration", True),
+        ),
+        output_schemas=(gr.SCHEMA_VERSION,),
+        components=(
+            Component("geper/engines/genome_wide/roh.py", "sliding-window ROH detection and single-chromosome pattern flag"),
+            Component("geper/engines/genome_wide/common.py", "assemblies, chromosome naming, observation finding shape"),
+            Component("geper/engines/genome_wide/adapter.py", "adapter to geper-genomic-result/1"),
+        ),
+        implemented_features=(
+            "autosomal ROH segments from a genotype VCF with a sliding window",
+            "single-chromosome extensive-ROH pattern compatible with uniparental isodisomy, flagged for confirmation",
+            "QC on SNV count and genotype missingness; an unanalysed chromosome is listed, never read as clear",
+        ),
+        missing_features=(
+            "validation of window and threshold choices against a laboratory cohort",
+            "UPD confirmation (trio genotyping or microarray is required)",
+            "heterodisomy and segmental UPD",
+        ),
+        evidence_sources=("laboratory configuration",),
+        limitations=(
+            _NO_VALIDATION_LIMITATION,
+            "A run of homozygosity is an observation, not a diagnosis; it is never classified on its own.",
+            "Exome and panel data are not evenly distributed and are refused or flagged by the assay check.",
+            "Research use only until the thresholds are validated by the laboratory.",
+        ),
+        tests=("geper/tests/test_engine_genome_wide_roh.py", "geper/tests/test_engine_genome_wide_layers.py"),
+        audit_reference=AUDIT + " section 3.G",
+    ),
+    gr.ANEUPLOIDY: AnalysisCapability(
+        analysis_type=gr.ANEUPLOIDY,
+        title="Whole-chromosome aneuploidy screen",
+        implementation_state=PARTIALLY_IMPLEMENTED,
+        validation_state=TECHNICALLY_TESTED,
+        validation_report=None,
+        supported_assemblies=("GRCh37", "GRCh38"),
+        input_requirements=(
+            InputRequirement("samtools idxstats output", "per-contig mapped read counts; assembly must be declared", True),
+            InputRequirement("assay type and configuration", "wgs / array; thresholds are configuration", True),
+            InputRequirement("laboratory baseline", "per-chromosome expected ratios from the laboratory's own controls", False),
+        ),
+        output_schemas=(gr.SCHEMA_VERSION,),
+        components=(
+            Component("geper/engines/genome_wide/aneuploidy.py", "read-fraction ratios against expected or baseline"),
+            Component("geper/engines/genome_wide/adapter.py", "adapter to geper-genomic-result/1"),
+        ),
+        implemented_features=(
+            "per-chromosome read-fraction ratios from idxstats",
+            "deviation flags against a laboratory baseline or the length-based expectation",
+            "QC on autosomal read count; findings are possible changes to confirm by karyotype or microarray",
+        ),
+        missing_features=(
+            "validation of thresholds against laboratory controls",
+            "mosaic aneuploidy and sex-chromosome interpretation",
+            "GC and mappability correction",
+        ),
+        evidence_sources=("laboratory configuration", "laboratory baseline"),
+        limitations=(
+            _NO_VALIDATION_LIMITATION,
+            "A deviation is a screening observation; confirmation by karyotype or microarray is required.",
+            "Read-depth ratios are affected by capture, GC bias and mappability.",
+            "Research use only until the thresholds are validated by the laboratory.",
+        ),
+        tests=("geper/tests/test_engine_genome_wide_aneuploidy.py", "geper/tests/test_engine_genome_wide_layers.py"),
+        audit_reference=AUDIT + " section 3.G",
+    ),
 }
 
 

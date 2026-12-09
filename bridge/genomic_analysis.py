@@ -334,16 +334,21 @@ def build_analysis_manifest(
     supplementary: Dict[str, Any] = {}
     for name, block in lab["supplementary"].items():
         entry = dict(block)
-        if name == "aneuploidy":
-            if "idxstats" not in artifacts:
-                problems.append("aneuploidy:idxstats_not_available")
-                continue
-            entry["idxstats"] = artifacts["idxstats"]
-        if name == "roh":
-            if not geper_vcf:
-                problems.append("roh:vcf_not_available")
-                continue
-            entry["vcf"] = geper_vcf
+        if name in ("aneuploidy", "roh"):
+            # ROH and aneuploidy are registry layers (research only): they are ordered and reported like any other layer. The
+            # laboratory configuration may keep declaring them in its "supplementary" block.
+            if name == "aneuploidy":
+                if "idxstats" not in artifacts:
+                    problems.append("aneuploidy:idxstats_not_available")
+                    continue
+                entry["idxstats"] = artifacts["idxstats"]
+            else:
+                if not geper_vcf:
+                    problems.append("roh:vcf_not_available")
+                    continue
+                entry["vcf"] = geper_vcf
+            layers[name] = entry
+            continue
         if name == "family":
             ped = case["files"].get("ped")
             if not ped:

@@ -41,6 +41,7 @@ from api.tests.test_e2e_fastq_to_report import (  # noqa: F401  (fixtures)
 )
 from api.tests.test_processing_handoff import submit
 from clinical import final_report
+from shared import genomic_result as gr
 from clinical.artifact_store import InMemoryObjectStore
 from clinical.data_access import DataAccess
 from clinical.tests.test_stab_founder_batch2_two_person import _user_with
@@ -72,7 +73,7 @@ def test_submission_to_released_report_with_every_layer_accounted_for(
     # ── layer documents stored for the case: nothing negative, nothing invented ──
     documents = _layer_documents(clinical_conn, org_a["org_id"])
     by_layer = {d["analysis_type"]: d for d in documents}
-    assert len(by_layer) == 7
+    assert len(by_layer) == len(gr.ANALYSIS_TYPES)
     assert by_layer["mitochondrial"]["section_state"] == "unavailable"  # ordered, no pileup supplied
     assert {d["section_state"] for t, d in by_layer.items() if t != "mitochondrial" and t != "small_variant"} == {"not_tested"}
     assert all(d["section_state"] != "negative" or d["analysis_type"] == "small_variant" for d in documents)
@@ -102,7 +103,7 @@ def test_submission_to_released_report_with_every_layer_accounted_for(
 
     monkeypatch.setattr(final_report, "render_final_report", capture)
     dao.finalise_report(approver, report_id)
-    assert len(captured["payload"]["genomic_layers"]) == 7
+    assert len(captured["payload"]["genomic_layers"]) == len(gr.ANALYSIS_TYPES)
     pdf_path = tmp_path / "full.pdf"
     pdf_path.write_bytes(captured["rendered"].full_pdf)
     text = " ".join(" ".join(p.extract_text().split()) for p in PdfReader(str(pdf_path)).pages)

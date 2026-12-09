@@ -91,9 +91,9 @@ Abbreviations:
 
 | Capability | Status | Existing | Missing | Data | Tools | Tests | Cx | Pri |
 |---|---|---|---|---|---|---|---|---|
-| ROH | IMPLEMENTED BUT NOT INTEGRATED; REQUIRES VALIDATION | `engines/genome_wide/roh.py` (PLINK-style) | Reporting layer; exome support | — | bcftools roh (MIT option) as a second method | known consanguineous samples | S | P2 |
+| ROH | PARTIALLY IMPLEMENTED; RESEARCH ONLY (registry layer `roh`, stored per case, clinician report under the research banner, never shown to the patient); REQUIRES VALIDATION | `engines/genome_wide/roh.py` + `adapter.py` (PLINK-style) | Validation of thresholds; exome support | — | bcftools roh (MIT option) as a second method | known consanguineous samples | S | P2 |
 | UPD | PARTIALLY IMPLEMENTED (isodisomy pattern flag) | `roh.py` | Heterodisomy needs a trio | trio | UPDio (licence unverified) | trio UPD cases | M | P2 |
-| Aneuploidy | IMPLEMENTED BUT NOT INTEGRATED | `engines/genome_wide/aneuploidy.py` (idxstats screen) | Input in production (kim extension stage, being built); sex chromosomes | euploid control baseline | — | known trisomies | S | P2 |
+| Aneuploidy | PARTIALLY IMPLEMENTED; RESEARCH ONLY (registry layer `aneuploidy`; input from kim's idxstats artefact or the case) | `engines/genome_wide/aneuploidy.py` + `adapter.py` (idxstats screen) | Validation of thresholds; sex chromosomes | euploid control baseline | — | known trisomies | S | P2 |
 | Copy-neutral LOH | PARTIALLY IMPLEMENTED (via ROH) | `roh.py` | Allele-balance segmentation | — | — | — | M | P3 |
 | Chromosomal abnormalities (translocations, large rearrangements) | MISSING | BND pairing in `structural.py` | Detection and interpretation | — | Delly | — | L | P3 |
 | Contamination | MISSING; being built (`engines/sample_qc/`) | adapter contamination only | Estimate from allele balance | population AF | VerifyBamID2 (MIT) as the reference method | titration series | M | P0 |
@@ -186,7 +186,7 @@ Decided by the owner (implemented unless marked otherwise):
 2. **Uncalibrated Enformer/Borzoi predictions never trigger PP3/BP4** (implemented: `ACMGRuleEngine._ensemble_models_all_calibrated`; a model that is uncalibrated or reports no calibration status contributes nothing; the raw score stays visible in the AI-model section).
 3. CADD/REVEL stay outside the clinical and commercial paths until licensing is resolved (no code change; kim full-mode classifier unchanged and not a clinical path).
 4. Genetic sex is not displayed by default (implemented: `show_genetic_sex` opt-in in the report gate).
-5. ROH/UPD and aneuploidy become registry layers, marked research-only until validated (decided; NOT yet implemented, they remain supplementary sections).
+5. ROH/UPD and aneuploidy are registry layers, research-only until validated (implemented: layer ids `roh` and `aneuploidy`; ordered like any layer; a threshold whose source is the engine's own engineering default makes the layer `unavailable`, never negative; mosaicism and family stay supplementary).
 6. Repeat thresholds need laboratory-director sign-off; the Riggs transcription needs independent clinical review (external sign-off, open).
 7. chrM quality floors stay 20/20 as configurable defaults pending laboratory confirmation.
 

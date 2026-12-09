@@ -200,8 +200,8 @@ def test_mito_layer_only_when_configured_and_artifact_verifies(tmp_path: Path) -
     )
     ok, _ = _build(tmp_path / "ok", lab, _kim_work_dir(tmp_path / "ok"))
     assert ok["layers"]["mitochondrial"]["input_format"] == "mpileup"
-    assert ok["supplementary"]["aneuploidy"]["idxstats"].endswith("idxstats.tsv")
-    assert ok["supplementary"]["roh"]["vcf"].endswith("in.vcf")
+    assert ok["layers"]["aneuploidy"]["idxstats"].endswith("idxstats.tsv")
+    assert ok["layers"]["roh"]["vcf"].endswith("in.vcf")
 
     bad, problems = _build(tmp_path / "bad", lab, _kim_work_dir(tmp_path / "bad", tamper=True))
     # Ordered but without a verified input: the workflow will report it unavailable, never absent or negative.
@@ -396,7 +396,7 @@ def test_case_inputs_feed_the_manifest_family_sample_qc_and_orders(tmp_path: Pat
     assert manifest["ordered_layers"] == ["small_variant", "rna"]  # the case's order overrides the laboratory default
     fam = manifest["supplementary"]["family"]
     assert fam["ped"].endswith("trio.ped") and set(fam["vcfs"]) == {SAMPLE, "DAD", "MOM"}
-    assert manifest["supplementary"]["aneuploidy"]["idxstats"].endswith("s.idxstats")  # case file when Kim has none
+    assert manifest["layers"]["aneuploidy"]["idxstats"].endswith("s.idxstats")  # case file when Kim has none
     qc = manifest["sample_qc"]
     assert (
         qc["declared_sex"] == "female"

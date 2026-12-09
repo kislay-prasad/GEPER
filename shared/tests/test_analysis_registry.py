@@ -100,6 +100,8 @@ def test_current_snapshot_matches_the_audit() -> None:
         gr.REPEAT_EXPANSION: ar.PARTIALLY_IMPLEMENTED,
         gr.RNA: ar.PARTIALLY_IMPLEMENTED,
         gr.METHYLATION: ar.PARTIALLY_IMPLEMENTED,
+        gr.ROH: ar.PARTIALLY_IMPLEMENTED,  # owner decision: registry layer, research only
+        gr.ANEUPLOIDY: ar.PARTIALLY_IMPLEMENTED,
     }
     assert {t: ar.REGISTRY[t].validation_state for t in gr.ANALYSIS_TYPES} == {
         gr.SMALL_VARIANT: ar.TECHNICALLY_TESTED,
@@ -109,6 +111,8 @@ def test_current_snapshot_matches_the_audit() -> None:
         gr.REPEAT_EXPANSION: ar.TECHNICALLY_TESTED,
         gr.RNA: ar.TECHNICALLY_TESTED,
         gr.METHYLATION: ar.TECHNICALLY_TESTED,
+        gr.ROH: ar.TECHNICALLY_TESTED,
+        gr.ANEUPLOIDY: ar.TECHNICALLY_TESTED,
     }
     assert not (REPO / ar.VALIDATION_REPORT_DIR).exists() or not any((REPO / ar.VALIDATION_REPORT_DIR).iterdir())
 

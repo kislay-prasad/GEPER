@@ -100,6 +100,8 @@ LAYER_KEYS: Dict[str, Tuple[str, ...]] = {
     ),
 }
 LAYER_KEYS[gr.STRUCTURAL_VARIANT] = LAYER_KEYS[gr.COPY_NUMBER_VARIANT]
+LAYER_KEYS[gr.ROH] = ("vcf", "assay_type", "sample", "config", "completion_attested_by")
+LAYER_KEYS[gr.ANEUPLOIDY] = ("idxstats", "assay_type", "config", "baseline", "completion_attested_by")
 
 #: Inputs without which a layer cannot run at all.
 REQUIRED_KEYS: Dict[str, Tuple[str, ...]] = {
@@ -110,11 +112,11 @@ REQUIRED_KEYS: Dict[str, Tuple[str, ...]] = {
     gr.REPEAT_EXPANSION: ("vcf", "config"),
     gr.RNA: ("config", "tissue"),
     gr.METHYLATION: ("calls", "calls_format", "assay", "regions"),
+    gr.ROH: ("vcf", "assay_type", "config"),
+    gr.ANEUPLOIDY: ("idxstats", "assay_type", "config"),
 }
 
 SUPPLEMENTARY_KEYS: Dict[str, Tuple[str, ...]] = {
-    "roh": ("vcf", "assay_type", "sample", "config"),
-    "aneuploidy": ("idxstats", "assay_type", "config", "baseline"),
     "mosaicism": ("config", "sample", "caller_config"),
     # The proband is always this manifest's sample; vcf is one joint VCF, or vcfs maps each PED ID to its own VCF.
     "family": ("ped", "vcf", "vcfs", "config", "gene_intervals"),
@@ -426,6 +428,57 @@ def _run_methylation(m: Mapping[str, Any], block: Mapping[str, Any]) -> Dict[str
     )
 
 
+def _run_roh(m: Mapping[str, Any], block: Mapping[str, Any]) -> Dict[str, Any]:
+    from engines.genome_wide import adapter, roh
+
+    cfg = _json(m, block["config"], "config")
+    if not isinstance(cfg, dict):
+        raise LayerUnavailable(["config_must_be_an_object"])
+    vcf = _path(m, block["vcf"])
+    assert vcf is not None
+    config = roh.RohConfig(**cfg)
+    result = roh.detect_roh_vcf(vcf, assembly=m["assembly"], assay_type=block["assay_type"], sample=block.get("sample"), config=config)
+    return adapter.roh_document(
+        result,
+        sample_id=m["sample_id"],
+        run_id=m["run_id"],
+        reference=dict(m["reference"]),
+        inputs=[adapter.file_input(vcf, "genotype_vcf", "vcf")],
+        threshold_source=config.qc_and_flag_parameters_source,
+        min_autosomal_snvs=config.min_autosomal_snvs,
+        max_missing_fraction=config.max_missing_fraction,
+        completion_attested_by=block.get("completion_attested_by"),
+    )
+
+
+def _run_aneuploidy(m: Mapping[str, Any], block: Mapping[str, Any]) -> Dict[str, Any]:
+    from engines.genome_wide import adapter, aneuploidy
+
+    cfg = _json(m, block["config"], "config")
+    if not isinstance(cfg, dict):
+        raise LayerUnavailable(["config_must_be_an_object"])
+    idxstats = _path(m, block["idxstats"])
+    assert idxstats is not None
+    config = aneuploidy.AneuploidyConfig(**cfg)
+    result = aneuploidy.screen(
+        Path(idxstats).read_text(encoding="utf-8"),
+        assembly=m["assembly"],
+        assay_type=block["assay_type"],
+        config=config,
+        baseline=_json(m, block.get("baseline"), "baseline"),
+    )
+    return adapter.aneuploidy_document(
+        result,
+        sample_id=m["sample_id"],
+        run_id=m["run_id"],
+        reference=dict(m["reference"]),
+        inputs=[adapter.file_input(idxstats, "idxstats", "samtools_idxstats")],
+        threshold_source=config.threshold_source,
+        min_autosomal_mapped_reads=config.min_autosomal_mapped_reads,
+        completion_attested_by=block.get("completion_attested_by"),
+    )
+
+
 RUNNERS: Dict[str, Callable[[Mapping[str, Any], Mapping[str, Any]], Dict[str, Any]]] = {
     gr.SMALL_VARIANT: _run_small_variant,
     gr.COPY_NUMBER_VARIANT: lambda m, b: _run_cnv_sv(m, b, "cnv"),
@@ -434,6 +487,8 @@ RUNNERS: Dict[str, Callable[[Mapping[str, Any], Mapping[str, Any]], Dict[str, An
     gr.REPEAT_EXPANSION: _run_repeat_expansion,
     gr.RNA: _run_rna,
     gr.METHYLATION: _run_methylation,
+    gr.ROH: _run_roh,
+    gr.ANEUPLOIDY: _run_aneuploidy,
 }
 
 

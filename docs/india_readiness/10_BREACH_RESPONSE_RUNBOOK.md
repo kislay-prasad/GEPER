@@ -47,6 +47,13 @@ DPDP Rules 2025, Rule 7:
 
 ## 4. Affected-person query
 
+> **Superseded in part (2026-12-09):** the SQL below remains the manual fallback. The maintained tool is
+> `python -m scripts.compliance.breach_impact` (`scripts/compliance/breach_impact.py`), tested over the real application
+> (`clinical/tests/test_india_breach_impact.py`). It resolves reads of orders, samples, consents, reports, runs and the like to their
+> patient, marks every patient `possible` after a bulk read, covers staff accounts, never drops an act (`unmapped` must be empty), and
+> writes identifier lists only to a 0600 file. Its output is a SCOPE for a person to review, not a decision that a breach is notifiable.
+
+
 Parameters: `:org` (organisation), `:t0`, `:t1` (window, `timestamptz`), `:actors` (array of user ids; `'{}'` for "anyone"),
 `:ips` (array of `inet`; `'{}'` for "any address").
 

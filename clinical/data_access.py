@@ -6938,8 +6938,7 @@ class DataAccess:
         action="administration_activity_read",
         resource_type="audit_log",
         requires_session=True,
-        auditable=False,
-        reason="a read of the caller's own organisation's administration events; the full audit read (`read_audit`) is Auditor-only and is likewise not itself an audited act",
+        resource_id_from_result=lambda result: None,  # a list or trail: no single resource (INDIA-READINESS audit coverage)
     )
     @transactional
     def read_administration_activity(
@@ -7093,8 +7092,7 @@ class DataAccess:
         action="audit_read",
         resource_type="audit_log",
         requires_session=True,
-        auditable=False,
-        reason="audit access is not a resource action",
+        resource_id_from_result=lambda result: None,  # a list or trail: no single resource (INDIA-READINESS audit coverage)
     )
     @transactional
     def read_audit(
@@ -8015,12 +8013,8 @@ class DataAccess:
         action="portal_patient_record_read",
         resource_type="patient",
         requires_session=False,
-        auditable=False,
-        reason="every patient-record reader in this layer is auditable=False, and whether a patient "
-        "portal changes that is an OPEN RULING -- it is one decision covering get_patient, get_order, "
-        "get_consent, get_sample and the held find_variant_trends_for_patient, and it changes the "
-        "trends endpoint's stated two-round-trip cost. Deciding it here, for one method, would settle "
-        "by accident a question that needs settling on purpose",
+        resource_id_from_result=lambda result: str(result["patient_id"]) if isinstance(result, dict) and result.get("patient_id") else None,
+        details_builder=_portal_read_details("record"),
     )
     @transactional
     def get_my_patient_record(self, patient_session: "PatientSession") -> dict[str, Any]:
@@ -8230,8 +8224,8 @@ class DataAccess:
         action="portal_orders_read",
         resource_type="order",
         requires_session=False,
-        auditable=False,
-        reason="see get_my_patient_record -- the same open ruling covers this method",
+        resource_id_from_result=lambda result: None,
+        details_builder=_portal_read_details("orders"),
     )
     @transactional
     def list_my_test_orders(self, patient_session: "PatientSession") -> list[dict[str, Any]]:
@@ -10381,8 +10375,8 @@ class DataAccess:
         action="portal_report_trend_read",
         resource_type="report",
         requires_session=False,
-        auditable=False,
-        reason="see get_my_patient_record -- the same open ruling covers this method",
+        resource_id_from_result=lambda result: None,
+        details_builder=_portal_read_details("trend"),
     )
     @transactional
     def list_my_report_trend(self, patient_session: "PatientSession") -> list[dict[str, Any]]:
@@ -14398,6 +14392,7 @@ class DataAccess:
         resource_type="exception",
         requires_session=True,
         auditable=True,
+        resource_id_param="order_id",
         reason="read order exceptions; orders are org-scoped",
     )
     def get_exceptions_for_order(self, session: Session, order_id: uuid.UUID) -> list[ExceptionDTO]:
@@ -17535,8 +17530,7 @@ class DataAccess:
         action="retraction_notifications_listed",
         resource_type="retraction_notification",
         requires_session=True,
-        auditable=False,
-        reason="read is not a resource action: listing the notification worklist writes nothing",
+        resource_id_from_result=lambda result: None,  # a list or trail: no single resource (INDIA-READINESS audit coverage)
     )
     def list_retraction_notifications(
         self, session: Session, *, state: str = "open", limit: Any = None, offset: Any = None
@@ -17795,8 +17789,7 @@ class DataAccess:
         action="retraction_reviews_listed",
         resource_type="retraction",
         requires_session=True,
-        auditable=False,
-        reason="read is not a resource action: listing the post-retraction review worklist writes nothing",
+        resource_id_from_result=lambda result: None,  # a list or trail: no single resource (INDIA-READINESS audit coverage)
     )
     @transactional
     def list_retraction_reviews(
@@ -17848,8 +17841,6 @@ class DataAccess:
         resource_type="retraction",
         resource_id_param="retraction_id",
         requires_session=True,
-        auditable=False,
-        reason="read is not a resource action: reading the review history of a retraction writes nothing",
     )
     @transactional
     def get_retraction_review_history(self, session: Session, retraction_id: uuid.UUID) -> dict[str, Any]:
@@ -18539,8 +18530,7 @@ class DataAccess:
         action="legal_hold_read",
         resource_type="legal_hold",
         requires_session=True,
-        auditable=False,
-        reason="read is not a resource action: listing legal holds writes nothing",
+        resource_id_from_result=lambda result: None,  # a list or trail: no single resource (INDIA-READINESS audit coverage)
     )
     def list_legal_holds(self, session: Session, report_id: Optional[uuid.UUID] = None, in_force_only: bool = False) -> list[dict[str, Any]]:
         """Every hold (optionally one report's, optionally only those still in force) with its derived status and full event history."""
@@ -18577,8 +18567,7 @@ class DataAccess:
         action="report_render_gate_read",
         resource_type="report",
         requires_session=True,
-        auditable=False,
-        reason="a status read: it returns the report's gate (state, withdrawal, consent, supersession) and no report content",
+        resource_id_param="report_id",
     )
     def get_report_render_gate(self, session: Session, report_id: uuid.UUID) -> dict[str, Any]:
         """
@@ -18756,8 +18745,7 @@ class DataAccess:
         action="data_principal_requests_read",
         resource_type="data_principal_request",
         requires_session=True,
-        auditable=False,
-        reason="read is not a resource action: listing requests writes nothing",
+        resource_id_from_result=lambda result: None,  # a list or trail: no single resource (INDIA-READINESS audit coverage)
     )
     def list_data_principal_requests(
         self, session: Session, open_only: bool = False, overdue_only: bool = False, patient_id: Optional[uuid.UUID] = None

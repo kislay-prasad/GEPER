@@ -245,3 +245,21 @@ def test_a_trio_case_stores_family_observations_inside_the_small_variant_documen
     assert section["applied_to_acmg_classification"] is False
     assert all(o["applied_to_acmg_classification"] is False for o in section["observations"])
     assert small["findings"] is not None and gr.validate_document(small) == []
+
+
+def test_sample_id_falls_back_to_the_vcf_header_when_the_results_record_none(tmp_path):
+    import gzip
+    from types import SimpleNamespace
+
+    from api import analysis_workflow_step as step
+
+    header = "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tNA12878\n"
+    plain, packed = tmp_path / "a.vcf", tmp_path / "b.vcf.gz"
+    plain.write_text(header, encoding="utf-8")
+    with gzip.open(packed, "wt", encoding="utf-8") as fh:
+        fh.write(header)
+    results = tmp_path / "geper_results.json"
+    results.write_text('{"vcf_samples": []}', encoding="utf-8")
+    for vcf in (plain, packed):
+        assert step._sample_id(SimpleNamespace(vcf_path=str(vcf), sample_ref="opaque"), str(results)) == "NA12878"
+    assert step._sample_id(SimpleNamespace(vcf_path=str(tmp_path / "missing.vcf"), sample_ref="opaque"), str(results)) == "opaque"

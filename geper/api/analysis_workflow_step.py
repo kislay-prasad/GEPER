@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import gzip
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -119,8 +120,11 @@ def run_step(
             fh.write("\n")
         out_dir = os.path.join(output_dir, GENOMIC_RESULTS_DIRNAME)
         env = dict(os.environ)
-        repo_root = str(Path(geper_root).resolve().parent)
-        env["PYTHONPATH"] = os.pathsep.join(x for x in (repo_root, env.get("PYTHONPATH", "")) if x)
+        # `engines` lives beside this package, `shared` one level up: both come from where THIS code is installed, whatever
+        # directory the engine was started in (a deployment may run the engine from a copy of the tree).
+        own_root = str(Path(__file__).resolve().parents[1])
+        repo_root = str(Path(own_root).parent)
+        env["PYTHONPATH"] = os.pathsep.join(x for x in (own_root, repo_root, env.get("PYTHONPATH", "")) if x)
         timeout = int(os.environ.get(TIMEOUT_ENV) or DEFAULT_TIMEOUT_SECONDS)
         proc = subprocess.run(
             ga.workflow_command(python_bin or sys.executable, manifest_path, out_dir),
@@ -167,7 +171,28 @@ def _sample_id(submission: Any, results_path: str) -> str:
     samples = _read_json(results_path).get("vcf_samples")
     if isinstance(samples, list) and len(samples) == 1 and isinstance(samples[0], str) and samples[0]:
         return samples[0]
+    header = _vcf_header_samples(getattr(submission, "vcf_path", None))
+    if len(header) == 1:
+        return header[0]
     return str(submission.sample_ref)
+
+
+def _vcf_header_samples(vcf_path: Optional[str]) -> list:
+    """The sample columns of the VCF's #CHROM line (plain or gzip); empty when unreadable. Only a fallback for a results file
+    that did not record `vcf_samples`."""
+    if not vcf_path:
+        return []
+    try:
+        opener = gzip.open if str(vcf_path).endswith(".gz") else open
+        with opener(vcf_path, "rt", encoding="utf-8") as fh:  # type: ignore[operator]
+            for line in fh:
+                if line.startswith("#CHROM"):
+                    return [c for c in line.rstrip("\r\n").split("\t")[9:] if c]
+                if not line.startswith("#"):
+                    break
+    except (OSError, ValueError, EOFError):
+        return []
+    return []
 
 
 def _run_id(submission: Any, caller_manifest_path: Optional[str]) -> str:

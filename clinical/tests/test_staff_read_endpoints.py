@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 
 import pytest
 
@@ -551,7 +552,14 @@ class TestEveryReadIsAuditedWithNoPayload:
         _get(client, world, "orderer", f"/clinic/orders/{seeded['order']}")
         _get(client, world, "labtech", f"/lab/samples/{seeded['sample']}")
         _get(client, world, "orderer", f"/clinic/patients/{seeded['patient']}/consents?scope=research&status=withdrawn")
-        dump = json.dumps(_audit(conn), default=str)
+        # The row identifiers (resource_id, org_id, user_id) are random UUIDs, and four hexadecimal digits of one can spell "1985" or "1990" by
+        # chance (a flaky failure seen in CI). The question here is whether any IDENTIFYING PAYLOAD reaches the log, so the identifiers are
+        # replaced by a fixed token before the search; every other character of every row, `details` included, is still searched.
+        dump = re.sub(
+            r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+            "<uuid>",
+            json.dumps(_audit(conn), default=str),
+        )
         for secret in ("Second", "Patient A", "1985", "1990", INDICATION, QC_REASON, "research", "withdrawn"):
             assert secret not in dump, secret
 

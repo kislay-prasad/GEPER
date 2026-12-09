@@ -10,6 +10,7 @@ runner, so this runs without htslib.
 
 import ast
 import hashlib
+import json
 import os
 import pathlib
 import time
@@ -53,8 +54,23 @@ def licensed(tmp_path):
         gi.ENV_LICENCE_REFERENCE: "DBT/PERMISSION/EXAMPLE-001",
         gi.ENV_LICENCE_GRANTED_BY: "Example custodian",
         gi.ENV_COMMERCIAL_CLINICAL: "yes",
+        gi.ENV_MANIFEST: str(tmp_path / "manifest.json"),
     }
+    _write_manifest(env)
     return env, vcf
+
+
+def _write_manifest(env, **overrides):
+    manifest = {
+        "schema": "geper.population_dataset_manifest/1",
+        "release": env[gi.ENV_RELEASE],
+        "file": {"sha256": env[gi.ENV_SHA256]},
+        "valid": True,
+        "checks": [],
+    }
+    manifest.update(overrides)
+    with open(env[gi.ENV_MANIFEST], "w", encoding="utf-8") as handle:
+        json.dump(manifest, handle)
 
 
 @pytest.mark.parametrize(
@@ -167,3 +183,28 @@ def test_indigenomes_stays_disabled_by_default():
 
     if os.environ.get("GEPER_ENABLE_INDIGENOMES") is None:
         assert CONFIG.indigenomes.ENABLED is False
+
+
+@pytest.mark.parametrize(
+    "overrides,reason",
+    [
+        ({"valid": False, "checks": [{"name": "sites_only", "passed": False}]}, "failed validation (sites_only)"),
+        ({"file": {"sha256": "0" * 64}}, "different file"),
+        ({"release": "GI-OTHER"}, "release 'GI-OTHER'"),
+        ({"schema": "something/1"}, "population_dataset_manifest"),
+    ],
+)
+def test_a_file_without_a_passing_validation_manifest_is_never_read(licensed, overrides, reason):
+    env, _ = licensed
+    _write_manifest(env, **overrides)
+    runner = _Runner()
+    out = gi.GenomeIndiaLookup(environ=env, runner=runner).query_variant("chr1", 1000, "A", "G", "GRCh38")
+    assert out["skipped"] is True and reason in out["reason"]
+    assert runner.calls == []
+
+
+def test_a_missing_manifest_setting_stops_at_the_licence_gate(licensed):
+    env, _ = licensed
+    env = {k: v for k, v in env.items() if k != gi.ENV_MANIFEST}
+    licence, reason = gi.resolve_licence(env)
+    assert licence is None and gi.ENV_MANIFEST in reason

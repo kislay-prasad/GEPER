@@ -45,6 +45,7 @@ the procedure), so that this module never has to guess at an undocumented format
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -62,6 +63,8 @@ ENV_LICENCE_REFERENCE = "GEPER_GENOME_INDIA_LICENCE_REFERENCE"
 ENV_LICENCE_GRANTED_BY = "GEPER_GENOME_INDIA_LICENCE_GRANTED_BY"
 ENV_COMMERCIAL_CLINICAL = "GEPER_GENOME_INDIA_COMMERCIAL_CLINICAL_USE_PERMITTED"
 ENV_TABIX = "GEPER_GENOME_INDIA_TABIX"
+#: The validation manifest written by annotation/population_dataset_validator.py for this exact file.
+ENV_MANIFEST = "GEPER_GENOME_INDIA_MANIFEST"
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _INFO_KV_RE = re.compile(r"(\w[\w.\-]*)=([^;]*)")
@@ -78,6 +81,7 @@ class GenomeIndiaLicence:
     release: str
     sha256: str
     sites_vcf: str
+    manifest: str = ""
 
 
 def resolve_licence(environ: Optional[Mapping[str, str]] = None) -> Tuple[Optional[GenomeIndiaLicence], str]:
@@ -87,7 +91,7 @@ def resolve_licence(environ: Optional[Mapping[str, str]] = None) -> Tuple[Option
         return None, f"GenomeIndia integration disabled ({ENV_ENABLED} is not 'true')."
     missing = [
         name
-        for name in (ENV_LICENCE_REFERENCE, ENV_LICENCE_GRANTED_BY, ENV_RELEASE, ENV_SHA256, ENV_SITES_VCF)
+        for name in (ENV_LICENCE_REFERENCE, ENV_LICENCE_GRANTED_BY, ENV_RELEASE, ENV_SHA256, ENV_SITES_VCF, ENV_MANIFEST)
         if not (env.get(name) or "").strip()
     ]
     if missing:
@@ -107,6 +111,7 @@ def resolve_licence(environ: Optional[Mapping[str, str]] = None) -> Tuple[Option
             release=env[ENV_RELEASE].strip(),
             sha256=sha,
             sites_vcf=env[ENV_SITES_VCF].strip(),
+            manifest=env[ENV_MANIFEST].strip(),
         ),
         "",
     )
@@ -123,6 +128,27 @@ def _sha256_file(path: str) -> str:
         for block in iter(lambda: fh.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def _manifest_problem(licence: GenomeIndiaLicence) -> str:
+    """'' when the validation manifest (annotation/population_dataset_validator.py) passed every check for THIS file and
+    release, else the reason. The manifest is the reviewed record of why the hash was trusted: GRCh38 contigs, sites-only
+    (no individual genotypes), AF/AC/AN consistency, sorted, indexed."""
+    try:
+        with open(licence.manifest, "r", encoding="utf-8") as handle:
+            manifest = json.load(handle)
+    except (OSError, ValueError) as exc:
+        return f"GenomeIndia validation manifest '{licence.manifest}' could not be read: {exc}"
+    if not isinstance(manifest, dict) or manifest.get("schema") != "geper.population_dataset_manifest/1":
+        return "GenomeIndia validation manifest is not a geper.population_dataset_manifest/1 document."
+    if (manifest.get("file") or {}).get("sha256") != licence.sha256:
+        return "GenomeIndia validation manifest was written for a different file (SHA-256 differs)."
+    if manifest.get("release") != licence.release:
+        return f"GenomeIndia validation manifest is for release '{manifest.get('release')}', not '{licence.release}'."
+    if manifest.get("valid") is not True:
+        failed = [c.get("name") for c in manifest.get("checks") or [] if not c.get("passed")]
+        return f"GenomeIndia dataset failed validation ({', '.join(map(str, failed)) or 'unknown'}); it is not used."
+    return ""
 
 
 def _parse_af_ac_an(info: str) -> Dict[str, Any]:
@@ -168,7 +194,7 @@ class GenomeIndiaLookup:
                 f"GenomeIndia sites VCF SHA-256 {digest} does not match the attested {licence.sha256}; the file is not the "
                 "licensed dataset release and is not used."
             )
-        return ""
+        return _manifest_problem(licence)
 
     def query_variant(self, chrom: str, pos: int, ref: str, alt: str, assembly: Optional[str]) -> Dict[str, Any]:
         licence, reason = resolve_licence(self._environ)

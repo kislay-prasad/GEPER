@@ -65,3 +65,45 @@ Tests: `geper/tests/test_genome_india_licence_gate.py` (19 tests; `tabix` is rep
 | 5 | Wire it into the orchestrator and report as a disclosed source, behind the same gate. | Engineering, after step 4 |
 
 Until step 2 completes, this item stays **blocked**, and no GenomeIndia number may appear in any GEPER output.
+
+## Addendum: dataset validation and alternative sources
+
+### Dataset validation gate (built)
+
+`geper/annotation/population_dataset_validator.py` must pass on the delivered file before the provider will read it. The
+provider now also requires `GEPER_GENOME_INDIA_MANIFEST`, the manifest that validator writes, and refuses the file unless that
+manifest is valid **and** names the same SHA-256 and release. The checks are:
+
+* **GRCh38 only:** every contig length matches GRCh38, and a GRCh37 chr1 length is refused.
+* **Sites-only:** any sample or FORMAT column is refused, so no individual genotypes are held.
+* **Header declarations:** AF/AC (Number=A) and AN (Number=1) are declared.
+* **Records:** AF is within [0, 1] and agrees with AC/AN; REF/ALT are plain bases; records are sorted with no duplicates.
+* **Compression:** the file is bgzip-compressed and indexed.
+
+Run it with:
+
+```
+python -m annotation.population_dataset_validator genomeindia.sites.vcf.gz --release <release> \
+    --licence-reference <DBT permission no.> --licence-granted-by <custodian> --source "GenomeIndia (GI-DB)" --out manifest.json
+```
+
+The validator does not check the licence; it records the licence fields as supplied. Tests:
+`tests/test_population_dataset_validator.py`, `tests/test_genome_india_licence_gate.py`.
+
+### Alternative Indian / South Asian sources
+
+The machine-readable register is `geper/annotation/population_source_register.py`. `tests/test_population_source_register.py`
+holds the orchestrator to it.
+
+| Source | Status in GEPER | Commercial use | Next step |
+|---|---|---|---|
+| gnomAD South Asian group | **IMPLEMENTED** (in use; `sas` priority optional) | CC0, verified from gnomAD terms (DATA_SOURCE_LICENSE_AUDIT.md) | Clinical sign-off of the `sas` priority |
+| 1000 Genomes GIH/PJL/BEB/STU/ITU (Ensembl) | **IMPLEMENTED** (report section, with sample-size and diaspora disclosures) | IGSR: fully open, broad consent; per-dataset reuse statements to be checked | Legal to confirm the reuse statement |
+| GenomeIndia (GI-DB) | **BLOCKED** (licence-gated provider and validator built) | Written DBT permission reported as required | Founder + Legal → DBT |
+| IndiGenomes | **BLOCKED** (retired 2026-08-08) | Research-only terms | Commercial licence from CSIR-IGIB |
+| GenomeAsia 100K | **NOT STARTED** (investigated) | Controlled access (EGA EGAS00001002921; NBDC hum0501 lists a company-user limit) | DAC application; Legal |
+| SAGE (CSIR-IGIB) | **NOT STARTED** (investigated) | No terms found | Written terms from CSIR-IGIB |
+
+Neither gnomAD SAS nor the 1000 Genomes South Asian groups represent India's population structure well: they have small
+sample sizes, diaspora sampling and pooled ancestry groups. That is why GenomeIndia matters, and why V-4 (doc 03) must test
+classification on an Indian cohort whatever source is used.

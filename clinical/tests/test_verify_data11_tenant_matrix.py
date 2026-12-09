@@ -46,7 +46,7 @@ from clinical.tests.verify_data11_support import (  # noqa: F401  (fixtures and 
 
 BOUND_ROLES = (WEB, WORKER, RETENTION)
 EXPECTED_ORG_TABLES = (
-    41  # the register / cutover documents said 40 until MIGRATION 0024 added `staff_invitations`; the census below DERIVES the list and pins the count
+    43  # the register / cutover documents said 40 until MIGRATION 0024 added `staff_invitations` (41) and MIGRATION 0026 the two DPDP request tables (43); the census below DERIVES the list and pins the count
 )
 
 

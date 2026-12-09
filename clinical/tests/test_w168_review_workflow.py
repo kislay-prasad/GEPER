@@ -672,7 +672,11 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
         "/review/reports/{report_id}/retracted-final-report/{kind}": ("GET",),
         # INDIA-READINESS: the report-render gate (database-backed answer for what a report may render).
         "/review/reports/{report_id}/render-gate": ("GET",),
+        # INDIA-READINESS / DPDP (migration 0026): a staff member closes or acknowledges a Data Principal request.
+        "/review/data-principal-requests/{request_id}/events": ("POST",),
     }
+    # A path served by TWO route entries (one per method). Listed apart so the one-entry-per-path rule above is not loosened for any other path.
+    DUAL_METHOD_PATHS = {"/review/data-principal-requests": (("GET",), ("POST",))}
 
     def test_each_is_served_once_with_the_declared_method_and_the_staff_dependency(self):
         from clinical.app import app
@@ -683,7 +687,9 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
         served = served_routes(app)
         for path, methods in self.PATHS.items():
             assert [e for e in served if e[0] == path] == [(path, methods)], path
-        assert len(router.routes) == len(self.PATHS)
+        for path, method_sets in self.DUAL_METHOD_PATHS.items():
+            assert sorted(e for e in served if e[0] == path) == sorted((path, m) for m in method_sets), path
+        assert len(router.routes) == len(self.PATHS) + sum(len(v) for v in self.DUAL_METHOD_PATHS.values())
         for route in router.routes:
             assert _get_session in [d.call for d in route.dependant.dependencies], route.path
 
@@ -706,8 +712,8 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
             )
         ]
         assert (
-            len(handlers) == 32
-        )  # five writes and the three reads, plus the overnight-sprint routes (RPT-06/21/11/01, RPT-04, RPT-01) and RPT-13's audit read, plus the report-render gate (India readiness)
+            len(handlers) == 35
+        )  # five writes and the three reads, plus the overnight-sprint routes (RPT-06/21/11/01, RPT-04, RPT-01) and RPT-13's audit read, plus the report-render gate and the three DPDP Data Principal request routes (migration 0026)
         for handler in handlers:
             calls = [
                 n

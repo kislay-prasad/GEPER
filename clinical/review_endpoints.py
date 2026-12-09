@@ -99,6 +99,7 @@ from clinical.data_access import (
     DataAccess,
     FinalArtifactNotReadyError,
     FinalReportIntegrityError,
+    DataPrincipalRequestError,
     LegalHoldError,
     IncompleteClinicianIdentityError,
     NotAssignedReviewerError,
@@ -1302,6 +1303,93 @@ def reconcile_final_artifacts(
             content={"detail": f"the artefact store could not be examined ({type(exc).__name__})", "code": "final_artifact_store_unavailable"},
         )
     return JSONResponse(content=jsonable_encoder(findings))
+
+
+class DataPrincipalRequestRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    patient_id: str
+    kind: str
+    details: str
+
+
+class DataPrincipalRequestEventBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    event: str
+    note: str
+
+
+def _dpr_conflict(exc: Exception) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc), "code": "data_principal_request_state"})
+
+
+@router.post(
+    "/data-principal-requests",
+    status_code=status.HTTP_201_CREATED,
+    summary="Record a Data Principal request received off the portal (Legal and Privacy, Administrator)",
+    responses={**_COMMON, 400: {"model": ErrorResponse, "description": "Unknown kind or empty details"}},
+)
+def record_data_principal_request(
+    body: DataPrincipalRequestRecord,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    target = _target(body.patient_id)
+    try:
+        created = dao.record_data_principal_request(session, target, body.kind, body.details)
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return JSONResponse(status_code=status.HTTP_201_CREATED, content=jsonable_encoder(created))
+
+
+@router.get(
+    "/data-principal-requests",
+    summary="List Data Principal requests with status, due date and overdue flag (Legal and Privacy, Administrator, Auditor)",
+    responses=_COMMON,
+)
+def list_data_principal_requests(
+    open_only: bool = False,
+    overdue_only: bool = False,
+    patient_id: Optional[str] = None,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    target = _target(patient_id) if patient_id else None
+    try:
+        rows = dao.list_data_principal_requests(session, open_only, overdue_only, target)
+    except AuthorizationError:
+        raise _forbidden()
+    return JSONResponse(content=jsonable_encoder(rows))
+
+
+@router.post(
+    "/data-principal-requests/{request_id}/events",
+    summary="Acknowledge, resolve or reject a Data Principal request (Legal and Privacy)",
+    responses={**_COMMON, 409: {"model": CodedErrorResponse, "description": "Already closed or already acknowledged (code data_principal_request_state)"}},
+)
+def record_data_principal_request_event(
+    request_id: str,
+    body: DataPrincipalRequestEventBody,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    target = _target(request_id)
+    try:
+        updated = dao.record_data_principal_request_event(session, target, body.event, body.note)
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except DataPrincipalRequestError as exc:
+        return _dpr_conflict(exc)
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return JSONResponse(content=jsonable_encoder(updated))
 
 
 @router.get(

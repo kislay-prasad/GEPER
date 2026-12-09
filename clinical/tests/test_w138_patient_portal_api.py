@@ -998,6 +998,8 @@ class TestThePatientSurfaceIsSixRoutesAndAcceptsNoPatientIdentifier:
             # INDIA-READINESS / DPDP s.11 (docs/india_readiness/06_DPDP_GAP_CLOSURE.md, G-3). The patient's OWN data summary: counts,
             # consent statuses, recipients from release_events, declared processors. No identifier in any channel.
             "/portal/me/data-summary",
+            # INDIA-READINESS / DPDP ss.12-14 (migration 0026): the patient's OWN requests (GET lists, POST records). No identifier.
+            "/portal/me/requests",
         }, served
 
     def test_no_administrative_operation_is_reachable_from_a_NON_administrative_module(self):

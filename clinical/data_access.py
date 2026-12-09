@@ -405,6 +405,62 @@ def _portal_read_details(surface: str):
 
     return build
 
+# ── INDIA-READINESS / DPDP: Data Principal requests (migration 0026) ──
+DATA_PRINCIPAL_REQUEST_KINDS = ("grievance", "access", "correction", "erasure", "consent_withdrawal", "nomination", "other")
+DATA_PRINCIPAL_REQUEST_EVENTS = ("acknowledged", "resolved", "rejected")
+# DPDP Rules 2025, Rule 14(3): grievances answered within a period not exceeding ninety days. Applied to every kind until Legal
+# sets shorter periods; the database refuses a due date later than this.
+DATA_PRINCIPAL_REQUEST_DUE_DAYS = 90
+DATA_PRINCIPAL_REQUEST_TEXT_MAX = 4000
+# A ceiling on OPEN requests per patient, so the portal cannot be used to flood the queue. Not a limit on the right itself:
+# staff can still record a request through record_data_principal_request.
+DATA_PRINCIPAL_REQUEST_OPEN_CAP = 20
+
+
+class DataPrincipalRequestError(ValueError):
+    """A data-principal request act was refused (closed already, acknowledged already, or too many open requests)."""
+
+
+def _validate_dpr(kind: Any, details: Any) -> tuple[str, str]:
+    if kind not in DATA_PRINCIPAL_REQUEST_KINDS:
+        raise ValueError(f"kind must be one of {', '.join(DATA_PRINCIPAL_REQUEST_KINDS)}")
+    if not isinstance(details, str) or not details.strip():
+        raise ValueError("Please describe the request.")
+    details = details.strip()
+    if len(details) > DATA_PRINCIPAL_REQUEST_TEXT_MAX:
+        raise ValueError(f"The description is longer than {DATA_PRINCIPAL_REQUEST_TEXT_MAX} characters.")
+    return kind, details
+
+
+def _dpr_status(events: list[dict[str, Any]]) -> str:
+    """submitted | acknowledged | resolved | rejected: derived from the events, never stored."""
+    names = [e["event"] for e in events]
+    for closing in ("resolved", "rejected"):
+        if closing in names:
+            return closing
+    return "acknowledged" if "acknowledged" in names else "submitted"
+
+
+def _dpr_portal_details(surface: str):
+    """The audit `details` of a portal data-principal-request act: the acting patient, the surface, the correlation id, and for a
+    submission its kind. Never the free text."""
+
+    def build(params: dict[str, Any], result: Any) -> dict[str, Any]:
+        ps = params.get("patient_session")
+        out: dict[str, Any] = {
+            "surface": f"data_principal_request_{surface}",
+            "actor": f"patient_login:{getattr(ps, 'patient_login_id', None)}",
+            "patient_id": str(getattr(ps, "patient_id", None)),
+            "correlation_id": params.get("correlation_id"),
+        }
+        if surface == "submit":
+            out["kind"] = params.get("kind") if params.get("kind") in DATA_PRINCIPAL_REQUEST_KINDS else "invalid"
+        elif isinstance(result, list):
+            out["request_count"] = len(result)
+        return out
+
+    return build
+
 QC_CONTRADICTION_MARKER = "QC_CONTRADICTION_RECORD"
 
 
@@ -1998,6 +2054,10 @@ ORG_SCOPED_TABLES = (
     # may NOT be exempted. Every statement this file issues against it binds `org_id = %s` (the reads) or goes through a `tenant_*` / `auth_*` definer function
     # that takes the organisation from the database's own binding or from the invitation row (the writes): there is no INSERT or UPDATE of it in this file.
     "staff_invitations",
+    # Migration 0026 (DPDP Data Principal requests): both carry org_id with composite foreign keys and may NOT be exempted. Every statement this file
+    # issues against them binds `org_id = %s` (the portal reads also bind the patient from the session).
+    "data_principal_requests",
+    "data_principal_request_events",
 )
 
 
@@ -8080,6 +8140,72 @@ class DataAccess:
             ],
             "processors": dpdp_declared_processors(),
         }
+
+    # INDIA-READINESS / DPDP Act 2023 ss.12-14 (docs/india_readiness/06_DPDP_GAP_CLOSURE.md, gaps G-2, G-4, G-5): a Data
+    # Principal's request (grievance, correction, erasure, consent withdrawal, nomination, access, other) becomes a tracked record
+    # with a due date (migration 0026). Submitting a request DOES NOT erase, correct or withdraw anything: those acts stay with
+    # their own controlled paths and, for erasure, a Legal ruling against the retention obligations. The patient sees their own
+    # requests and every status change; staff see the clock.
+
+    @auditable(
+        action="portal_data_principal_request_submitted",
+        resource_type="data_principal_request",
+        requires_session=False,
+        resource_id_from_result=lambda result: str(result["request_id"]) if isinstance(result, dict) else None,
+        details_builder=_dpr_portal_details("submit"),
+    )
+    @transactional
+    def submit_my_data_principal_request(
+        self, patient_session: "PatientSession", kind: str, details: str, correlation_id: Optional[str] = None
+    ) -> dict[str, Any]:
+        """Record a request FROM the authenticated patient about their own data. TAKES NO PATIENT IDENTIFIER. The free text is stored
+        in the request row and never copied into the audit log (it may hold personal data)."""
+        self._require_patient_session(patient_session)
+        kind, details = _validate_dpr(kind, details)
+        open_count = self._query_one(
+            "SELECT count(*) FROM data_principal_requests q WHERE q.org_id = %s AND q.patient_id = %s AND NOT EXISTS ("
+            " SELECT 1 FROM data_principal_request_events e WHERE e.org_id = q.org_id AND e.request_id = q.request_id"
+            " AND e.event IN ('resolved', 'rejected'))",
+            (patient_session.org_id, patient_session.patient_id),
+        )
+        if open_count is not None and int(open_count[0]) >= DATA_PRINCIPAL_REQUEST_OPEN_CAP:
+            raise DataPrincipalRequestError(
+                f"You already have {DATA_PRINCIPAL_REQUEST_OPEN_CAP} open requests. Please wait for a reply, or contact your "
+                "hospital's data protection contact person."
+            )
+        return self._insert_dpr(patient_session.org_id, patient_session.patient_id, kind, details, "portal", None)
+
+    @auditable(
+        action="portal_data_principal_requests_read",
+        resource_type="patient",
+        requires_session=False,
+        resource_id_from_result=lambda result: None,
+        details_builder=_dpr_portal_details("list"),
+    )
+    @transactional
+    def list_my_data_principal_requests(
+        self, patient_session: "PatientSession", correlation_id: Optional[str] = None
+    ) -> list[dict[str, Any]]:
+        """The authenticated patient's own requests with their status and history. Staff identities are not shown to the patient."""
+        self._require_patient_session(patient_session)
+        rows = self._query(
+            "SELECT request_id, patient_id, kind, channel, details, submitted_at, submitted_by_user, due_by "
+            "FROM data_principal_requests WHERE org_id = %s AND patient_id = %s ORDER BY submitted_at, request_id",
+            (patient_session.org_id, patient_session.patient_id),
+        )
+        events = self._query(
+            "SELECT e.request_id, e.event, e.actor_id, e.recorded_at, e.note FROM data_principal_request_events e "
+            "JOIN data_principal_requests q ON q.org_id = e.org_id AND q.request_id = e.request_id "
+            "WHERE e.org_id = %s AND q.patient_id = %s "
+            "ORDER BY e.recorded_at, CASE e.event WHEN 'acknowledged' THEN 1 ELSE 2 END, e.event_id",
+            (patient_session.org_id, patient_session.patient_id),
+        )
+        out = self._dpr_assemble(rows, events) if rows else []
+        for r in out:
+            for e in r["events"]:
+                e.pop("actor_id", None)
+            r.pop("submitted_by_user", None)
+        return out
 
     @auditable(
         action="portal_orders_read",
@@ -18191,6 +18317,149 @@ class DataAccess:
             "draft_marking_required": clinician_view == "draft",
             "reasons": reasons,
         }
+    # ── INDIA-READINESS / DPDP: Data Principal requests, staff side (migration 0026) ──
+
+    DPR_HANDLER_ROLE = "Legal and Privacy"
+
+    def _insert_dpr(
+        self, org_id: uuid.UUID, patient_id: uuid.UUID, kind: str, details: str, channel: str, user_id: Optional[uuid.UUID]
+    ) -> dict[str, Any]:
+        found = self._query_one("SELECT 1 FROM patients WHERE org_id = %s AND patient_id = %s", (org_id, patient_id))
+        if found is None:
+            raise NotFoundError(PATIENT_NOT_FOUND)
+        request_id = uuid.uuid4()
+        now = self._clock.now()
+        due_by = now + _datetime.timedelta(days=DATA_PRINCIPAL_REQUEST_DUE_DAYS)
+        self._execute(
+            "INSERT INTO data_principal_requests (org_id, request_id, patient_id, kind, channel, details, submitted_at, "
+            "submitted_by_user, due_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (org_id, request_id, patient_id, kind, channel, details, now, user_id, due_by),
+        )
+        return {"request_id": request_id, "patient_id": patient_id, "kind": kind, "channel": channel, "submitted_at": now,
+                "due_by": due_by, "status": "submitted"}
+
+    def _dpr_rows(
+        self, org_id: uuid.UUID, patient_id: Optional[uuid.UUID], request_id: Optional[uuid.UUID]
+    ) -> list[dict[str, Any]]:
+        rows = self._query(
+            "SELECT request_id, patient_id, kind, channel, details, submitted_at, submitted_by_user, due_by "
+            "FROM data_principal_requests WHERE org_id = %s AND (%s::uuid IS NULL OR patient_id = %s) "
+            "AND (%s::uuid IS NULL OR request_id = %s) ORDER BY submitted_at, request_id",
+            (org_id, patient_id, patient_id, request_id, request_id),
+        )
+        if not rows:
+            return []
+        events = self._query(
+            "SELECT e.request_id, e.event, e.actor_id, e.recorded_at, e.note FROM data_principal_request_events e "
+            "JOIN data_principal_requests q ON q.org_id = e.org_id AND q.request_id = e.request_id "
+            "WHERE e.org_id = %s AND (%s::uuid IS NULL OR q.patient_id = %s) AND (%s::uuid IS NULL OR q.request_id = %s) "
+            "ORDER BY e.recorded_at, CASE e.event WHEN 'acknowledged' THEN 1 ELSE 2 END, e.event_id",
+            (org_id, patient_id, patient_id, request_id, request_id),
+        )
+        return self._dpr_assemble(rows, events)
+
+    def _dpr_assemble(self, rows: list, events: list) -> list[dict[str, Any]]:
+        """Join request rows to their event rows and derive status and overdue. Issues no SQL."""
+        by_request: dict[Any, list[dict[str, Any]]] = {}
+        for e in events:
+            by_request.setdefault(e[0], []).append({"event": e[1], "actor_id": e[2], "recorded_at": e[3], "note": e[4]})
+        now = self._clock.now()
+        out = []
+        for r in rows:
+            evs = by_request.get(r[0], [])
+            status = _dpr_status(evs)
+            out.append(
+                {
+                    "request_id": r[0],
+                    "patient_id": r[1],
+                    "kind": r[2],
+                    "channel": r[3],
+                    "details": r[4],
+                    "submitted_at": r[5],
+                    "submitted_by_user": r[6],
+                    "due_by": r[7],
+                    "status": status,
+                    "overdue": status in ("submitted", "acknowledged") and now > r[7],
+                    "events": evs,
+                }
+            )
+        return out
+
+    @auditable(
+        action="data_principal_request_recorded",
+        resource_type="data_principal_request",
+        requires_session=True,
+        auditable=True,
+        reason="DPDP: a request a Data Principal made through staff (phone, desk, letter) is recorded with who recorded it",
+        resource_id_from_result=lambda result: str(result["request_id"]) if isinstance(result, dict) else None,
+        details_builder=lambda params, result: {"patient_id": str(params.get("patient_id")), "kind": params.get("kind")},
+    )
+    @transactional
+    def record_data_principal_request(
+        self, session: Session, patient_id: uuid.UUID, kind: str, details: str
+    ) -> dict[str, Any]:
+        """Record a request a patient made OFF the portal. Legal and Privacy or Administrator. The due date runs from the time it is
+        recorded here, so record it the day it is received."""
+        self._require_any_role(session, (self.DPR_HANDLER_ROLE, "Administrator"))
+        kind, details = _validate_dpr(kind, details)
+        return self._insert_dpr(session.org_id, patient_id, kind, details, "staff", session.user_id)
+
+    @auditable(
+        action="data_principal_requests_read",
+        resource_type="data_principal_request",
+        requires_session=True,
+        auditable=False,
+        reason="read is not a resource action: listing requests writes nothing",
+    )
+    def list_data_principal_requests(
+        self, session: Session, open_only: bool = False, overdue_only: bool = False, patient_id: Optional[uuid.UUID] = None
+    ) -> list[dict[str, Any]]:
+        """Every request in the organisation (optionally one patient's), with its derived status, overdue flag and history."""
+        self._require_any_role(session, (self.DPR_HANDLER_ROLE, "Administrator", "Auditor"))
+        out = self._dpr_rows(session.org_id, patient_id, None)
+        if open_only or overdue_only:
+            out = [r for r in out if r["status"] in ("submitted", "acknowledged")]
+        if overdue_only:
+            out = [r for r in out if r["overdue"]]
+        return out
+
+    @auditable(
+        action="data_principal_request_event_recorded",
+        resource_type="data_principal_request",
+        resource_id_param="request_id",
+        requires_session=True,
+        auditable=True,
+        reason="DPDP: who acknowledged, resolved or rejected a Data Principal's request, when and why is the record",
+        details_builder=lambda params, result: {"request_id": str(params.get("request_id")), "event": params.get("event")},
+    )
+    @transactional
+    def record_data_principal_request_event(self, session: Session, request_id: uuid.UUID, event: str, note: str) -> dict[str, Any]:
+        """Acknowledge, resolve or reject a request. Legal and Privacy only. A request is acknowledged at most once and closed (resolved
+        or rejected) exactly once; the note is shown to the patient, so write it for them. Resolving a request does NOT perform the
+        act asked for (erasure, correction, withdrawal): do that through its own path first, then record the outcome here."""
+        self._require_role(session, self.DPR_HANDLER_ROLE)
+        if event not in DATA_PRINCIPAL_REQUEST_EVENTS:
+            raise ValueError(f"event must be one of {', '.join(DATA_PRINCIPAL_REQUEST_EVENTS)}")
+        if not isinstance(note, str) or not note.strip():
+            raise ValueError("A note is required: it is the reply the patient sees.")
+        if len(note.strip()) > DATA_PRINCIPAL_REQUEST_TEXT_MAX:
+            raise ValueError(f"The note is longer than {DATA_PRINCIPAL_REQUEST_TEXT_MAX} characters.")
+        # serialise acts on one request without UPDATE privilege on the immutable row
+        self._query_one("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"dpr:{session.org_id}:{request_id}",))
+        current = self._dpr_rows(session.org_id, None, request_id)
+        if not current:
+            raise NotFoundError(f"Data principal request {request_id} not found")
+        status = current[0]["status"]
+        if status in ("resolved", "rejected"):
+            raise DataPrincipalRequestError(f"The request is already closed ({status}).")
+        if event == "acknowledged" and status == "acknowledged":
+            raise DataPrincipalRequestError("The request has already been acknowledged.")
+        self._execute(
+            "INSERT INTO data_principal_request_events (org_id, event_id, request_id, event, actor_id, recorded_at, note) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (session.org_id, uuid.uuid4(), request_id, event, session.user_id, self._clock.now(), note.strip()),
+        )
+        return self._dpr_rows(session.org_id, None, request_id)[0]
 
     # ── D-07: reconciliation: detect missing or corrupted objects, orphans, and a store that disagrees with the record ──
 

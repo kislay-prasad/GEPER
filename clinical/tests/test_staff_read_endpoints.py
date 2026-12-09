@@ -88,6 +88,18 @@ def _audit(conn, like="staff_%"):
     return rows
 
 
+_UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def _dump_without_uuids(rows):
+    """Text dump of audit rows with UUID-shaped identifiers removed.
+
+    Random UUIDv4 resource/org/user ids can contain digit runs such as "1990" by chance; they are identifiers,
+    not data, so they must not trip substring checks for seeded values.
+    """
+    return _UUID_RE.sub("<uuid>", json.dumps(rows, default=str))
+
+
 @pytest.fixture()
 def seeded(client, dao, conn, world):
     """
@@ -552,14 +564,11 @@ class TestEveryReadIsAuditedWithNoPayload:
         _get(client, world, "orderer", f"/clinic/orders/{seeded['order']}")
         _get(client, world, "labtech", f"/lab/samples/{seeded['sample']}")
         _get(client, world, "orderer", f"/clinic/patients/{seeded['patient']}/consents?scope=research&status=withdrawn")
-        # The row identifiers (resource_id, org_id, user_id) are random UUIDs, and four hexadecimal digits of one can spell "1985" or "1990" by
-        # chance (a flaky failure seen in CI). The question here is whether any IDENTIFYING PAYLOAD reaches the log, so the identifiers are
-        # replaced by a fixed token before the search; every other character of every row, `details` included, is still searched.
-        dump = re.sub(
-            r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
-            "<uuid>",
-            json.dumps(_audit(conn), default=str),
-        )
+        rows = _audit(conn)
+        assert rows
+        # Every row must carry an empty payload, so the substring check below cannot pass vacuously.
+        assert all(r[4] == "{}" for r in rows), [(r[0], r[4]) for r in rows]
+        dump = _dump_without_uuids(rows)
         for secret in ("Second", "Patient A", "1985", "1990", INDICATION, QC_REASON, "research", "withdrawn"):
             assert secret not in dump, secret
 

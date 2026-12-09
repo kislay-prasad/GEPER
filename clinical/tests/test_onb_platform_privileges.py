@@ -93,8 +93,10 @@ class TestNoTenantTable:
                 f"SELECT count(*) FROM public.{table}",
                 f"INSERT INTO public.{table} DEFAULT VALUES",
                 f"UPDATE public.{table} SET org_id = NULL"
-                if table != "platform_sessions"
-                else f"UPDATE public.{table} SET operator_id = NULL",
+                if table not in ("platform_sessions", "audit_anchor_batches", "audit_anchor_receipts", "audit_anchor_events")
+                else f"UPDATE public.{table} SET operator_id = NULL"
+                if table == "platform_sessions"
+                else f"UPDATE public.{table} SET seq = NULL",  # 0028 ledger tables carry no org_id (exempt, see TABLES_EXEMPT_FROM_ORG_SCOPING)
                 f"DELETE FROM public.{table}",
                 f"TRUNCATE public.{table}",
             ):

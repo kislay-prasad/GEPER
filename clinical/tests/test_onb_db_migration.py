@@ -90,7 +90,7 @@ class TestFreshApplyAndTheLedger:
         from clinical.tests.migration_db import connect, scratch_database
 
         with scratch_database("onb_fresh") as dsn, connect(dsn) as c:
-            assert migrate.migrate(c) == tuple(range(1, 31))  # 0029 (guardian consent), 0030 (request periods) and 0031 (breach ledger) follow 0027; 0025 (ONB-41 + ONB-51) is the 25th; 0026 (genomic result documents) the 26th; 0027 (DPDP Data Principal requests) the 27th
+            assert migrate.migrate(c) == tuple(range(1, 32))  # 0028 (audit-log anchoring), 0029 (guardian consent), 0030 (request periods) and 0031 (breach ledger) follow 0027; 0025 (ONB-41 + ONB-51) is the 25th; 0026 (genomic result documents) the 26th; 0027 (DPDP Data Principal requests) the 27th
             c.commit()
             ledger = history(c)
             files = migrate.discover()
@@ -100,9 +100,10 @@ class TestFreshApplyAndTheLedger:
             assert ledger[24][:2] == (25, "platform_credential_verifier_and_onboarding_audit")
             assert ledger[25][:2] == (26, "genomic_result_documents")  # migration 0026
             assert ledger[26][:2] == (27, "data_principal_requests")  # migration 0027
-            assert ledger[27][:2] == (28, "guardian_consent")
-            assert ledger[28][:2] == (29, "data_principal_request_periods")
-            assert ledger[29][:2] == (30, "breach_reporting_workflow")
+            assert ledger[27][:2] == (28, "audit_log_anchoring")  # migration 0028
+            assert ledger[28][:2] == (29, "guardian_consent")
+            assert ledger[29][:2] == (30, "data_principal_request_periods")
+            assert ledger[30][:2] == (31, "breach_reporting_workflow")
             # the checksum is the LF-normalised SHA-256 of the file's bytes
             raw = MIGRATION.read_bytes()
             assert ledger[23][2] == hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest() == migrate.checksum_of(raw)
@@ -210,7 +211,7 @@ class TestUpgradeFromTheStateAfter0023:
         with scratch_database("onb_upgrade") as dsn, connect(dsn) as c:
             migrate.migrate(c, _upto(23))
             c.commit()
-            assert migrate.inspect_state(c).pending == (24, 25, 26, 27, 28, 29, 30)
+            assert migrate.inspect_state(c).pending == (24, 25, 26, 27, 28, 29, 30, 31)
             active, disabled = _world_at_0023(c)
             columns = _preexisting_columns(c)
             before = data_digest(c, columns)

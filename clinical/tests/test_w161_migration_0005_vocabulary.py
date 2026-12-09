@@ -362,14 +362,14 @@ class TestTheMigrationIsOnDiskAndNothingFrozenMoved:
         # capped at 90 days, the other kinds are not). It is admitted explicitly and fenced as narrowly as the others: exactly one DROP, of exactly
         # that constraint, re-added in the same migration as `data_principal_requests_due_window` (checked below), never a table, column,
         # index or function.
-        assert dropping == {VOCABULARY_VERSION, 20, 23, 29}, dropping
-        body_0029 = "\n".join(
+        assert dropping == {VOCABULARY_VERSION, 20, 23, 30}, dropping
+        body_0030 = "\n".join(
             line
-            for line in next(m for m in migrate.discover() if m.version == 29).sql.splitlines()
+            for line in next(m for m in migrate.discover() if m.version == 30).sql.splitlines()
             if not line.strip().startswith("--")
         ).upper()
-        assert body_0029.count("DROP ") == 1 and "DROP CONSTRAINT DATA_PRINCIPAL_REQUESTS_DUE_WITHIN_90_DAYS" in body_0029, body_0029
-        assert "ADD CONSTRAINT DATA_PRINCIPAL_REQUESTS_DUE_WINDOW" in body_0029
+        assert body_0030.count("DROP ") == 1 and "DROP CONSTRAINT DATA_PRINCIPAL_REQUESTS_DUE_WITHIN_90_DAYS" in body_0030, body_0030
+        assert "ADD CONSTRAINT DATA_PRINCIPAL_REQUESTS_DUE_WINDOW" in body_0030
         body_0020 = "\n".join(
             line
             for line in next(m for m in migrate.discover() if m.version == 20).sql.splitlines()

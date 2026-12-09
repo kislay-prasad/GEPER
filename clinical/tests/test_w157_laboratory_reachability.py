@@ -1791,7 +1791,8 @@ class TestTheRouteCensusGrewByExactlyTwo:
         # the new `onboarding_endpoints.py`), each declared by name in `test_w132_structural_guards.py::TestTheRouteCensus` (extended, never loosened).
         # 109 with ONB-53 (option C): `GET` and `PUT /admin/organisation/retention-policy` on `admin_endpoints.py`, a module already in the set.
         # 118: 111 with MIGRATION 0026 (the two analysis-layer result GETs) plus 7 for INDIA-READINESS (data-summary, the DPDP data-principal requests, MIGRATION 0027: two portal routes and three review routes, and the report render gate).
-        assert len(served_routes(app)) == 118, served_routes(app)
+        # 140: 118 + 22 for INDIA COMPLIANCE ENGINEERING (declared by name in test_w132_structural_guards.py::TestTheRouteCensus).
+        assert len(served_routes(app)) == 140, served_routes(app)
         sites = {path for path, _ in _call_sites("_release_report")}
         assert sites & modules == set(), sites
         # The needle's single origin, proved rather than asserted.

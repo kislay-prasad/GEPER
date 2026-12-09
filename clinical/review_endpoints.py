@@ -89,7 +89,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 from clinical.admin_endpoints import _forbidden, _not_found, _target
 from clinical.artifact_store import ArtifactStoreError
@@ -1367,6 +1367,43 @@ def list_data_principal_requests(
     return JSONResponse(content=jsonable_encoder(rows))
 
 
+class DataPrincipalRequestPeriodBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: str
+    due_days: int
+    basis_note: str
+
+
+@router.get(
+    "/data-principal-request-periods",
+    summary="The response period in force for each kind of Data Principal request (Legal and Privacy, Administrator, Auditor)",
+    responses=_COMMON,
+)
+def read_data_principal_request_periods(session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)):
+    try:
+        rows = dao.get_data_principal_request_periods(session)
+    except AuthorizationError:
+        raise _forbidden()
+    return JSONResponse(content=jsonable_encoder(rows))
+
+
+@router.put(
+    "/data-principal-request-periods",
+    summary="Set the response period for one kind of request, as a new version with its basis (Legal and Privacy, Administrator)",
+    responses=_COMMON,
+)
+def set_data_principal_request_period(
+    body: DataPrincipalRequestPeriodBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
+):
+    try:
+        row = dao.set_data_principal_request_period(session, body.kind, body.due_days, body.basis_note)
+    except AuthorizationError:
+        raise _forbidden()
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return JSONResponse(content=jsonable_encoder(row))
+
+
 @router.post(
     "/data-principal-requests/{request_id}/events",
     summary="Acknowledge, resolve or reject a Data Principal request (Legal and Privacy)",
@@ -1411,3 +1448,193 @@ def get_report_render_gate(
     except NotFoundError:
         raise _not_found()
     return JSONResponse(content=jsonable_encoder(gate))
+
+
+# ─── breach operations (migration 0031): a ledger; this API submits and sends nothing ───────────────────────────────────────────────────
+
+
+class BreachIncidentBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str
+    summary: str
+    incident_type: str
+    aware_at: AwareDatetime
+    occurred_at: Optional[AwareDatetime] = None
+
+
+class BreachEvidenceBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    description: str
+    sha256: str
+    location_ref: str
+
+
+class BreachAffectedEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    patient_id: str
+    basis: str
+
+
+class BreachAffectedBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    patients: list[BreachAffectedEntry]
+
+
+class BreachReportBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    regime: str
+    content: dict[str, str]
+
+
+class BreachDecisionBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: str
+    note: str
+
+
+class BreachSubmissionBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    happened_at: AwareDatetime
+    note: str
+    reference: Optional[str] = None
+
+
+class BreachAcknowledgementBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    happened_at: AwareDatetime
+    reference: str
+    note: str
+
+
+class BreachDeliveryBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    patient_id: str
+    outcome: str
+    channel: str
+    note: Optional[str] = None
+
+
+def _breach_call(call, status_code: int = status.HTTP_200_OK):
+    """Runs one domain call (passed as a thunk so the handler itself still contains exactly one `dao.` call) and maps its refusals."""
+    try:
+        out = call()
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return JSONResponse(status_code=status_code, content=jsonable_encoder(out))
+
+
+@router.get("/breach-incidents", summary="List breach incidents (Legal and Privacy, Administrator, Auditor)", responses=_COMMON)
+def list_breach_incidents(session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)):
+    return _breach_call(lambda: dao.list_breach_incidents(session))
+
+
+@router.post(
+    "/breach-incidents",
+    status_code=status.HTTP_201_CREATED,
+    summary="Declare an incident and start its clocks (Legal and Privacy, Administrator). Records only; reports nothing.",
+    responses=_COMMON,
+)
+def declare_breach_incident(body: BreachIncidentBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)):
+    return _breach_call(lambda: dao.declare_breach_incident(session, body.title, body.summary, body.incident_type, body.aware_at, body.occurred_at), status_code=status.HTTP_201_CREATED)
+
+
+@router.get("/breach-incidents/{incident_id}", summary="One incident and where each obligation stands", responses=_COMMON)
+def read_breach_incident(incident_id: str, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)):
+    return _breach_call(lambda: dao.get_breach_incident(session, _target(incident_id)))
+
+
+@router.post(
+    "/breach-incidents/{incident_id}/evidence",
+    status_code=status.HTTP_201_CREATED,
+    summary="Attach evidence by SHA-256 and location (the file is never stored here)",
+    responses=_COMMON,
+)
+def add_breach_evidence(
+    incident_id: str, body: BreachEvidenceBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
+):
+    return _breach_call(lambda: dao.add_breach_evidence(session, _target(incident_id), body.description, body.sha256, body.location_ref), status_code=status.HTTP_201_CREATED)
+
+
+@router.post(
+    "/breach-incidents/{incident_id}/affected",
+    status_code=status.HTTP_201_CREATED,
+    summary="Record the affected patients (confirmed or possible), as produced by the breach-impact tool",
+    responses=_COMMON,
+)
+def record_breach_affected(
+    incident_id: str, body: BreachAffectedBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
+):
+    return _breach_call(lambda: dao.record_breach_affected(session, _target(incident_id), [e.model_dump() for e in body.patients]), status_code=status.HTTP_201_CREATED)
+
+
+@router.get(
+    "/breach-incidents/{incident_id}/notice-worklist",
+    summary="Affected patients not yet recorded as notified (identifiers only)",
+    responses=_COMMON,
+)
+def breach_notice_worklist(incident_id: str, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)):
+    return _breach_call(lambda: dao.list_breach_notice_worklist(session, _target(incident_id)))
+
+
+@router.post(
+    "/breach-incidents/{incident_id}/notice-deliveries",
+    status_code=status.HTTP_201_CREATED,
+    summary="Record that the approved notice reached, or could not reach, one affected patient (a person did it; this API sends nothing)",
+    responses=_COMMON,
+)
+def record_breach_notice_delivery(
+    incident_id: str, body: BreachDeliveryBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
+):
+    return _breach_call(lambda: dao.record_breach_notice_delivery(session, _target(incident_id), _target(body.patient_id), body.outcome, body.channel, body.note), status_code=status.HTTP_201_CREATED)
+
+
+@router.post(
+    "/breach-incidents/{incident_id}/reports",
+    status_code=status.HTTP_201_CREATED,
+    summary="Prepare a report (CERT-In, DPDP Board initial or detailed, or the notice to affected people) for approval",
+    responses=_COMMON,
+)
+def prepare_breach_report(
+    incident_id: str, body: BreachReportBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
+):
+    return _breach_call(lambda: dao.prepare_breach_report(session, _target(incident_id), body.regime, body.content), status_code=status.HTTP_201_CREATED)
+
+
+@router.post(
+    "/breach-reports/{report_id}/decision",
+    status_code=status.HTTP_201_CREATED,
+    summary="Approve or reject a prepared report (not the person who prepared it)",
+    responses=_COMMON,
+)
+def decide_breach_report(
+    report_id: str, body: BreachDecisionBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
+):
+    return _breach_call(lambda: dao.decide_breach_report(session, _target(report_id), body.decision, body.note), status_code=status.HTTP_201_CREATED)
+
+
+@router.post(
+    "/breach-reports/{report_id}/submission",
+    status_code=status.HTTP_201_CREATED,
+    summary="RECORD that an approved report was submitted elsewhere, by a person, at a stated time. Submits nothing.",
+    responses=_COMMON,
+)
+def record_breach_report_submission(
+    report_id: str, body: BreachSubmissionBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
+):
+    return _breach_call(lambda: dao.record_breach_report_submission(session, _target(report_id), body.happened_at, body.note, body.reference), status_code=status.HTTP_201_CREATED)
+
+
+@router.post(
+    "/breach-reports/{report_id}/acknowledgement",
+    status_code=status.HTTP_201_CREATED,
+    summary="RECORD the receiving body's acknowledgement and its reference",
+    responses=_COMMON,
+)
+def record_breach_report_acknowledgement(
+    report_id: str, body: BreachAcknowledgementBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
+):
+    return _breach_call(lambda: dao.record_breach_report_acknowledgement(session, _target(report_id), body.happened_at, body.reference, body.note), status_code=status.HTTP_201_CREATED)

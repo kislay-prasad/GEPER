@@ -653,6 +653,29 @@ class TestTheRouteCensus:
             ("/review/data-principal-requests", ("GET",)),
             ("/review/data-principal-requests", ("POST",)),
             ("/review/data-principal-requests/{request_id}/events", ("POST",)),
+            # INDIA COMPLIANCE ENGINEERING (migrations 0029-0031): guardian consent, per-kind request periods and the published timelines, the breach ledger.
+            ("/clinic/guardian-authorisations/{authorisation_id}/verification", ("POST",)),
+            ("/clinic/guardian-authorisations/{authorisation_id}/withdrawal", ("POST",)),
+            ("/clinic/guardian-consent-policy", ("GET",)),
+            ("/clinic/guardian-consent-policy", ("PUT",)),
+            ("/clinic/guardian-reconsent-due", ("GET",)),
+            ("/clinic/patients/{patient_id}/guardian-authorisations", ("GET",)),
+            ("/clinic/patients/{patient_id}/guardian-authorisations", ("POST",)),
+            ("/clinic/patients/{patient_id}/guardians", ("POST",)),
+            ("/portal/me/request-timelines", ("GET",)),
+            ("/review/breach-incidents", ("GET",)),
+            ("/review/breach-incidents", ("POST",)),
+            ("/review/breach-incidents/{incident_id}", ("GET",)),
+            ("/review/breach-incidents/{incident_id}/affected", ("POST",)),
+            ("/review/breach-incidents/{incident_id}/evidence", ("POST",)),
+            ("/review/breach-incidents/{incident_id}/notice-deliveries", ("POST",)),
+            ("/review/breach-incidents/{incident_id}/notice-worklist", ("GET",)),
+            ("/review/breach-incidents/{incident_id}/reports", ("POST",)),
+            ("/review/breach-reports/{report_id}/acknowledgement", ("POST",)),
+            ("/review/breach-reports/{report_id}/decision", ("POST",)),
+            ("/review/breach-reports/{report_id}/submission", ("POST",)),
+            ("/review/data-principal-request-periods", ("GET",)),
+            ("/review/data-principal-request-periods", ("PUT",)),
             ("/review/reports/{report_id}/presented-artifacts", ("POST",)),
             ("/review/reports/{report_id}/presented-artifacts/verification", ("POST",)),
             ("/review/retraction-notifications", ("GET",)),
@@ -787,7 +810,8 @@ class TestTheRouteCensus:
         # 107 with HOSPITAL ONBOARDING (migration 0024, WP4): four token routes and nine Administrator routes (EXPECTED above names each).
         # 109 with ONB-53 (option C): `GET` and `PUT /admin/organisation/retention-policy`.
         # 118: 111 with MIGRATION 0026 (the two analysis-layer result GETs) plus 7 for INDIA-READINESS (data-summary, the DPDP data-principal requests, MIGRATION 0027: two portal routes and three review routes, and the report render gate).
-        assert len(census) == 118, census
+        # 140: 118 + 22 for INDIA COMPLIANCE ENGINEERING (guardian consent +8, request periods +2, published timelines +1, breach ledger +11).
+        assert len(census) == 140, census
         assert all(path and path.startswith("/") for path, _ in census), census
         assert all(methods for _, methods in census), census
 

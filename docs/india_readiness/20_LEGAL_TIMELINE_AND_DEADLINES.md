@@ -55,6 +55,8 @@ items as not yet in force until 13 May 2027. Its test fails if a naive timestamp
 Open for counsel: whether GEPER (as a SaaS provider to hospitals) is a CERT-In "service provider" in its own right or reports through the
 hospital; whether a hospital must also report; and who is the "Data Fiduciary" for a given patient record (see doc 23).
 
+> **Update (migration 0030, doc 29):** the findings below were acted on. The 90-day figure now binds grievances only (code and database); other kinds carry a configurable period (engineering default 30 days, not statutory) and the period is published to the patient at `GET /portal/me/request-timelines`. The table below describes the state **before** that change.
+
 ## 3. The 90-day grievance deadline: applied correctly?
 
 **Rule 14(3):** the data fiduciary shall respond to grievances "within a reasonable period ... not exceeding ninety days" (and must

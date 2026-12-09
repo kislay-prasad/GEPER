@@ -612,6 +612,12 @@ class TestTheHeldTrendsWorkIsNotServedHere:
             # `test_stab_auth14_credential_lifecycle.py` (cross-tenant 404 on both).
             "/admin/patient-logins/{patient_login_id}/password",
             "/admin/patient-logins/{patient_login_id}/unlock",
+            # India readiness (migration 0029). Staff routes behind `_get_session` that record and read a patient's GUARDIAN and the
+            # guardian's authorisation for consent. They serve no report, trend or retraction; every DAO method gates on a role first,
+            # binds `org_id` from the session, is audited, and answers another organisation's patient as not found.
+            # Tests: `test_india_guardian_consent.py`, `test_india_audit_coverage.py`, `test_india_api_security.py`.
+            "/clinic/patients/{patient_id}/guardians",
+            "/clinic/patients/{patient_id}/guardian-authorisations",
         }
         served = {path for path, _ in leaves}
         assert exempt <= served, (

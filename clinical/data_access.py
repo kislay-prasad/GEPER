@@ -2143,6 +2143,22 @@ TABLES_EXEMPT_FROM_ORG_SCOPING = {
         "No org_id: operator sessions (see platform_operators). No application role holds any privilege on it; it is read and written only by the "
         "platform_* definer functions of migration 0024, and data_access.py issues zero statements against it."
     ),
+    # Migration 0028 (audit-log anchoring): the three tables of the audit ANCHOR LEDGER. They describe the audit log as a whole (a contiguous id range, a
+    # count, a digest, a time, a store reference): there is no tenant dimension to carry and, deliberately, no organisation, user, resource or content
+    # column. data_access.py issues ZERO statements against any of them; only the clinical_audit_anchor and clinical_audit_verifier roles hold any
+    # privilege on them, and rows enter only through the audit_anchor_* definer functions (they are append-only by trigger).
+    "audit_anchor_batches": (
+        "No org_id: one row per sealed, contiguous range of the whole audit log (ids, count, digests, time) -- a fact about the log, not about a hospital. "
+        "Reachable only by clinical_audit_anchor / clinical_audit_verifier and the audit_anchor_seal definer function (migration 0028); append-only."
+    ),
+    "audit_anchor_receipts": (
+        "No org_id: which external store holds the signed copy of which batch (store, key, version, hash). Reachable only by clinical_audit_anchor / "
+        "clinical_audit_verifier and the audit_anchor_record_receipt definer function (migration 0028); append-only; no tenant data."
+    ),
+    "audit_anchor_events": (
+        "No org_id: the anchoring service's own failure and alarm record (publish failures, lag, conflicts), bounded diagnostic JSON with no audit content. "
+        "Reachable only by clinical_audit_anchor / clinical_audit_verifier and the audit_anchor_record_event definer function (migration 0028); append-only."
+    ),
 }
 
 

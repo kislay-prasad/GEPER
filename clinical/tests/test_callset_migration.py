@@ -176,6 +176,12 @@ class TestOwnershipAndPrivileges:
                     "_platform_operator_admin",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
                     "_tenant_admin",
                     "_tenant_bind",
+                    "audit_anchor_pending",
+                    "audit_anchor_recent_check",
+                    "audit_anchor_record_event",
+                    "audit_anchor_record_receipt",
+                    "audit_anchor_seal",
+                    "audit_anchor_status",
                     "auth_invitation_activate",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
                     "auth_invitation_lookup",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
                     "auth_password_reset_complete",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py

@@ -20,6 +20,7 @@ separately established approvals and the hospital's own authorisation; the hospi
 | 0025 | `clinical/migrations/0025_platform_credential_verifier_and_onboarding_audit.sql` | ONB-41 (database-side credential verifier) and ONB-51 (data-minimised audit read) | 9 platform `SECURITY DEFINER` functions + 2 internal helpers; `clinical_platform` loses SELECT on `password_hash`, `totp_secret`, `activation_code_hash`, the backup-code table and all UPDATE on `platform_operators` / backup codes; one generated column `platform_operators.activation_code_set`; no row rewritten. Rollback `clinical/migrations_rollback/0025_platform_credential_verifier_and_onboarding_audit.rollback.sql` (run BEFORE the 0024 rollback). **Execute only after 0024 has been independently assessed; not assessed; no hospital DBA review.** Mandatory DBA logging pin: `docs/onboarding/ONB41_PARAMETER_LOGGING_VERIFICATION.md`. Detail: `docs/onboarding/MIGRATION_0025_ROLLBACK_AND_DBA_NOTES.md` |
 | 0026 | `clinical/migrations/0026_genomic_result_documents.sql` | analysis-layer result storage (`docs/engines/CLINICAL_GENOMIC_RESULT_STORAGE.md`) | organisation table `genomic_result_documents` (immutable rows, the three tenant policies, SELECT for `clinical_web` / `clinical_worker`, column INSERT for `clinical_worker` only) and its trigger function `genomic_result_documents_immutable()` (not a definer). Additive: an older build ignores it. Rollback: `clinical/migrations_rollback/0026_genomic_result_documents.rollback.sql` (DESTRUCTIVE for the stored documents; export them first; run BEFORE the 0025 rollback) |
 | 0027 | `clinical/migrations/0027_data_principal_requests.sql` | DPDP Data Principal requests (`docs/india_readiness/06_DPDP_GAP_CLOSURE.md`, gaps G-2, G-4, G-5) | two new append-only tables `data_principal_requests` and `data_principal_request_events` (tenant RLS, `auth_all`, no UPDATE/DELETE for any role); no existing row rewritten. Rollback `clinical/migrations_rollback/0027_data_principal_requests.rollback.sql` drops both tables and the requests in them: **export them first**; roll the application back first. **Execute only after DBA review; not assessed.** |
+| 0028 | `clinical/migrations/0028_audit_log_anchoring.sql` | tamper-evident audit-log anchoring (QA-FINDING-003; full DBA procedure in `docs/review/AUDIT_ANCHOR_DBA_RUNBOOK.md`) | ledger tables `audit_anchor_batches`, `audit_anchor_receipts`, `audit_anchor_events`; six `clinical_audit_anchor`-only definer functions; roles `clinical_audit_anchor` / `clinical_audit_verifier`; append-only triggers on `audit_log`. Rollback `clinical/migrations_rollback/0028_audit_log_anchoring.rollback.sql` (drops the ledger, which is rebuildable only from the external store; roles stay) |
 
 The matching rollback scripts are in `clinical/migrations_rollback/`. **They are never applied by the migration runner** (they live outside `migrations/` on
 purpose) and are for the DBA to run by hand, in reverse order, in a maintenance window.
@@ -88,7 +89,11 @@ you must keep was written, **restore the backup instead**.
 3. Per stage, in ONE transaction, then remove its history row:
 
 ```bash
-# 0026 FIRST, if applied (DESTRUCTIVE for genomic_result_documents; export it first):
+# 0028 FIRST, if applied (drops the local anchor ledger; the external store is the record of truth, keep it):
+psql "$CLINICAL_BOOTSTRAP_DSN" -v ON_ERROR_STOP=1 -1 -f clinical/migrations_rollback/0028_audit_log_anchoring.rollback.sql
+psql "$CLINICAL_BOOTSTRAP_DSN" -v ON_ERROR_STOP=1 -c "DELETE FROM schema_migrations WHERE version = 28"
+# then 0027, if applied (see the table above), then 0026:
+# 0026, if applied (DESTRUCTIVE for genomic_result_documents; export it first):
 psql "$CLINICAL_BOOTSTRAP_DSN" -v ON_ERROR_STOP=1 -1 -f clinical/migrations_rollback/0026_genomic_result_documents.rollback.sql
 psql "$CLINICAL_BOOTSTRAP_DSN" -v ON_ERROR_STOP=1 -c "DELETE FROM schema_migrations WHERE version = 26"
 # then 0025 if applied (see the table above)

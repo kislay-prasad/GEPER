@@ -198,6 +198,16 @@ def _config_fingerprint(cfg: dict) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+# The configuration section whose addition changed every config fingerprint without changing any BAM or VCF: the genomic_extensions
+# stage runs AFTER variant calling, writes only its own files under <work_dir>/genomic_extensions/ and never alters the BAM, the VCF
+# or any earlier stage's output (see config/default.yaml). A checkpoint made before the section existed was fingerprinted without it.
+_EXTENSIONS_SECTION = "genomic_extensions"
+
+
+def _config_fingerprint_without_extensions(cfg: dict) -> str:
+    return _config_fingerprint({k: v for k, v in cfg.items() if k != _EXTENSIONS_SECTION})
+
+
 def _build_input_manifest(
     fastq_r1: str,
     fastq_r2: str | None,
@@ -225,6 +235,7 @@ def _build_input_manifest(
         "reference_size": _file_size(reference_fasta),
         "pipeline_version": f"{PIPELINE_VERSION} ({VERSION})",
         "config_sha256": _config_fingerprint(cfg),
+        "config_sha256_without_genomic_extensions": _config_fingerprint_without_extensions(cfg),
         "mode": mode,
     }
 
@@ -265,6 +276,19 @@ def _verify_input_manifest(
             "inputs cannot be verified. Restart without --resume (the stale intermediates are not reused)."
         )
     changed = sorted(k for k in _MANIFEST_COMPARED if saved.get(k) != current.get(k))
+    if (
+        changed == ["config_sha256"]
+        and saved.get("config_sha256") == current.get("config_sha256_without_genomic_extensions")
+    ):
+        # EXPLICIT COMPATIBILITY, not a relaxation: the only difference is the genomic_extensions section, which did not exist
+        # when this checkpoint was made and cannot have influenced any stage it completed. Every other input, the pipeline
+        # version, the tool versions and every reused artefact digest are still verified; any other config change still refuses.
+        logger.warning(
+            "[%s] Resuming a checkpoint made before the genomic_extensions config section existed: the section is the only "
+            "configuration difference and it cannot affect the completed stages.",
+            sample_id,
+        )
+        return
     if changed:
         raise RuntimeError(
             f"[{sample_id}] Cannot resume: inputs or configuration changed since this checkpoint was made "

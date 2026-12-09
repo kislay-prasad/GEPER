@@ -143,7 +143,10 @@ variant_calling:
 # changes the BAM/VCF. A section ABSENT from a config means disabled.
 # See docs/engines/KIM_GENOMIC_EXTENSIONS.md. Like every key here, changing
 # these values changes the config fingerprint, so a checkpoint made with
-# different values is not resumable.
+# different values is not resumable. The ONE exception is a checkpoint made before
+# this section existed: it resumes when this section is the only difference
+# (runner._verify_input_manifest, logged), because the stage runs after variant
+# calling and cannot affect any stage that checkpoint completed.
 genomic_extensions:
   enabled: true
   mpileup: true

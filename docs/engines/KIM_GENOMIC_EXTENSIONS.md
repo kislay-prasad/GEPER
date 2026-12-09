@@ -153,3 +153,12 @@ Nothing in `geper/` or `bridge/` reads these files automatically yet. A consumer
 * `samtools mpileup -f` needs the reference `.fai`, which the variant-calling stage already creates. idxstats and mpileup
   need the BAM index that the alignment stage writes.
 * A cancellation on Windows is recorded as `failed` (see above).
+
+## Checkpoint compatibility
+
+Adding the `genomic_extensions` config section changed every config fingerprint. A checkpoint made before the section existed is
+resumable when, and only when, that section is the only configuration difference (the manifest records
+`config_sha256_without_genomic_extensions` for this comparison); the resume logs a warning. Every other input, the pipeline version,
+the tool versions and the reused-artefact digests are still verified, and changing the extensions values themselves still refuses a
+checkpoint that had them. The chrM `mpileup_min_base_quality` / `mpileup_min_mapping_quality` floors default to 20/20 and are
+configuration, pending laboratory confirmation.

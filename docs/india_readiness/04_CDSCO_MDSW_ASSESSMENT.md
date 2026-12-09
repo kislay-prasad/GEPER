@@ -1,5 +1,7 @@
 # 04. CDSCO Medical Device Software: applicability and classification
 
+> **Superseded 2026-12-09 by [doc 27](27_CDSCO_MDSW_ASSESSMENT.md)**, which covers intended-use options, class, quality system and licensing pathway. Where they differ, doc 27 and doc 18 govern.
+
 > **Corrections from doc 18 (verified 2026-12-08, read against primary text where reachable; counsel still to confirm):**
 > 1. CDSCO's software guidance is **final**, not draft: CDSCO/MD/GD/MDSW/01/2026 (21 Jul 2026), known here only from law-firm summaries because the PDF was unreachable.
 > 2. MDR 2017 Part II para 1(d) classifies software with the IVD it influences only where it analyses analyser results; otherwise para 1(e) sends it to para 2. Class C (para 2(i)(b)(7), human genetic testing) is plausible, **not established**.

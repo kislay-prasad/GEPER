@@ -91,6 +91,15 @@ class Ed25519FileSigner:
     def sign(self, message: bytes) -> bytes:
         return self._key.sign(message)
 
+    def verify_own(self, message: bytes, signature: bytes) -> bool:
+        """True only if `signature` was made over `message` by THIS key (checked with its public half). Used to adopt an object found in
+        the store after a crash: the service must not record a receipt for an object whose signature it cannot confirm."""
+        try:
+            self._key.public_key().verify(signature, message)
+            return True
+        except Exception:  # noqa: BLE001 - a malformed or wrong signature is simply not valid
+            return False
+
     def __repr__(self) -> str:  # never the key
         return f"Ed25519FileSigner(key_id={self.key_id!r})"
 
@@ -129,6 +138,16 @@ class KmsSigner:
         except Exception as exc:  # noqa: BLE001
             raise SignerUnavailable(f"KMS get_public_key failed ({type(exc).__name__})") from exc
         return serialization.load_der_public_key(der).public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+    def verify_own(self, message: bytes, signature: bytes) -> bool:
+        """True only if `signature` verifies over `message` under THIS KMS key's public half (kms:GetPublicKey; no Verify call, so no
+        extra permission). Any failure to obtain the key is "cannot confirm" and returns False: the caller then refuses to adopt."""
+        try:
+            public = serialization.load_pem_public_key(self.public_key_pem())
+            public.verify(signature, message, ec.ECDSA(hashes.SHA256()))
+            return True
+        except Exception:  # noqa: BLE001
+            return False
 
     def __repr__(self) -> str:
         return f"KmsSigner(key_id={self.key_id!r})"

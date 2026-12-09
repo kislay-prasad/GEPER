@@ -5,7 +5,7 @@ All items were reproduced in this cycle on commit `29eac0c` (branch base) in a d
 
 | ID | Severity | Area | Title | Status |
 |---|---|---|---|---|
-| QA-BUG-001 | Medium | 03 Patient | Date of birth in the future is accepted | Open — pinned by `xfail(strict)` test |
+| QA-BUG-001 | Medium | 03 Patient | Date of birth in the future is accepted | **Fixed** — `create_patient` refuses a date after today (UTC clock, no tolerance) or more than 150 years back (HTTP 400); regression `clinical/tests/test_qa_bug_001_date_of_birth_bounds.py`, QA probe now a normal test |
 | QA-BUG-002 | Medium | 03 Patient / 09 DB | No duplicate-patient detection | Open — pinned by `xfail(strict)` test |
 | QA-FINDING-003 (tracked as QA-BUG-003) | Medium–Low | 02 Security / 11 Audit | `audit_log` is not tamper-proof against the table owner | **PARTIALLY FIXED** — migration 0028 triggers + signed external anchoring built and tested; **not closed**: no real immutable store, signing key, or DBA/security review yet (`docs/AUDIT_LOG_INTEGRITY.md` §7) |
 | QA-BUG-010 | Medium | 05 QC / 08 Review | A failed-QC sample can be flipped back to passed with one plain call | Open |
@@ -13,7 +13,7 @@ All items were reproduced in this cycle on commit `29eac0c` (branch base) in a d
 | QA-OBS-004 | Low | 11 Audit | Data-change audit rows have no source IP | Open (decision needed) |
 | QA-OBS-006 | Low | 10 Performance | Login p50 ≈ 1.6 s with 10 simultaneous logins on 4 vCPU | Open (capacity planning) |
 | QA-OBS-007 | Low–Medium | 10 Performance | `VCFParser.parse()` holds all records in RAM (≈ 0.54 KB/record) | Open |
-| QA-OBS-009 | Low | 06 Interpretation | Unrecognised ACMG class string is treated as *non*-reportable | Open (defensive hardening) |
+| QA-OBS-009 | Low | 06 Interpretation | Unrecognised ACMG class string is treated as *non*-reportable | **Fixed** — only exact `Benign` / `Likely Benign` are left out of the reportable count; regression `geper/tests/test_qa_obs_009_unknown_acmg_class_is_reportable.py` |
 | QA-ENV-008 | Info | Setup | Fresh checkout needs `pip install -e .` or two Kim subprocess tests fail with `No module named 'shared'` | Doc fix |
 
 ---
@@ -26,7 +26,7 @@ All items were reproduced in this cycle on commit `29eac0c` (branch base) in a d
 **Expected:** `422` (DOB cannot be after today; ideally also an upper age sanity bound).
 **Actual:** `201 {"patient_id": "…"}`; the row is stored.
 **Impact:** wrong age-dependent logic, impossible patient on a clinical report.
-**Test:** `qa/clinical_api/test_qa_api_probe.py::test_future_date_of_birth_is_rejected` (currently `xfail strict`; it flips to a failure the day it is fixed, prompting removal of the marker).
+**Status: FIXED.** `DataAccess.create_patient` now refuses a date of birth later than today (UTC, the injected clock; no tolerance) or more than `PATIENT_MAX_AGE_YEARS` (150) years back (exact to the day; the longest verified human lifespan is 122 years), as a `ValueError` the endpoint returns as 400. **Test:** `qa/clinical_api/test_qa_api_probe.py::test_future_date_of_birth_is_rejected` (the `xfail` marker is removed) and `clinical/tests/test_qa_bug_001_date_of_birth_bounds.py`. **Known boundary, UNRESOLVED PRODUCT ISSUE (see `docs/review/OPEN_PRODUCT_ISSUE_DOB_TIMEZONE_INDIA.md`), a decision for the product owner and NOT changed here:** the service has no organisation timezone, so a baby born in the first 5.5 hours of a local day in India is refused until UTC reaches that date (pinned by `test_KNOWN_BOUNDARY_…`).
 
 ## QA-BUG-002 · Duplicate patient records  *(Medium)*
 **Steps:** as an Orderer, `POST /clinic/patients` twice with `{"name":"Asha Rao","dob":"1990-05-04","sex":"F"}`.
@@ -59,7 +59,7 @@ All items were reproduced in this cycle on commit `29eac0c` (branch base) in a d
 1 M records → 540 MB peak; 5 M-record genome VCF ≈ 2.7 GB. Use the streaming `iter_variants()` in the orchestrator or document the RAM requirement.
 
 ## QA-OBS-009 · Unknown ACMG class is non-reportable  *(Low)*
-`reportable_variant_count` is fail-safe for `None` but counts an unexpected string such as `"garbage"` as *not* reportable. Treat any value outside the closed vocabulary as reportable (or raise).
+`reportable_variant_count` was fail-safe for `None` but counted an unexpected string such as `"garbage"` (or `"pathogenic"`, `"VUS"`) as *not* reportable. **FIXED:** only an exact `Benign` / `Likely Benign` is left out; anything else is reportable. Regression: `geper/tests/test_qa_obs_009_unknown_acmg_class_is_reportable.py`.
 
 ## QA-ENV-008 · `pip install -e .` missing from the quick-start  *(Info)*
 `kim_pipeline/tests/test_offline_mode_and_vep_wiring.py` and `test_vcf_full_pipeline_wiring.py` spawn `main.py`, which imports `shared`. They pass after `pip install -e .` (verified: 25 passed).

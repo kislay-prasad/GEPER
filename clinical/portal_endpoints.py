@@ -115,6 +115,7 @@ from pydantic import BaseModel
 from clinical import password_policy as _password_policy
 from clinical.data_access import (
     GENERIC_AUTH_ERROR,
+    DataPrincipalRequestError,
     AuthenticationError,
     AuthorizationError,
     DataAccess,
@@ -202,6 +203,37 @@ class PortalDataPrincipalSummary(BaseModel):
     released_to: List[PortalRecipientSummary]
     processors: PortalProcessorsDeclaration
     scope_notice: str
+
+
+class PortalDataPrincipalRequestBody(BaseModel):
+    """DPDP ss.12-14: a request the patient makes about their own data. `kind` is one of DATA_PRINCIPAL_REQUEST_KINDS."""
+
+    kind: str
+    details: str
+
+
+class PortalDataPrincipalRequestEvent(BaseModel):
+    event: str
+    recorded_at: str
+    note: str
+
+
+class PortalDataPrincipalRequest(BaseModel):
+    request_id: str
+    kind: str
+    channel: str
+    details: str
+    submitted_at: str
+    due_by: str
+    status: str
+    overdue: bool
+    events: List[PortalDataPrincipalRequestEvent]
+
+
+PORTAL_DATA_PRINCIPAL_REQUEST_NOTICE = (
+    "Your request has been recorded and will be answered by your hospital's data protection contact person. Recording a "
+    "request does not by itself correct, erase or withdraw anything."
+)
 
 
 PORTAL_DATA_SUMMARY_SCOPE_NOTICE = (
@@ -782,3 +814,64 @@ def get_my_data_summary(
         ),
         scope_notice=PORTAL_DATA_SUMMARY_SCOPE_NOTICE,
     )
+
+
+def _portal_dpr(r: dict) -> PortalDataPrincipalRequest:
+    return PortalDataPrincipalRequest(
+        request_id=str(r["request_id"]),
+        kind=r["kind"],
+        channel=r["channel"],
+        details=r.get("details", ""),
+        submitted_at=r["submitted_at"].isoformat(),
+        due_by=r["due_by"].isoformat(),
+        status=r["status"],
+        overdue=bool(r.get("overdue", False)),
+        events=[
+            PortalDataPrincipalRequestEvent(event=e["event"], recorded_at=e["recorded_at"].isoformat(), note=e["note"])
+            for e in r.get("events", [])
+        ],
+    )
+
+
+@router.post(
+    "/me/requests",
+    status_code=status.HTTP_201_CREATED,
+    response_model=PortalDataPrincipalRequest,
+    summary="DPDP ss.12-14: record a grievance, correction, erasure, consent-withdrawal or other request about the patient's own data",
+)
+def submit_my_data_principal_request(
+    request: Request,
+    body: PortalDataPrincipalRequestBody,
+    patient_session: PatientSession = Depends(_get_patient_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> PortalDataPrincipalRequest:
+    """No patient identifier: the request is about the session's own patient. Recording it changes nothing else (see the notice)."""
+    try:
+        created = dao.submit_my_data_principal_request(
+            patient_session, body.kind, body.details, correlation_id=_correlation_id(request)
+        )
+    except (NotFoundError, AuthorizationError):
+        raise _anonymous_refusal()
+    except DataPrincipalRequestError as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    created["details"] = body.details.strip()
+    return _portal_dpr(created)
+
+
+@router.get(
+    "/me/requests",
+    response_model=List[PortalDataPrincipalRequest],
+    summary="The authenticated patient's own data-principal requests, with status and replies",
+)
+def list_my_data_principal_requests(
+    request: Request,
+    patient_session: PatientSession = Depends(_get_patient_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> List[PortalDataPrincipalRequest]:
+    try:
+        rows = dao.list_my_data_principal_requests(patient_session, correlation_id=_correlation_id(request))
+    except (NotFoundError, AuthorizationError):
+        raise _anonymous_refusal()
+    return [_portal_dpr(r) for r in rows]

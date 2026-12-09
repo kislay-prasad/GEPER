@@ -6422,6 +6422,88 @@ REVOKE UPDATE (failed_login_attempts, locked_until, auth_verified_at, totp_last_
 REVOKE SELECT (code_id, operator_id, code_hash, created_at, used_at) ON platform_operator_backup_codes FROM clinical_platform;
 REVOKE UPDATE (used_at) ON platform_operator_backup_codes FROM clinical_platform;
 
+-- ── from 0026_data_principal_requests.sql ──
+-- clinical/migrations/0026_data_principal_requests.sql
+-- ─────────────────────────────────────────────────────────────────────
+-- INDIA READINESS, DPDP gap closure (docs/india_readiness/06_DPDP_GAP_CLOSURE.md, gaps G-2, G-4, G-5).
+--
+-- WHAT. A tracked record of every request a Data Principal (the patient) makes about their personal data: a grievance (DPDP Act s.13),
+-- a request for correction or erasure (s.12), a request to withdraw consent (s.6(4)), a nomination (s.14), access (s.11) or other.
+-- Each request is due within 90 days of submission (DPDP Rules 2025, Rule 14(3), the outer limit the Rules give for grievances;
+-- applied to every request kind here until Legal sets shorter ones).
+--
+-- WHAT IT DOES NOT DO. It does not erase, correct or withdraw anything by itself. Those acts stay with the existing, separately
+-- controlled paths (withdraw_consent, the retention purge, amendments), because erasure conflicts with NABL 112A record retention and
+-- needs a Legal ruling (gap G-4). This table makes the request, its clock and its outcome auditable.
+--
+-- SHAPE. `data_principal_requests` is the immutable submission; `data_principal_request_events` is an append-only history of status
+-- changes (acknowledged, resolved, rejected). Neither table can be updated or deleted by an application role, so the history is the
+-- record. The current status is derived from the latest event.
+--
+-- ROLES. Post-cutover request role `clinical_web` reads and inserts both tables, bound to its organisation by the tenant policy;
+-- `clinical_worker` reads (for an overdue report); `clinical_retention` reads. No role may UPDATE or DELETE.
+--
+-- ROLLBACK: clinical/migrations_rollback/0026_data_principal_requests.rollback.sql.
+--
+-- MIGRATION-ASSERT: to_regclass('data_principal_requests') IS NOT NULL
+-- MIGRATION-ASSERT: to_regclass('data_principal_request_events') IS NOT NULL
+-- MIGRATION-ASSERT: NOT has_table_privilege('clinical_web', 'data_principal_requests', 'UPDATE') AND NOT has_table_privilege('clinical_web', 'data_principal_requests', 'DELETE')
+-- MIGRATION-ASSERT: NOT has_table_privilege('clinical_web', 'data_principal_request_events', 'UPDATE') AND NOT has_table_privilege('clinical_web', 'data_principal_request_events', 'DELETE')
+-- MIGRATION-ASSERT: (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND tablename IN ('data_principal_requests', 'data_principal_request_events') AND policyname = 'tenant_bound' AND 'clinical_web' = ANY (roles)) = 2
+
+CREATE TABLE data_principal_requests (
+    org_id             UUID        NOT NULL,
+    request_id         UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    patient_id         UUID        NOT NULL,
+    kind               TEXT        NOT NULL CHECK (kind IN ('grievance', 'access', 'correction', 'erasure', 'consent_withdrawal', 'nomination', 'other')),
+    channel            TEXT        NOT NULL CHECK (channel IN ('portal', 'staff')),
+    details            TEXT        NOT NULL CHECK (btrim(details) <> '' AND char_length(details) <= 4000),
+    submitted_at       TIMESTAMPTZ NOT NULL,
+    submitted_by_user  UUID,
+    due_by             TIMESTAMPTZ NOT NULL,
+
+    CONSTRAINT data_principal_requests_channel_actor CHECK ((channel = 'staff') = (submitted_by_user IS NOT NULL)),
+    CONSTRAINT data_principal_requests_due_within_90_days CHECK (due_by > submitted_at AND due_by <= submitted_at + INTERVAL '90 days'),
+    CONSTRAINT data_principal_requests_patient_fk FOREIGN KEY (patient_id, org_id) REFERENCES patients (patient_id, org_id),
+    CONSTRAINT data_principal_requests_staff_fk FOREIGN KEY (org_id, submitted_by_user) REFERENCES users (org_id, user_id),
+    CONSTRAINT data_principal_requests_org_unique UNIQUE (org_id, request_id)
+);
+CREATE INDEX data_principal_requests_by_patient ON data_principal_requests (org_id, patient_id, submitted_at);
+CREATE INDEX data_principal_requests_by_due ON data_principal_requests (org_id, due_by);
+
+CREATE TABLE data_principal_request_events (
+    org_id       UUID        NOT NULL,
+    event_id     UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    request_id   UUID        NOT NULL,
+    event        TEXT        NOT NULL CHECK (event IN ('acknowledged', 'resolved', 'rejected')),
+    actor_id     UUID        NOT NULL,
+    recorded_at  TIMESTAMPTZ NOT NULL,
+    note         TEXT        NOT NULL CHECK (btrim(note) <> '' AND char_length(note) <= 4000),
+
+    CONSTRAINT data_principal_request_events_request_fk FOREIGN KEY (org_id, request_id) REFERENCES data_principal_requests (org_id, request_id),
+    CONSTRAINT data_principal_request_events_actor_fk FOREIGN KEY (org_id, actor_id) REFERENCES users (org_id, user_id)
+);
+-- a request is closed at most once
+CREATE UNIQUE INDEX data_principal_request_closed_once ON data_principal_request_events (org_id, request_id) WHERE event IN ('resolved', 'rejected');
+CREATE INDEX data_principal_request_events_by_request ON data_principal_request_events (org_id, request_id, recorded_at);
+
+REVOKE ALL ON data_principal_requests, data_principal_request_events FROM PUBLIC;
+GRANT SELECT, INSERT ON data_principal_requests, data_principal_request_events TO clinical_web, clinical_worker;
+GRANT SELECT ON data_principal_requests, data_principal_request_events TO clinical_retention;
+
+ALTER TABLE data_principal_requests       ENABLE ROW LEVEL SECURITY;
+ALTER TABLE data_principal_request_events ENABLE ROW LEVEL SECURITY;
+CREATE POLICY tenant_bound ON data_principal_requests FOR ALL TO clinical_web, clinical_worker
+    USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound ON data_principal_request_events FOR ALL TO clinical_web, clinical_worker
+    USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY auth_all ON data_principal_requests FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
+CREATE POLICY auth_all ON data_principal_request_events FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
+CREATE POLICY tenant_bound_retention ON data_principal_requests FOR ALL TO clinical_retention
+    USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound_retention ON data_principal_request_events FOR ALL TO clinical_retention
+    USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+
 -- ─── schema_migrations ───────────────────────────────────────────────────────
 --
 -- THE ONE OBJECT THIS FILE GAINS FOR THE MIGRATION MECHANISM (w126m), and the
@@ -6500,4 +6582,5 @@ INSERT INTO schema_migrations (version, name, checksum) VALUES
     (22, 'database_authenticated_tenant_isolation', 'b4f4e9266160229ad5bd7c3c44e7d6b3c3fc53e3ec832fdaf05ca2609e10ac2f'),
     (23, 'application_cutover_legacy_role_retirement', 'c922d8f58f3554698e4abfb7abbdde7838d42aea513855ab9307ea0fb7b9e1fd'),
     (24, 'platform_operators_and_onboarding', '9b72fbb9ba80aebdc88f719213416b32c456965f58fd6a1885ba413ecb23d242'),
-    (25, 'platform_credential_verifier_and_onboarding_audit', '162fb77c4de5474e92bf0e82751fe718756ea52f409c8e47a882b996b280c629');
+    (25, 'platform_credential_verifier_and_onboarding_audit', '162fb77c4de5474e92bf0e82751fe718756ea52f409c8e47a882b996b280c629'),
+    (26, 'data_principal_requests', '16dfc91fca3e87fe86eabf09028269357f8a0ac74f91dcdbd5b8078a805da556');

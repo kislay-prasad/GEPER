@@ -277,6 +277,10 @@ AUTHENTICATED_STAFF_ROUTES = (
     ("GET", "/review/retraction-notifications", None),
     ("POST", f"/review/retraction-notifications/{_UNKNOWN_UUID}/events", {"event": "delivered"}),
     # RPT-04 / RPT-01 follow-up: eight more staff routes on the review surface.
+    # INDIA-READINESS / DPDP (migration 0026): staff record, list and close Data Principal requests.
+    ("GET", "/review/data-principal-requests", None),
+    ("POST", "/review/data-principal-requests", {"patient_id": _UNKNOWN_UUID, "kind": "grievance", "details": "w139"}),
+    ("POST", f"/review/data-principal-requests/{_UNKNOWN_UUID}/events", {"event": "acknowledged", "note": "w139"}),
     ("GET", "/review/retraction-reviews", None),
     ("GET", f"/review/retractions/{_UNKNOWN_UUID}/review-history", None),
     ("POST", f"/review/retractions/{_UNKNOWN_UUID}/review-assignment", {"assignee_id": _UNKNOWN_UUID}),
@@ -1785,7 +1789,8 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 80 (RPT-13): the audit-only read of a retracted report's original artefact.
         # 89 (HOSPITAL ONBOARDING, migration 0024, WP4): the nine invitation / directory / activity / profile / identity probes above.
         # 91 (ONB-53, option C): `GET` and `PUT /admin/organisation/retention-policy`.
-        assert len(AUTHENTICATED_STAFF_ROUTES) == 91, "a staff route left the list without being probed"
+        # 94 (INDIA-READINESS, migration 0026): list, record and event routes for Data Principal requests.
+        assert len(AUTHENTICATED_STAFF_ROUTES) == 94, "a staff route left the list without being probed"
         assert any(path.startswith("/auth/logout") for _, path, _ in AUTHENTICATED_STAFF_ROUTES), (
             "the logout route left the list -- it is the entire reason this class exists"
         )
@@ -1818,7 +1823,8 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 608 from AUTH-14's six credential-lifecycle staff routes (76 x 8); 632 with AUTH-15's three Administrator routes (79 x 8); 640 with RPT-13's audit-only read route (80 x 8).
         # 712 with HOSPITAL ONBOARDING's nine staff probes (89 x 8; extended, never loosened).
         # 728 with ONB-53 (option C): the two retention-policy probes (91 x 8).
-        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 728, observed
+        # 752 with the three Data Principal request routes (94 x 8), India readiness / migration 0026.
+        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 752, observed
         assert len(set(observed.values())) == 1, {k: (s, b[:120]) for k, (s, b) in observed.items()}
         assert set(observed.values()) == {THE_REFUSAL}, observed
 

@@ -178,15 +178,19 @@ Foundational work comes first: it unblocks several downstream analyses at once.
 | M10 | Open callers: Delly / GATK-gCNV / STRling as kim stages | CNV, SV and STR detection | Needs image changes |
 | M11 | gnomAD constraint and gnomAD-SV, ClinVar release pinning | PP2 context, CNV population evidence, reproducibility | — |
 
-## 5. Owner decisions needed
+## 5. Owner decisions
 
-1. Should PM2 move to Supporting (ClinGen SVI)? This changes classifications.
-2. Should Enformer/Borzoi be restricted to context only until calibrated?
-3. CADD/REVEL in kim's full-mode classifier: license them, or remove them (as was done for OMIM)?
-4. Should genetic sex be shown to clinicians as a QC result? It is used only as a sample-swap check and is never shown to patients.
-5. Should ROH/UPD and aneuploidy become registry layers, or stay supplementary?
-6. The data-protection decision for any LLM explainer tier (D-AI-1).
-7. Laboratory-director sign-off of the repeat thresholds; clinical review of the Riggs transcription.
+Decided by the owner (implemented unless marked otherwise):
+
+1. PM2 stays Moderate pending clinical review (no code change).
+2. **Uncalibrated Enformer/Borzoi predictions never trigger PP3/BP4** (implemented: `ACMGRuleEngine._ensemble_models_all_calibrated`; a model that is uncalibrated or reports no calibration status contributes nothing; the raw score stays visible in the AI-model section).
+3. CADD/REVEL stay outside the clinical and commercial paths until licensing is resolved (no code change; kim full-mode classifier unchanged and not a clinical path).
+4. Genetic sex is not displayed by default (implemented: `show_genetic_sex` opt-in in the report gate).
+5. ROH/UPD and aneuploidy become registry layers, marked research-only until validated (decided; NOT yet implemented, they remain supplementary sections).
+6. Repeat thresholds need laboratory-director sign-off; the Riggs transcription needs independent clinical review (external sign-off, open).
+7. chrM quality floors stay 20/20 as configurable defaults pending laboratory confirmation.
+
+Still open: the data-protection decision for any LLM explainer tier (D-AI-1).
 
 ## 6. Documentation that disagrees with the code
 

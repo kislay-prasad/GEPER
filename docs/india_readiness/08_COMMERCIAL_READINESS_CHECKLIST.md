@@ -26,7 +26,7 @@ of Biotechnology (GenomeIndia data owner) · **FOUNDER** business decisions.
 |---|---|---|
 | Audit of all 28 criteria: 0 implemented, 17 partial, 11 unavailable | Done | ENG |
 | Remove "complete ACMG" wording; guard test against reintroducing it | Done | ENG |
-| Six code/comment disagreements listed in 02 | Missing | ENG |
+| Six code/comment disagreements listed in 02 | Partly done in PR #61 (BP7, PM4 no longer trigger without evidence) | ENG |
 | Review of the audit by a clinical geneticist | Missing | CLIN |
 
 ## Clinical validation (03)
@@ -37,7 +37,7 @@ of Biotechnology (GenomeIndia data owner) · **FOUNDER** business decisions.
 | Laboratory partner signed | **Blocked** | FOUNDER |
 | V-1 GIAB, V-2 precision, V-4 Indian cohort, V-5 EQA, V-6 negatives, V-7 software verification | Missing | LAB |
 | V-3 classification concordance, blinded | Missing | CLIN |
-| Concordance tooling and scripted V-7 checklist | Missing | ENG |
+| Concordance tooling and scripted V-7 checklist | Done in PR #63 (framework, criteria file empty by design, doc 09) | ENG |
 | Validation report signed by laboratory director | **External approval** | LAB |
 
 ## CDSCO (04)
@@ -68,11 +68,11 @@ of Biotechnology (GenomeIndia data owner) · **FOUNDER** business decisions.
 |---|---|---|
 | G-1 record-time refusal after withdrawal, built as opt-in | Done (code); choice **Blocked** | FOUNDER + LEGAL |
 | G-3 data-principal summary (s.11) | Done | ENG; LEGAL confirms content |
-| G-2 patient-initiated withdrawal | Missing; **Blocked** on Legal reading | LEGAL → ENG |
+| G-2 patient-initiated withdrawal | Request tracked from the portal (DPDP requests PR); direct withdrawal **Blocked** on Legal reading | LEGAL → ENG |
 | G-4 correction/erasure workflow vs retention | **Blocked** | LEGAL → ENG |
-| G-5 grievance (≤ 90 days) | Missing | FOUNDER; ENG |
+| G-5 grievance (≤ 90 days) | Tracking done (DPDP requests PR, database-enforced due date); named contact Missing | FOUNDER |
 | G-6 versioned notice on each consent | Missing | LEGAL writes; ENG stores |
-| G-7 breach runbook (72 h) | Missing | FOUNDER + LEGAL |
+| G-7 breach runbook (72 h) | Technical runbook done (doc 10); decisions Missing | FOUNDER + LEGAL |
 | G-9 processor contracts | Missing | LEGAL |
 | G-10 children: confirm exemption | **Blocked** | LEGAL |
 
@@ -81,7 +81,11 @@ of Biotechnology (GenomeIndia data owner) · **FOUNDER** business decisions.
 | Item | Status | Owner |
 |---|---|---|
 | Clinical report, approval, release, amendment, retraction | Done (existing, tested) | ENG |
-| Unified doctor/patient report integrated with release (U-1 to U-6) | **Missing**: not integrated, on an unmerged branch | ENG; CLIN wording |
+| Unified doctor/patient report integrated with release (U-1 to U-6) | Render gate done (U-1–U-4, platform side, report-gate PR); module merge **Blocked** on PR #58 decision | ENG; CLIN wording |
+
+## Deployment
+
+See doc 13 (41 items) and the dashboard (doc 14).
 
 ## Not claimed anywhere
 

@@ -1,5 +1,7 @@
 # 06. DPDP Act 2023 and Rules 2025: gap closure
 
+> **Corrections from doc 18 (verified 2026-12-08):** DPDP Rules 2025 (G.S.R. 846(E), 13 Nov 2025): Rules 1, 2 and 17-21 in force since 13 Nov 2025; Rule 4 (consent managers) since 13 Nov 2026; Rules 3, 5-16, 22 and 23 from **13 May 2027** (a proposal to shorten the period was not found notified). The Fourth Schedule child-consent exemption covers only s.9(1) and (3) for clinical establishments and professionals, so it may **not** reach a software vendor. Rules 6(1)(e) (logs one year), 7 (Board within 72 hours) and 14(3) (grievance within 90 days) were confirmed.
+
 **Status: engineering closed what code can close; the rest is listed with an owner. This is not a legal opinion and does not
 show DPDP compliance.** Legal/Privacy counsel must confirm each reading marked *(reading)*.
 

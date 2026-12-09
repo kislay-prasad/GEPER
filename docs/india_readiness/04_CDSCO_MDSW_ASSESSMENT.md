@@ -1,5 +1,10 @@
 # 04. CDSCO Medical Device Software: applicability and classification
 
+> **Corrections from doc 18 (verified 2026-12-08, read against primary text where reachable; counsel still to confirm):**
+> 1. CDSCO's software guidance is **final**, not draft: CDSCO/MD/GD/MDSW/01/2026 (21 Jul 2026), known here only from law-firm summaries because the PDF was unreachable.
+> 2. MDR 2017 Part II para 1(d) classifies software with the IVD it influences only where it analyses analyser results; otherwise para 1(e) sends it to para 2. Class C (para 2(i)(b)(7), human genetic testing) is plausible, **not established**.
+> 3. Rule 23(1) lets a Notified Body inspect Class C/D sites, so "CDSCO directly, not a notified body" below is wrong. The Fifth Schedule does not name ISO 13485; it requires risk management per the IS or ISO 14971.
+
 **Status: an engineering-prepared preliminary analysis. It is not legal advice and not a regulatory determination. GEPER holds
 no CDSCO registration, licence, test licence or classification decision.** Regulatory counsel must review it, and the
 classification must be confirmed with CDSCO before any commercial supply.

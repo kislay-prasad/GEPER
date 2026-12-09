@@ -15,6 +15,15 @@ DPDP Rules 2025, Rule 7:
   consequences, the measures taken, what the person can do, and a contact.
 * Notify the Board **without delay**, and with full details **within 72 hours** of becoming aware (or a longer period the Board allows).
 
+## 1a. Two clocks, kept apart (added 2026-12-09)
+
+* **CERT-In (in force now):** report an Annexure I incident (includes data breach, data leak, unauthorised access) to
+  `incident@cert-in.org.in` within **6 hours** of noticing or being told. A **partial report may go first**; complete it afterwards.
+  Keep ICT logs 180 days in India, sync clocks to NTP, have a Point of Contact. Source: CERT-In Directions 28.04.2022 (read).
+* **DPDP Rule 7 (from 13 May 2027):** Principals without delay; Board without delay, detailed report within 72 hours.
+* The 72 hours is **not** a longer form of the 6 hours; both can apply to the same incident. `scripts/compliance/breach_clock.py`
+  computes both from one awareness time; the simulation is in doc 22; the legal timeline in doc 20.
+
 ## 2. Sources of evidence in this system
 
 | Source | What it holds | Who can read it |

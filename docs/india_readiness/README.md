@@ -26,6 +26,15 @@ than adding parallel ones.
 | 16 | [India hosting plan](16_INDIA_HOSTING_PLAN.md) | Options, reference architecture, outbound-lookup review; nothing migrated |
 | 17 | [Pipeline and model verification](17_PIPELINE_AND_MODEL_VERIFICATION.md) | No model validated; Evo2 never executed; report outputs |
 | 18 | [Regulatory applicability matrix](18_REGULATORY_APPLICABILITY_MATRIX.md) | 33 requirements, sources, applicability; corrections to docs 04 and 06 |
+| 19 | [Revised compliance matrix](19_COMPLIANCE_MATRIX.md) | Six lists: current, future DPDP, implemented, missing, legal decisions, external approvals; founder decisions |
+| 20 | [Legal timeline and deadlines](20_LEGAL_TIMELINE_AND_DEADLINES.md) | DPDP commencement; CERT-In 6 h vs DPDP 72 h; the 90-day grievance check |
+| 21 | [Privacy notice and consent templates](21_PRIVACY_NOTICE_AND_CONSENT_TEMPLATES.md) | DRAFT for Indian counsel; not for use |
+| 22 | [Breach simulation record](22_BREACH_SIMULATION_RECORD.md) | Synthetic exercise executed; gaps found |
+| 23 | [Fiduciary / processor model](23_FIDUCIARY_PROCESSOR_MODEL.md) | Proposal for counsel |
+| 24 | [Operational verification](24_OPERATIONAL_VERIFICATION.md) | TLS, encryption, backups, restore, monitoring: nothing deployed, nothing verified |
+| 25 | [Erasure vs retention](25_ERASURE_VS_RETENTION_ANALYSIS.md) | Analysis and options for counsel |
+| 26 | [Minors and guardians](26_MINORS_AND_GUARDIANS_VERIFICATION.md) | Verified gap and proposed design |
+| 27 | [CDSCO MDSW assessment](27_CDSCO_MDSW_ASSESSMENT.md) | Secondary-source assessment; supersedes doc 04 |
 
 Owner legend: see 08 and 12. Status legend (IMPLEMENTED / PARTIAL / BLOCKED / NOT STARTED): see 11.
 

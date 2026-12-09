@@ -7,6 +7,8 @@ see section 3 for engineering that is still incomplete. Nothing here claims NABL
 classification or licence, clinical validation, complete ACMG/AMP support, DPDP compliance, GenomeIndia permission or any laboratory
 partnership. A feature existing in software is never offered here as evidence of compliance.
 
+**Update 2026-12-09:** privacy/security/device items are now separated in [doc 19](19_COMPLIANCE_MATRIX.md) (current vs future DPDP, implemented vs missing, legal decisions, external approvals), with the corrected timeline in [doc 20](20_LEGAL_TIMELINE_AND_DEADLINES.md). Verdict unchanged.
+
 Status words: **ENG COMPLETE** · **ENG INCOMPLETE** · **EXTERNAL PERMISSION PENDING** · **CLINICAL VALIDATION PENDING** ·
 **LEGAL/REGULATORY PENDING** · **PRODUCTION DEPLOYMENT PENDING**.
 

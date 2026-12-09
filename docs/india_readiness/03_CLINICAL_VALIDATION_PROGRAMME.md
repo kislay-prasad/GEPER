@@ -67,3 +67,34 @@ V-1 therefore cannot show calling accuracy on Indian genomes; V-4 is what covers
 
 No GEPER output may be described as clinically validated, and no hospital may use it for a patient result without its own
 laboratory review, until V-1 to V-7 are complete and signed by the laboratory director, and the clinical lead signs V-3/V-4.
+
+## 7. Executable evidence framework (built)
+
+`scripts/validation/clinical_validation.py` runs the studies above on the data a laboratory supplies and writes an evidence pack
+(`evidence_pack.json` and `evidence_pack.md`). It reuses `scripts/validation/vcf_concordance.py` from the genomic-expansion
+work (PR #58), brought over unchanged.
+
+| Study | What the framework computes | Status |
+|---|---|---|
+| V-1 | SNV/INDEL recall (sensitivity), precision (PPV), F1, genotype concordance, Wilson 95% intervals | **IMPLEMENTED** (tooling); **BLOCKED** on laboratory GIAB runs |
+| V-2 | Pairwise replicate genotype concordance (worst pair); identical classification on identical input | **IMPLEMENTED** (tooling); **BLOCKED** on laboratory replicates |
+| V-3 | Five- and three-tier agreement, Cohen's kappa, confusion matrix, every P/LP↔B/LB discordance | **IMPLEMENTED** (tooling); **BLOCKED** on blinded expert truth set (CLIN) |
+| V-4 | As V-3 on an Indian cohort | **IMPLEMENTED** (tooling); **BLOCKED** on laboratory partner cohort |
+| V-5 | Records the EQA scheme's own result | **IMPLEMENTED** (recording only); **BLOCKED** on EQA enrolment |
+| V-6 | Sample-level specificity on known negatives (no P/LP call) | **IMPLEMENTED** (tooling); **BLOCKED** on negative samples |
+| V-7 | Records the signed checklist (doc 09) | **IMPLEMENTED** (checklist); **BLOCKED** on installation |
+
+Rules the framework enforces:
+
+* **No invented thresholds.** Acceptance criteria come only from a file the laboratory director approves
+  (`scripts/validation/acceptance_criteria.template.json` ships with every threshold null). With no approved criteria, a
+  study is `CRITERIA_NOT_SET`, never `PASS`.
+* **Synthetic data is labelled.** A study run on synthetic data is `DEMONSTRATION_ONLY`, and the pack states that nothing
+  in it is clinical evidence.
+* **No self-validation.** The best overall result is `ALL_CRITERIA_MET_PENDING_SIGN_OFF`. The sign-off fields for the
+  laboratory director and the clinical lead are left empty for them to complete.
+* **Stated limitations.** The concordance tool does no left-alignment and no haplotype matching, so for the study of record
+  use hap.py or vcfeval after `bcftools norm`. GIAB samples have no South Asian ancestry, so V-4 is the only India-specific
+  evidence.
+
+Everything in the right-hand column as **BLOCKED** needs real laboratory data. None exists yet.

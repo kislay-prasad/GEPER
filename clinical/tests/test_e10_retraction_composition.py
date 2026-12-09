@@ -108,6 +108,10 @@ RETRACTION_COMPOSITION_EXEMPT = {
     # toward issuing an unlinked new report and losing the link. This is the
     # one gate whose correct behaviour is to not care.
     "create_amendment",
+    # `decide_breach_report` (migration 0030, India readiness) matches the words 'approved' / 'rejected', but they are the two DECISIONS a
+    # second person can take on a draft breach notification to the regulator, held in `breach_report_events`. It reads no clinical report,
+    # `reports.state` or release event, hands nothing to a consumer, and a clinical retraction has no meaning for it.
+    "decide_breach_report",
     # PULLED INTO SCOPE BY THE w123 WIDENING, listed here rather than left to
     # be discovered, because an exemption nobody wrote down is the same thing
     # as a matcher that never matched.

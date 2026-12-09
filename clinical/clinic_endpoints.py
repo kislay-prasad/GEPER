@@ -1083,7 +1083,7 @@ def set_guardian_consent_policy(
                 body.legal_basis_note,
             )
         )
-    except (AuthorizationError, GuardianConsentError) as exc:
+    except (AuthorizationError, GuardianConsentError, ValueError) as exc:
         raise _guardian_refusal(exc)
 
 
@@ -1126,7 +1126,7 @@ def list_guardian_authorisations(
 ) -> Any:
     try:
         return jsonable_encoder(dao.list_guardian_authorisations(session, _target(patient_id)))
-    except (AuthorizationError, NotFoundError) as exc:
+    except (AuthorizationError, NotFoundError, ValueError) as exc:
         raise _guardian_refusal(exc)
 
 
@@ -1141,7 +1141,7 @@ def verify_guardian_authorisation(
         return jsonable_encoder(
             dao.verify_guardian_authorisation(session, _target(authorisation_id), body.outcome, body.verification_ref, body.note)
         )
-    except (AuthorizationError, NotFoundError, GuardianConsentError) as exc:
+    except (AuthorizationError, NotFoundError, GuardianConsentError, ValueError) as exc:
         raise _guardian_refusal(exc)
 
 
@@ -1154,7 +1154,7 @@ def withdraw_guardian_authorisation(
 ) -> Any:
     try:
         return jsonable_encoder(dao.withdraw_guardian_authorisation(session, _target(authorisation_id), body.reason))
-    except (AuthorizationError, NotFoundError, GuardianConsentError) as exc:
+    except (AuthorizationError, NotFoundError, GuardianConsentError, ValueError) as exc:
         raise _guardian_refusal(exc)
 
 

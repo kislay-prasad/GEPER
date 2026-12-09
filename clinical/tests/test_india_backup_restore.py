@@ -112,7 +112,18 @@ def test_an_encrypted_backup_restores_to_an_identical_database(clinical_dsn, pop
     # 5. decrypt with the right key and restore into a new database
     done = _run(["openssl", "enc", "-d", "-aes-256-cbc", "-pbkdf2", "-in", str(enc), "-out", str(back), "-pass", "env:BACKUP_KEY"], enc_env)
     assert done.returncode == 0 and back.read_bytes()[:5] == b"PGDMP"
-    done = _run(["pg_restore", "--exit-on-error", "-d", target_db, str(back)], env)
+    # The restore goes through SQL so that ONE known client/server skew can be handled without hiding anything else: a pg_dump newer than the
+    # server (a CI runner's client against an older service container) writes `SET transaction_timeout`, a setting the older server does not
+    # know. Only that line is dropped; every other statement must succeed (ON_ERROR_STOP), so a real restore error still fails the test.
+    script = _run(["pg_restore", "-f", "-", str(back)], env)
+    assert script.returncode == 0, script.stderr.decode()[-600:]
+    lines = script.stdout.decode().splitlines()
+    kept = [ln for ln in lines if not ln.startswith("SET transaction_timeout")]
+    assert len(lines) - len(kept) <= 1
+    done = subprocess.run(
+        ["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", target_db, "-f", "-"],
+        input="\n".join(kept).encode(), env=env, capture_output=True, timeout=600,
+    )
     assert done.returncode == 0, done.stderr.decode()[-600:]
 
     # 6. every table, the row-level-security flags, the policies and the privileges are the same

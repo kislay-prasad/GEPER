@@ -57,7 +57,7 @@ the event table, logged at ERROR and drive the exit code (`0` ok · `1` retry ·
 3. Signatures are checked against public keys with sequence windows (rotation, retirement, revocation).
 4. If the signing key **and** the external store are both compromised, the control fails.
 
-## 6. What was tested (real PostgreSQL 16; `clinical/tests/test_audit_anchor_*.py`, 129 tests, including 7 migration-structure pins)
+## 6. What was tested (real PostgreSQL 16; `clinical/tests/test_audit_anchor_*.py`, 130 tests, including 7 migration-structure pins)
 
 UPDATE/DELETE/TRUNCATE by owner and by every application role; trigger-bypass by a superuser (shown to *succeed*, then detected);
 role privileges for anchor/verifier/others; cross-organisation isolation; sealing order, gaps, contiguity, in-flight-writer refusal,
@@ -99,3 +99,7 @@ anchored* detectable, and is only as strong as the separation of the external st
 
 Next steps: `docs/review/AUDIT_ANCHOR_INTEGRATION_PLAN.md` (non-production integration plan) and
 `docs/review/AUDIT_ANCHOR_DECISION_BRIEF.md` (provider, account, Object Lock, KMS, cost and retention decisions).
+
+Detailed, per-criterion evidence at each level, the remaining external dependencies, the review package, the unanchored-tail analysis and the
+non-production rehearsal are in `docs/review/AUDIT_ANCHOR_ACCEPTANCE_MATRIX.md`, `docs/review/AUDIT_ANCHOR_REVIEW_EVIDENCE.md`,
+`docs/review/AUDIT_ANCHOR_TAIL_MONITORING.md` and `docs/review/audit_anchor_rehearsal/README.md`.

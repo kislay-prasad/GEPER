@@ -214,6 +214,20 @@ class TestTamperingIsDetected:
         report = rig.verify()
         assert report.exit_code == 0 and rig.kinds(report) == ["unanchored_tail"]
 
+    def test_LIMITATION_an_edit_inside_the_unanchored_tail_is_not_detectable_and_once_sealed_the_edited_value_is_what_is_signed(self, rig):
+        """Documented limit (docs/review/AUDIT_ANCHOR_TAIL_MONITORING.md): the control proves history did not change AFTER anchoring. A change made to a
+        row before it is anchored is invisible to the verifier (it is only reported as part of the tail), and anchoring then signs the changed row."""
+        _populated(rig)
+        [tail_id, *_] = rig.world.add_rows(3)
+        rig.world.bypass("UPDATE public.audit_log SET outcome = 'edited-before-anchor' WHERE log_id = %s", (tail_id,))
+        report = rig.verify()
+        assert report.exit_code == 0 and rig.kinds(report) == ["unanchored_tail"], "the tail edit is NOT reported as tampering"
+        rig.cycle()
+        report = rig.verify()
+        assert report.exit_code == 0 and "unanchored_tail" not in rig.kinds(report), "after sealing, the edited value is the anchored value"
+        rig.world.bypass("UPDATE public.audit_log SET outcome = 'edited-after-anchor' WHERE log_id = %s", (tail_id,))
+        assert "rows_modified" in rig.kinds(rig.verify()), "but any change AFTER anchoring is detected"
+
 
 class TestExternalRecordTampering:
     def test_an_edited_anchor_object(self, rig):

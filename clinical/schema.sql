@@ -7053,6 +7053,355 @@ GRANT SELECT (log_id, org_id, user_id, "timestamp", actor_role, action, resource
     ON public.audit_log TO clinical_audit_verifier;
 CREATE POLICY audit_verifier_read ON public.audit_log FOR SELECT TO clinical_audit_verifier USING (true);
 
+-- ── from 0029_guardian_consent.sql ──
+-- clinical/migrations/0029_guardian_consent.sql
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- INDIA READINESS, DPDP gap closure: consent for a CHILD (a patient under the age of majority) through a guardian
+-- (docs/india_readiness/26_MINORS_AND_GUARDIANS_VERIFICATION.md; DPDP Act s.9(1); DPDP Rules 2025 Rules 10-12, in force from 13 May 2027).
+--
+-- WHAT. A record of WHO consented for a child and on what footing: the guardian (name, relationship), an authorisation by that guardian
+-- for a consent scope, its verification (an outcome recorded by a different person, with a reference), its withdrawal, and the append-only
+-- history of all of that. A consent given for a minor points at the authorisation that backs it.
+--
+-- WHAT IT DOES NOT DO, AND MUST NOT BE READ AS DOING. It does NOT define or invent a legally sufficient way of verifying a guardian.
+-- Rule 10 requires "due diligence" that the person is an identifiable adult and the parent or lawful guardian; WHICH methods meet that
+-- is a decision for the organisation with Indian counsel. So the methods an organisation accepts are DATA, set per organisation and empty
+-- by default: until the organisation lists a method, no guardian authorisation can be verified and no minor's consent can be recorded
+-- (fail closed). Everything the legal position could change is a column of `guardian_consent_policy_versions`: the age of majority, whether
+-- verification is required, the accepted method codes, whether the verifier must differ from the recorder, an optional validity period,
+-- and a mode (`enforce` | `record_only` | `off`). Each change is a new row; none is overwritten.
+--
+-- SHAPE. `guardians` and `guardian_authorisations` are immutable; `guardian_authorisation_events` (verified | rejected | withdrawn) is
+-- append-only and carries the history; current status is derived from it. No application role can UPDATE or DELETE any of the four new
+-- tables. `consents` gains one nullable column, `authorised_by`, naming the backing authorisation for a minor's consent.
+--
+-- ROLES. As 0027: `clinical_web` and `clinical_worker` read and insert, bound to their organisation by the tenant policy;
+-- `clinical_retention` reads; `clinical_auth` carries the `auth_all` policy and no grant.
+--
+-- ROLLBACK: clinical/migrations_rollback/0029_guardian_consent.rollback.sql.
+--
+-- MIGRATION-ASSERT: to_regclass('guardians') IS NOT NULL AND to_regclass('guardian_authorisations') IS NOT NULL
+-- MIGRATION-ASSERT: to_regclass('guardian_authorisation_events') IS NOT NULL AND to_regclass('guardian_consent_policy_versions') IS NOT NULL
+-- MIGRATION-ASSERT: NOT has_table_privilege('clinical_web', 'guardians', 'UPDATE') AND NOT has_table_privilege('clinical_web', 'guardian_authorisations', 'DELETE')
+-- MIGRATION-ASSERT: NOT has_table_privilege('clinical_web', 'guardian_authorisation_events', 'UPDATE') AND NOT has_table_privilege('clinical_web', 'guardian_consent_policy_versions', 'UPDATE')
+-- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = 'public.consents'::regclass AND attname = 'authorised_by' AND NOT attisdropped)
+
+CREATE TABLE guardian_consent_policy_versions (
+    org_id                    UUID        NOT NULL,
+    policy_id                 UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    mode                      TEXT        NOT NULL CHECK (mode IN ('enforce', 'record_only', 'off')),
+    age_of_majority           INTEGER     NOT NULL CHECK (age_of_majority BETWEEN 1 AND 25),
+    verification_required     BOOLEAN     NOT NULL,
+    accepted_methods          TEXT[]      NOT NULL,
+    require_separate_verifier BOOLEAN     NOT NULL,
+    authorisation_valid_days  INTEGER     CHECK (authorisation_valid_days IS NULL OR authorisation_valid_days BETWEEN 1 AND 3650),
+    legal_basis_note          TEXT        NOT NULL CHECK (char_length(legal_basis_note) <= 2000),
+    set_by                    UUID        NOT NULL,
+    set_at                    TIMESTAMPTZ NOT NULL,
+
+    CONSTRAINT guardian_consent_policy_versions_org_unique UNIQUE (org_id, policy_id),
+    CONSTRAINT guardian_consent_policy_versions_user_fk FOREIGN KEY (org_id, set_by) REFERENCES users (org_id, user_id)
+);
+CREATE INDEX guardian_consent_policy_versions_current ON guardian_consent_policy_versions (org_id, set_at DESC);
+
+CREATE TABLE guardians (
+    org_id                  UUID        NOT NULL,
+    guardian_id             UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    patient_id              UUID        NOT NULL,
+    full_name               TEXT        NOT NULL CHECK (btrim(full_name) <> '' AND char_length(full_name) <= 200),
+    relationship            TEXT        NOT NULL CHECK (relationship IN ('mother', 'father', 'legal_guardian', 'court_appointed_guardian', 'other_lawful_guardian')),
+    contact                 TEXT        CHECK (contact IS NULL OR char_length(contact) <= 200),
+    -- A REFERENCE to the evidence the organisation holds (e.g. a document register number). Never the document, never an identity number.
+    identity_evidence_ref   TEXT        CHECK (identity_evidence_ref IS NULL OR char_length(identity_evidence_ref) <= 200),
+    recorded_by             UUID        NOT NULL,
+    recorded_at             TIMESTAMPTZ NOT NULL,
+
+    CONSTRAINT guardians_org_unique UNIQUE (org_id, guardian_id),
+    CONSTRAINT guardians_patient_fk FOREIGN KEY (patient_id, org_id) REFERENCES patients (patient_id, org_id),
+    CONSTRAINT guardians_user_fk FOREIGN KEY (org_id, recorded_by) REFERENCES users (org_id, user_id)
+);
+CREATE INDEX guardians_by_patient ON guardians (org_id, patient_id);
+
+CREATE TABLE guardian_authorisations (
+    org_id           UUID        NOT NULL,
+    authorisation_id UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    patient_id       UUID        NOT NULL,
+    guardian_id      UUID        NOT NULL,
+    scope            TEXT        NOT NULL CHECK (btrim(scope) <> '' AND char_length(scope) <= 200),
+    -- the verification method the guardian was put forward under: a code from the organisation's accepted list at the time
+    method           TEXT        NOT NULL CHECK (btrim(method) <> '' AND char_length(method) <= 60),
+    valid_until      TIMESTAMPTZ,
+    recorded_by      UUID        NOT NULL,
+    recorded_at      TIMESTAMPTZ NOT NULL,
+
+    CONSTRAINT guardian_authorisations_org_unique UNIQUE (org_id, authorisation_id),
+    CONSTRAINT guardian_authorisations_guardian_fk FOREIGN KEY (org_id, guardian_id) REFERENCES guardians (org_id, guardian_id),
+    CONSTRAINT guardian_authorisations_patient_fk FOREIGN KEY (patient_id, org_id) REFERENCES patients (patient_id, org_id),
+    CONSTRAINT guardian_authorisations_user_fk FOREIGN KEY (org_id, recorded_by) REFERENCES users (org_id, user_id)
+);
+CREATE INDEX guardian_authorisations_by_patient ON guardian_authorisations (org_id, patient_id, scope);
+
+CREATE TABLE guardian_authorisation_events (
+    org_id           UUID        NOT NULL,
+    event_id         UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    authorisation_id UUID        NOT NULL,
+    event            TEXT        NOT NULL CHECK (event IN ('verified', 'rejected', 'withdrawn')),
+    actor_id         UUID        NOT NULL,
+    recorded_at      TIMESTAMPTZ NOT NULL,
+    -- a reference to the verification evidence the organisation holds: required for `verified`, absent otherwise
+    verification_ref TEXT        CHECK (verification_ref IS NULL OR (btrim(verification_ref) <> '' AND char_length(verification_ref) <= 200)),
+    note             TEXT        NOT NULL CHECK (btrim(note) <> '' AND char_length(note) <= 2000),
+
+    CONSTRAINT guardian_authorisation_events_ref_for_verified CHECK ((event = 'verified') = (verification_ref IS NOT NULL)),
+    CONSTRAINT guardian_authorisation_events_authorisation_fk FOREIGN KEY (org_id, authorisation_id) REFERENCES guardian_authorisations (org_id, authorisation_id),
+    CONSTRAINT guardian_authorisation_events_actor_fk FOREIGN KEY (org_id, actor_id) REFERENCES users (org_id, user_id)
+);
+-- an authorisation is judged once (verified or rejected) and withdrawn at most once
+CREATE UNIQUE INDEX guardian_authorisation_judged_once ON guardian_authorisation_events (org_id, authorisation_id) WHERE event IN ('verified', 'rejected');
+CREATE UNIQUE INDEX guardian_authorisation_withdrawn_once ON guardian_authorisation_events (org_id, authorisation_id) WHERE event = 'withdrawn';
+CREATE INDEX guardian_authorisation_events_by_authorisation ON guardian_authorisation_events (org_id, authorisation_id, recorded_at);
+
+ALTER TABLE consents ADD COLUMN authorised_by UUID;
+ALTER TABLE consents ADD CONSTRAINT consents_authorised_by_fk
+    FOREIGN KEY (org_id, authorised_by) REFERENCES guardian_authorisations (org_id, authorisation_id);
+
+REVOKE ALL ON guardian_consent_policy_versions, guardians, guardian_authorisations, guardian_authorisation_events FROM PUBLIC;
+GRANT SELECT, INSERT ON guardian_consent_policy_versions, guardians, guardian_authorisations, guardian_authorisation_events TO clinical_web, clinical_worker;
+GRANT SELECT ON guardian_consent_policy_versions, guardians, guardian_authorisations, guardian_authorisation_events TO clinical_retention;
+
+ALTER TABLE guardian_consent_policy_versions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE guardians                        ENABLE ROW LEVEL SECURITY;
+ALTER TABLE guardian_authorisations          ENABLE ROW LEVEL SECURITY;
+ALTER TABLE guardian_authorisation_events    ENABLE ROW LEVEL SECURITY;
+CREATE POLICY tenant_bound ON guardian_consent_policy_versions FOR ALL TO clinical_web, clinical_worker
+    USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound ON guardians FOR ALL TO clinical_web, clinical_worker
+    USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound ON guardian_authorisations FOR ALL TO clinical_web, clinical_worker
+    USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound ON guardian_authorisation_events FOR ALL TO clinical_web, clinical_worker
+    USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY auth_all ON guardian_consent_policy_versions FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
+CREATE POLICY auth_all ON guardians FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
+CREATE POLICY auth_all ON guardian_authorisations FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
+CREATE POLICY auth_all ON guardian_authorisation_events FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
+CREATE POLICY tenant_bound_retention ON guardian_consent_policy_versions FOR ALL TO clinical_retention
+    USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound_retention ON guardians FOR ALL TO clinical_retention
+    USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound_retention ON guardian_authorisations FOR ALL TO clinical_retention
+    USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound_retention ON guardian_authorisation_events FOR ALL TO clinical_retention
+    USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+
+-- ── from 0030_data_principal_request_periods.sql ──
+-- clinical/migrations/0030_data_principal_request_periods.sql
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- INDIA READINESS, DPDP gap closure: a response period PER KIND of Data-Principal request, set by the organisation and published to the
+-- patient (docs/india_readiness/20_LEGAL_TIMELINE_AND_DEADLINES.md section 3; DPDP Rules 2025, Rule 14).
+--
+-- WHY. Migration 0027 applied the Rule 14(3) outer limit for GRIEVANCES (a "reasonable period not exceeding ninety days") to every kind of
+-- request. The Rules give a numeric limit for grievances only; no period was found for access, correction, erasure, consent withdrawal or
+-- nomination. So: the 90-day ceiling stays, for grievances only, as a database CHECK; the period actually promised, per kind, is now DATA
+-- (append-only versions) that the organisation sets, with a recorded basis, and that the portal shows the patient.
+--
+-- WHAT IT DOES NOT DO. It does not say what the right period for any kind is. The engineering defaults (code, not this table) are NOT
+-- statutory periods and are not presented as such; the organisation sets its own with Legal. A flat outer limit of 365 days applies to the
+-- kinds with no statutory ceiling, as a sanity bound that the organisation is not prevented from tightening, only from exceeding by accident.
+--
+-- ROLLBACK: clinical/migrations_rollback/0030_data_principal_request_periods.rollback.sql.
+--
+-- MIGRATION-ASSERT: to_regclass('data_principal_request_period_versions') IS NOT NULL
+-- MIGRATION-ASSERT: NOT has_table_privilege('clinical_web', 'data_principal_request_period_versions', 'UPDATE') AND NOT has_table_privilege('clinical_web', 'data_principal_request_period_versions', 'DELETE')
+-- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'data_principal_requests_due_window') AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'data_principal_requests_due_within_90_days')
+
+CREATE TABLE data_principal_request_period_versions (
+    org_id      UUID        NOT NULL,
+    period_id   UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    kind        TEXT        NOT NULL CHECK (kind IN ('grievance', 'access', 'correction', 'erasure', 'consent_withdrawal', 'nomination', 'other')),
+    due_days    INTEGER     NOT NULL CHECK (due_days BETWEEN 1 AND 365),
+    basis_note  TEXT        NOT NULL CHECK (btrim(basis_note) <> '' AND char_length(basis_note) <= 2000),
+    set_by      UUID        NOT NULL,
+    set_at      TIMESTAMPTZ NOT NULL,
+
+    -- DPDP Rules 2025, Rule 14(3): a grievance is answered within a reasonable period NOT EXCEEDING NINETY DAYS
+    CONSTRAINT data_principal_request_period_versions_grievance_cap CHECK (kind <> 'grievance' OR due_days <= 90),
+    CONSTRAINT data_principal_request_period_versions_org_unique UNIQUE (org_id, period_id),
+    CONSTRAINT data_principal_request_period_versions_user_fk FOREIGN KEY (org_id, set_by) REFERENCES users (org_id, user_id)
+);
+CREATE INDEX data_principal_request_period_versions_current ON data_principal_request_period_versions (org_id, kind, set_at DESC);
+
+-- the 90-day ceiling now binds GRIEVANCES; the other kinds are held to the sanity bound only
+ALTER TABLE data_principal_requests DROP CONSTRAINT data_principal_requests_due_within_90_days;
+ALTER TABLE data_principal_requests ADD CONSTRAINT data_principal_requests_due_window CHECK (
+    due_by > submitted_at AND due_by <= submitted_at + (CASE WHEN kind = 'grievance' THEN INTERVAL '90 days' ELSE INTERVAL '365 days' END)
+);
+
+REVOKE ALL ON data_principal_request_period_versions FROM PUBLIC;
+GRANT SELECT, INSERT ON data_principal_request_period_versions TO clinical_web, clinical_worker;
+GRANT SELECT ON data_principal_request_period_versions TO clinical_retention;
+
+ALTER TABLE data_principal_request_period_versions ENABLE ROW LEVEL SECURITY;
+CREATE POLICY tenant_bound ON data_principal_request_period_versions FOR ALL TO clinical_web, clinical_worker
+    USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY auth_all ON data_principal_request_period_versions FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
+CREATE POLICY tenant_bound_retention ON data_principal_request_period_versions FOR ALL TO clinical_retention
+    USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+
+-- ── from 0031_breach_reporting_workflow.sql ──
+-- clinical/migrations/0031_breach_reporting_workflow.sql
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- INDIA READINESS, breach operations: record an incident, prepare and approve the reports, and RECORD (never send) their submission and
+-- acknowledgement (docs/india_readiness/10_BREACH_RESPONSE_RUNBOOK.md; scripts/compliance/breach_clock.py, breach_notices.py).
+--
+-- WHAT THIS IS. A ledger. A person declares an incident (with the moment the organisation became aware, which starts the clocks), attaches
+-- evidence by hash, records which patients are affected (the output of `python -m scripts.compliance.breach_impact`), prepares a report
+-- (CERT-In, DPDP Board initial, DPDP Board detailed, or the notice to affected people), a DIFFERENT person approves it, and a person records
+-- that it was submitted outside the system, and later that it was acknowledged. Every step carries who and when. Nothing is transmitted by
+-- this system, and nothing here decides that an event is a reportable incident.
+--
+-- ROLLBACK: clinical/migrations_rollback/0031_breach_reporting_workflow.rollback.sql.
+--
+-- MIGRATION-ASSERT: to_regclass('breach_incidents') IS NOT NULL AND to_regclass('breach_evidence') IS NOT NULL AND to_regclass('breach_reports') IS NOT NULL
+-- MIGRATION-ASSERT: to_regclass('breach_report_events') IS NOT NULL AND to_regclass('breach_affected_persons') IS NOT NULL AND to_regclass('breach_notice_deliveries') IS NOT NULL
+-- MIGRATION-ASSERT: NOT EXISTS (SELECT 1 FROM information_schema.role_table_grants WHERE table_name IN ('breach_incidents', 'breach_evidence', 'breach_reports', 'breach_report_events', 'breach_affected_persons', 'breach_notice_deliveries') AND grantee IN ('clinical_web', 'clinical_worker', 'clinical_retention', 'clinical_auth', 'clinical_platform') AND privilege_type IN ('UPDATE', 'DELETE', 'TRUNCATE'))
+-- MIGRATION-ASSERT: (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND tablename LIKE 'breach\_%' AND policyname = 'tenant_bound' AND 'clinical_web' = ANY (roles)) = 6
+
+CREATE TABLE breach_incidents (
+    org_id         UUID        NOT NULL,
+    incident_id    UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    title          TEXT        NOT NULL CHECK (btrim(title) <> '' AND char_length(title) <= 200),
+    summary        TEXT        NOT NULL CHECK (btrim(summary) <> '' AND char_length(summary) <= 4000),
+    incident_type  TEXT        NOT NULL CHECK (btrim(incident_type) <> '' AND char_length(incident_type) <= 200),
+    occurred_at    TIMESTAMPTZ,
+    aware_at       TIMESTAMPTZ NOT NULL,
+    declared_by    UUID        NOT NULL,
+    declared_at    TIMESTAMPTZ NOT NULL,
+
+    CONSTRAINT breach_incidents_org_unique UNIQUE (org_id, incident_id),
+    CONSTRAINT breach_incidents_user_fk FOREIGN KEY (org_id, declared_by) REFERENCES users (org_id, user_id)
+);
+CREATE INDEX breach_incidents_by_aware ON breach_incidents (org_id, aware_at DESC);
+
+CREATE TABLE breach_evidence (
+    org_id       UUID        NOT NULL,
+    evidence_id  UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    incident_id  UUID        NOT NULL,
+    description  TEXT        NOT NULL CHECK (btrim(description) <> '' AND char_length(description) <= 1000),
+    sha256       TEXT        NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+    location_ref TEXT        NOT NULL CHECK (btrim(location_ref) <> '' AND char_length(location_ref) <= 500),
+    recorded_by  UUID        NOT NULL,
+    recorded_at  TIMESTAMPTZ NOT NULL,
+
+    CONSTRAINT breach_evidence_incident_fk FOREIGN KEY (org_id, incident_id) REFERENCES breach_incidents (org_id, incident_id),
+    CONSTRAINT breach_evidence_user_fk FOREIGN KEY (org_id, recorded_by) REFERENCES users (org_id, user_id)
+);
+CREATE INDEX breach_evidence_by_incident ON breach_evidence (org_id, incident_id, recorded_at);
+
+-- A prepared report. The content is frozen with its hash: what was approved is what was recorded as submitted.
+CREATE TABLE breach_reports (
+    org_id         UUID        NOT NULL,
+    report_id      UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    incident_id    UUID        NOT NULL,
+    regime         TEXT        NOT NULL CHECK (regime IN ('cert_in', 'dpdp_board_initial', 'dpdp_board_detailed', 'dpdp_principal_notice')),
+    content        JSONB       NOT NULL,
+    content_sha256 TEXT        NOT NULL CHECK (content_sha256 ~ '^[0-9a-f]{64}$'),
+    due_at         TIMESTAMPTZ,
+    due_basis      TEXT        NOT NULL CHECK (btrim(due_basis) <> '' AND char_length(due_basis) <= 500),
+    in_force       BOOLEAN     NOT NULL,
+    prepared_by    UUID        NOT NULL,
+    prepared_at    TIMESTAMPTZ NOT NULL,
+
+    CONSTRAINT breach_reports_org_unique UNIQUE (org_id, report_id),
+    CONSTRAINT breach_reports_incident_fk FOREIGN KEY (org_id, incident_id) REFERENCES breach_incidents (org_id, incident_id),
+    CONSTRAINT breach_reports_user_fk FOREIGN KEY (org_id, prepared_by) REFERENCES users (org_id, user_id)
+);
+CREATE INDEX breach_reports_by_incident ON breach_reports (org_id, incident_id, prepared_at);
+
+-- approved / submitted / acknowledged / rejected, each recorded by a person. `reference` is whatever the receiving body gave (a CERT-In
+-- ticket number, a Board acknowledgement number); it is a record of what a human typed, not something the system received.
+CREATE TABLE breach_report_events (
+    org_id       UUID        NOT NULL,
+    event_id     UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    report_id    UUID        NOT NULL,
+    event        TEXT        NOT NULL CHECK (event IN ('approved', 'rejected', 'submitted', 'acknowledged')),
+    actor_id     UUID        NOT NULL,
+    recorded_at  TIMESTAMPTZ NOT NULL,
+    happened_at  TIMESTAMPTZ NOT NULL,
+    reference    TEXT        CHECK (reference IS NULL OR (btrim(reference) <> '' AND char_length(reference) <= 200)),
+    note         TEXT        NOT NULL CHECK (btrim(note) <> '' AND char_length(note) <= 2000),
+
+    CONSTRAINT breach_report_events_report_fk FOREIGN KEY (org_id, report_id) REFERENCES breach_reports (org_id, report_id),
+    CONSTRAINT breach_report_events_actor_fk FOREIGN KEY (org_id, actor_id) REFERENCES users (org_id, user_id),
+    -- an acknowledgement is meaningless without the receiving body's reference
+    CONSTRAINT breach_report_events_ack_has_reference CHECK (event <> 'acknowledged' OR reference IS NOT NULL)
+);
+-- each step happens at most once per report (a rejected draft is superseded by preparing a new report)
+CREATE UNIQUE INDEX breach_report_events_once ON breach_report_events (org_id, report_id, event) WHERE event IN ('approved', 'rejected', 'submitted', 'acknowledged');
+CREATE INDEX breach_report_events_by_report ON breach_report_events (org_id, report_id, recorded_at);
+
+CREATE TABLE breach_affected_persons (
+    org_id       UUID        NOT NULL,
+    incident_id  UUID        NOT NULL,
+    patient_id   UUID        NOT NULL,
+    basis        TEXT        NOT NULL CHECK (basis IN ('confirmed', 'possible')),
+    recorded_by  UUID        NOT NULL,
+    recorded_at  TIMESTAMPTZ NOT NULL,
+
+    PRIMARY KEY (org_id, incident_id, patient_id),
+    CONSTRAINT breach_affected_persons_incident_fk FOREIGN KEY (org_id, incident_id) REFERENCES breach_incidents (org_id, incident_id),
+    CONSTRAINT breach_affected_persons_patient_fk FOREIGN KEY (patient_id, org_id) REFERENCES patients (patient_id, org_id),
+    CONSTRAINT breach_affected_persons_user_fk FOREIGN KEY (org_id, recorded_by) REFERENCES users (org_id, user_id)
+);
+
+-- A person records that the (approved) notice reached, or could not reach, one affected patient. Attempts accumulate; one 'delivered' per patient.
+CREATE TABLE breach_notice_deliveries (
+    org_id       UUID        NOT NULL,
+    delivery_id  UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    incident_id  UUID        NOT NULL,
+    patient_id   UUID        NOT NULL,
+    report_id    UUID        NOT NULL,
+    outcome      TEXT        NOT NULL CHECK (outcome IN ('delivered', 'could_not_deliver')),
+    channel      TEXT        NOT NULL CHECK (btrim(channel) <> '' AND char_length(channel) <= 100),
+    recorded_by  UUID        NOT NULL,
+    recorded_at  TIMESTAMPTZ NOT NULL,
+    note         TEXT        CHECK (note IS NULL OR char_length(note) <= 1000),
+
+    CONSTRAINT breach_notice_deliveries_affected_fk FOREIGN KEY (org_id, incident_id, patient_id) REFERENCES breach_affected_persons (org_id, incident_id, patient_id),
+    CONSTRAINT breach_notice_deliveries_report_fk FOREIGN KEY (org_id, report_id) REFERENCES breach_reports (org_id, report_id),
+    CONSTRAINT breach_notice_deliveries_user_fk FOREIGN KEY (org_id, recorded_by) REFERENCES users (org_id, user_id)
+);
+CREATE UNIQUE INDEX breach_notice_delivered_once ON breach_notice_deliveries (org_id, incident_id, patient_id) WHERE outcome = 'delivered';
+
+REVOKE ALL ON breach_incidents, breach_evidence, breach_reports, breach_report_events, breach_affected_persons, breach_notice_deliveries FROM PUBLIC;
+GRANT SELECT, INSERT ON breach_incidents, breach_evidence, breach_reports, breach_report_events, breach_affected_persons, breach_notice_deliveries TO clinical_web, clinical_worker;
+GRANT SELECT ON breach_incidents, breach_evidence, breach_reports, breach_report_events, breach_affected_persons, breach_notice_deliveries TO clinical_retention;
+
+ALTER TABLE breach_incidents          ENABLE ROW LEVEL SECURITY;
+ALTER TABLE breach_evidence           ENABLE ROW LEVEL SECURITY;
+ALTER TABLE breach_reports            ENABLE ROW LEVEL SECURITY;
+ALTER TABLE breach_report_events      ENABLE ROW LEVEL SECURITY;
+ALTER TABLE breach_affected_persons   ENABLE ROW LEVEL SECURITY;
+ALTER TABLE breach_notice_deliveries  ENABLE ROW LEVEL SECURITY;
+CREATE POLICY tenant_bound ON breach_incidents FOR ALL TO clinical_web, clinical_worker USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound ON breach_evidence FOR ALL TO clinical_web, clinical_worker USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound ON breach_reports FOR ALL TO clinical_web, clinical_worker USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound ON breach_report_events FOR ALL TO clinical_web, clinical_worker USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound ON breach_affected_persons FOR ALL TO clinical_web, clinical_worker USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound ON breach_notice_deliveries FOR ALL TO clinical_web, clinical_worker USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY auth_all ON breach_incidents FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
+CREATE POLICY auth_all ON breach_evidence FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
+CREATE POLICY auth_all ON breach_reports FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
+CREATE POLICY auth_all ON breach_report_events FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
+CREATE POLICY auth_all ON breach_affected_persons FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
+CREATE POLICY auth_all ON breach_notice_deliveries FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
+CREATE POLICY tenant_bound_retention ON breach_incidents FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound_retention ON breach_evidence FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound_retention ON breach_reports FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound_retention ON breach_report_events FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound_retention ON breach_affected_persons FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound_retention ON breach_notice_deliveries FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+
 -- ─── schema_migrations ───────────────────────────────────────────────────────
 --
 -- THE ONE OBJECT THIS FILE GAINS FOR THE MIGRATION MECHANISM (w126m), and the
@@ -7134,4 +7483,7 @@ INSERT INTO schema_migrations (version, name, checksum) VALUES
     (25, 'platform_credential_verifier_and_onboarding_audit', '162fb77c4de5474e92bf0e82751fe718756ea52f409c8e47a882b996b280c629'),
     (26, 'genomic_result_documents', '4a21e5742ef6785029598e85873456e6eb855e480f2004ec690a7bb8e0b7ccdb'),
     (27, 'data_principal_requests', 'edd767a1f436dca829e9fa32cffe7340504ec3e0eb3d5a848da3f6f8dfaeb87e'),
-    (28, 'audit_log_anchoring', '56748b143559cf62574e3ad34c353174635e4eceb8f990dd80fca8a96aa4f79a');
+    (28, 'audit_log_anchoring', '56748b143559cf62574e3ad34c353174635e4eceb8f990dd80fca8a96aa4f79a'),
+    (29, 'guardian_consent', '6dadede12aa28a024f184eefba327c00ea1278023f421dddfc3da232d90b01fc'),
+    (30, 'data_principal_request_periods', 'd9b73bcc44d160d524c0b10a5ecfd12fe006c5e92c10f3258fbab10c2a6f08f2'),
+    (31, 'breach_reporting_workflow', 'a99b7b2cc4c4696dae965f95836030823155e4e1affdb3b347e7dbdfb0840cb3');

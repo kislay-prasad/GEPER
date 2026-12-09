@@ -116,6 +116,7 @@ from clinical import password_policy as _password_policy
 from clinical.data_access import (
     GENERIC_AUTH_ERROR,
     DataPrincipalRequestError,
+    GuardianConsentRequired,
     AuthenticationError,
     AuthorizationError,
     DataAccess,
@@ -232,7 +233,8 @@ class PortalDataPrincipalRequest(BaseModel):
 
 PORTAL_DATA_PRINCIPAL_REQUEST_NOTICE = (
     "Your request has been recorded and will be answered by your hospital's data protection contact person. Recording a "
-    "request does not by itself correct, erase or withdraw anything."
+    "request does not by itself correct, erase or withdraw anything. The date it is due is shown on the request; how long each "
+    "kind of request takes is listed at /portal/me/request-timelines."
 )
 
 
@@ -854,10 +856,41 @@ def submit_my_data_principal_request(
         raise _anonymous_refusal()
     except DataPrincipalRequestError as exc:
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc))
+    except GuardianConsentRequired:
+        # DPDP s.9: this patient is a minor with no valid guardian authorisation; a guardian's request is recorded at the hospital desk
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Requests for a patient under 18 are made by their parent or guardian through the hospital's data protection contact.",
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     created["details"] = body.details.strip()
     return _portal_dpr(created)
+
+
+class PortalRequestTimeline(BaseModel):
+    kind: str
+    respond_within_days: int
+    legal_maximum_days: Optional[int] = None
+
+
+@router.get(
+    "/me/request-timelines",
+    response_model=List[PortalRequestTimeline],
+    summary="How long each kind of request takes at the patient's hospital (published, DPDP Rule 14)",
+)
+def list_my_request_timelines(
+    request: Request,
+    patient_session: PatientSession = Depends(_get_patient_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> List[PortalRequestTimeline]:
+    """The period the hospital has set for each kind of request (or its default), and, for a grievance, the legal maximum of 90 days. The
+    hospital's internal basis note is not shown. No patient identifier."""
+    try:
+        rows = dao.get_my_request_timelines(patient_session, correlation_id=_correlation_id(request))
+    except (NotFoundError, AuthorizationError):
+        raise _anonymous_refusal()
+    return [PortalRequestTimeline(**r) for r in rows]
 
 
 @router.get(

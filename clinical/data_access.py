@@ -414,13 +414,81 @@ def _portal_read_details(surface: str):
 # ── INDIA-READINESS / DPDP: Data Principal requests (migration 0027) ──
 DATA_PRINCIPAL_REQUEST_KINDS = ("grievance", "access", "correction", "erasure", "consent_withdrawal", "nomination", "other")
 DATA_PRINCIPAL_REQUEST_EVENTS = ("acknowledged", "resolved", "rejected")
-# DPDP Rules 2025, Rule 14(3): grievances answered within a period not exceeding ninety days. Applied to every kind until Legal
-# sets shorter periods; the database refuses a due date later than this.
-DATA_PRINCIPAL_REQUEST_DUE_DAYS = 90
+# DPDP Rules 2025, Rule 14(3): a GRIEVANCE is answered "within a reasonable period ... not exceeding ninety days". That is the only numeric
+# period the Rules were found to give (docs/india_readiness/20). It is a CEILING for grievances, enforced by the database, not a default for
+# every kind of request. Migration 0030: the period actually promised, per kind, is set by the organisation (with a recorded basis) and shown to
+# the patient. The defaults below are ENGINEERING defaults used until an organisation sets its own: only the grievance figure is a legal figure
+# (and only as a ceiling); 30 days for the other kinds is NOT a statutory period and must not be described as one.
+DATA_PRINCIPAL_REQUEST_DUE_DAYS = 90  # the grievance ceiling (Rule 14(3)); kept under its original name for existing callers
+DATA_PRINCIPAL_STATUTORY_CAP_DAYS = {"grievance": 90}
+DATA_PRINCIPAL_REQUEST_DEFAULT_DAYS = {
+    "grievance": 90,
+    "access": 30,
+    "correction": 30,
+    "erasure": 30,
+    "consent_withdrawal": 30,
+    "nomination": 30,
+    "other": 30,
+}
+DATA_PRINCIPAL_REQUEST_MAX_NON_STATUTORY_DAYS = 365
 DATA_PRINCIPAL_REQUEST_TEXT_MAX = 4000
 # A ceiling on OPEN requests per patient, so the portal cannot be used to flood the queue. Not a limit on the right itself:
 # staff can still record a request through record_data_principal_request.
 DATA_PRINCIPAL_REQUEST_OPEN_CAP = 20
+
+
+# ── INDIA-READINESS / DPDP s.9, Rules 10-12: consent for a child through a guardian (migration 0029) ──
+# THE LAW IS NOT DECIDED HERE. Which verification methods satisfy Rule 10, whether the Fourth Schedule exemption applies to a given
+# organisation, and the validity period of a guardian's authorisation are decisions for the organisation with Indian counsel. They are DATA
+# (`guardian_consent_policy_versions`), and the defaults fail CLOSED: a minor's consent is refused until a guardian authorisation exists, is
+# verified by a method the organisation has listed, and is verified by a different person than the one who recorded it.
+GUARDIAN_RELATIONSHIPS = ("mother", "father", "legal_guardian", "court_appointed_guardian", "other_lawful_guardian")
+GUARDIAN_POLICY_MODES = ("enforce", "record_only", "off")
+GUARDIAN_DEFAULT_POLICY: dict[str, Any] = {
+    "mode": "enforce",
+    "age_of_majority": 18,  # DPDP Act s.2(f): a child is a person who has not completed eighteen years
+    "verification_required": True,
+    "accepted_methods": (),  # EMPTY: no method is accepted until the organisation lists one (fail closed)
+    "require_separate_verifier": True,
+    "authorisation_valid_days": None,
+    "legal_basis_note": "",
+}
+GUARDIAN_METHOD_PATTERN = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
+GUARDIAN_MAX_METHODS = 20
+
+
+class GuardianConsentError(ValueError):
+    """A guardian-consent act was refused (bad input, an act out of order, or a rule of the organisation's policy)."""
+
+
+class GuardianConsentRequired(GuardianConsentError):
+    """A minor's act needs a valid guardian authorisation that does not exist (none, unverified, withdrawn, expired, or not covering the scope)."""
+
+
+class BreachWorkflowError(ValueError):
+    """A breach-workflow request that is malformed or out of order. The text is fixed and never echoes caller data."""
+
+
+BREACH_INCIDENT_NOT_FOUND = "Breach incident not found"
+BREACH_REPORT_NOT_FOUND = "Breach report not found"
+BREACH_CERT_IN_REPORT_HOURS = 6  # pinned to scripts/compliance/breach_clock.py by a test
+BREACH_BOARD_DETAILED_HOURS = 72
+BREACH_DPDP_RULE_7_IN_FORCE_FROM = _datetime.date(2027, 5, 13)
+BREACH_REGIMES = ("cert_in", "dpdp_board_initial", "dpdp_board_detailed", "dpdp_principal_notice")
+BREACH_AFFECTED_MAX = 100000
+BREACH_REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
+    # a MINIMAL engineering set; the official CERT-In form governs and extra text fields are allowed
+    "cert_in": ("incident_type", "description", "contact"),
+    # mirrors scripts/compliance/breach_notices.py (a test pins them together)
+    "dpdp_board_initial": ("description", "nature", "extent", "timing", "location", "likely_impact"),
+    "dpdp_board_detailed": (
+        "updated_description", "events_and_reasons", "mitigation", "findings_on_cause", "remedies_against_recurrence",
+        "report_of_intimations_to_principals",
+    ),
+    "dpdp_principal_notice": ("description", "consequences", "mitigation", "safety_measures", "contact"),
+}
+_SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+_BREACH_FIELD = re.compile(r"^[a-z][a-z0-9_]{0,59}$")
 
 
 class DataPrincipalRequestError(ValueError):
@@ -2058,6 +2126,19 @@ ORG_SCOPED_TABLES = (
     # statement there is, and there are none.
     "report_retractions",
     "retraction_notifications",
+    # INDIA READINESS / migrations 0029-0031. All eleven carry org_id (so none may be exempted) and every statement against them binds it:
+    # the guardian consent records, the per-organisation request periods, and the breach incident ledger.
+    "guardian_consent_policy_versions",
+    "guardians",
+    "guardian_authorisations",
+    "guardian_authorisation_events",
+    "data_principal_request_period_versions",
+    "breach_incidents",
+    "breach_evidence",
+    "breach_reports",
+    "breach_report_events",
+    "breach_affected_persons",
+    "breach_notice_deliveries",
     # DBP-32 / migration 0013. `test_genes` gained `org_id` (backfilled from its parent test, NOT NULL, composite FK
     # (test_id, org_id) -> tests), so it is no longer exempt: the interlock above permits an exemption only where the
     # column does not exist. Every statement against it binds org_id: the INSERT in create_test writes it and the
@@ -7369,11 +7450,13 @@ class DataAccess:
         # Create new consent
         consent_id = uuid.uuid4()
         now = self._clock.now()
+        # INDIA-READINESS / DPDP s.9: a MINOR's consent needs a valid guardian authorisation for this scope (see `_guardian_gate`)
+        authorised_by = self._guardian_gate(session.org_id, patient_id, scope, now)
         self._execute(
             "INSERT INTO consents (consent_id, org_id, patient_id, scope, "
-            "  recorded_by, recorded_at, superseded_by) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            (consent_id, session.org_id, patient_id, scope, session.user_id, now, None),
+            "  recorded_by, recorded_at, superseded_by, authorised_by) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            (consent_id, session.org_id, patient_id, scope, session.user_id, now, None, authorised_by),
         )
 
         # If superseding an old consent, update its superseded_by pointer
@@ -8209,6 +8292,9 @@ class DataAccess:
         in the request row and never copied into the audit log (it may hold personal data)."""
         self._require_patient_session(patient_session)
         kind, details = _validate_dpr(kind, details)
+        # INDIA-READINESS / DPDP s.9: a MINOR's own submission needs a valid guardian authorisation (see `_guardian_gate`); a guardian's
+        # request is recorded by staff through `record_data_principal_request`
+        self._guardian_gate(patient_session.org_id, patient_session.patient_id, None, self._clock.now())
         open_count = self._query_one(
             "SELECT count(*) FROM data_principal_requests q WHERE q.org_id = %s AND q.patient_id = %s AND NOT EXISTS ("
             " SELECT 1 FROM data_principal_request_events e WHERE e.org_id = q.org_id AND e.request_id = q.request_id"
@@ -10948,6 +11034,8 @@ class DataAccess:
 
         patient_login_id = uuid.uuid4()
         now = self._clock.now()
+        # INDIA-READINESS / DPDP s.9: a portal credential for a MINOR sits under a guardian's authority (any scope); see `_guardian_gate`
+        self._guardian_gate(session.org_id, patient_id, None, now)
         self._execute(
             "INSERT INTO patient_logins (patient_login_id, patient_id, org_id, email, password_hash, "
             "                            password_changed_at, enrolled_by, created_at, updated_at) "
@@ -18692,6 +18780,580 @@ class DataAccess:
 
     DPR_HANDLER_ROLE = "Legal and Privacy"
 
+    def _request_periods(self, org_id: uuid.UUID) -> dict[str, dict[str, Any]]:
+        """The response period in force for every kind of request: the organisation's latest version, else the engineering default."""
+        out: dict[str, dict[str, Any]] = {
+            kind: {
+                "kind": kind,
+                "due_days": DATA_PRINCIPAL_REQUEST_DEFAULT_DAYS[kind],
+                "source": "default",
+                "statutory_ceiling_days": DATA_PRINCIPAL_STATUTORY_CAP_DAYS.get(kind),
+                "basis_note": None,
+                "set_at": None,
+            }
+            for kind in DATA_PRINCIPAL_REQUEST_KINDS
+        }
+        for kind, days, note, set_at in self._query(
+            "SELECT DISTINCT ON (kind) kind, due_days, basis_note, set_at FROM data_principal_request_period_versions "
+            "WHERE org_id = %s ORDER BY kind, set_at DESC, period_id DESC",
+            (org_id,),
+        ):
+            out[kind].update(due_days=int(days), source="organisation", basis_note=note, set_at=set_at)
+        return out
+
+    @auditable(
+        action="data_principal_request_periods_read",
+        resource_type="data_principal_request",
+        requires_session=True,
+        resource_id_from_result=lambda result: None,
+    )
+    def get_data_principal_request_periods(self, session: Session) -> list[dict[str, Any]]:
+        """The response period in force for each kind of request, and where it comes from (organisation or default)."""
+        self._require_any_role(session, (self.DPR_HANDLER_ROLE, "Administrator", "Auditor"))
+        periods = self._request_periods(session.org_id)
+        return [periods[k] for k in DATA_PRINCIPAL_REQUEST_KINDS]
+
+    @auditable(
+        action="data_principal_request_period_set",
+        resource_type="data_principal_request",
+        requires_session=True,
+        auditable=True,
+        resource_id_from_result=lambda result: str(result["period_id"]) if isinstance(result, dict) else None,
+        details_builder=lambda params, result: {"kind": params.get("kind"), "due_days": params.get("due_days")},
+    )
+    @transactional
+    def set_data_principal_request_period(self, session: Session, kind: str, due_days: int, basis_note: str) -> dict[str, Any]:
+        """Legal and Privacy or Administrator. Sets the period the organisation promises for one kind of request, as a NEW version (nothing is
+        overwritten, and requests already recorded keep the due date they were given). A grievance period cannot exceed the Rule 14(3) ceiling
+        of 90 days; other kinds are bounded by a 365-day sanity limit only. The note records who decided and on what basis."""
+        self._require_any_role(session, (self.DPR_HANDLER_ROLE, "Administrator"))
+        if kind not in DATA_PRINCIPAL_REQUEST_KINDS:
+            raise DataPrincipalRequestError(f"kind must be one of {', '.join(DATA_PRINCIPAL_REQUEST_KINDS)}")
+        ceiling = DATA_PRINCIPAL_STATUTORY_CAP_DAYS.get(kind, DATA_PRINCIPAL_REQUEST_MAX_NON_STATUTORY_DAYS)
+        if isinstance(due_days, bool) or not isinstance(due_days, int) or not 1 <= due_days <= ceiling:
+            raise DataPrincipalRequestError(f"due_days for {kind} must be a whole number from 1 to {ceiling}")
+        _bound_text(basis_note, "basis_note", 2000)
+        if not isinstance(basis_note, str) or not basis_note.strip():
+            raise DataPrincipalRequestError("basis_note is required: record who decided this period and on what advice")
+        period_id = uuid.uuid4()
+        self._execute(
+            "INSERT INTO data_principal_request_period_versions (org_id, period_id, kind, due_days, basis_note, set_by, set_at) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (session.org_id, period_id, kind, due_days, basis_note.strip(), session.user_id, self._clock.now()),
+        )
+        return {"period_id": period_id, **self._request_periods(session.org_id)[kind]}
+
+    @auditable(
+        action="portal_request_timelines_read",
+        resource_type="patient",
+        requires_session=False,
+        resource_id_from_result=lambda result: None,
+        details_builder=_portal_read_details("timelines"),
+    )
+    @transactional
+    def get_my_request_timelines(self, patient_session: "PatientSession", correlation_id: Optional[str] = None) -> list[dict[str, Any]]:
+        """What the patient is told about HOW LONG each kind of request takes at their hospital (DPDP Rule 14: the period is published).
+        Takes no patient identifier. Never shows the legal basis note (an internal record), only the period and, for a grievance, that the law
+        allows at most 90 days."""
+        self._require_patient_session(patient_session)
+        # The periods belong to the organisation, not to the patient; the read is still bound to the session's own patient (a login whose
+        # patient record is gone is told nothing), which is the shape every portal read has.
+        if not self._query_one(
+            "SELECT 1 FROM patients WHERE org_id = %s AND patient_id = %s",
+            (patient_session.org_id, patient_session.patient_id),
+        ):
+            raise NotFoundError("no patient record for this session")
+        periods = self._request_periods(patient_session.org_id)
+        return [
+            {
+                "kind": kind,
+                "respond_within_days": periods[kind]["due_days"],
+                "legal_maximum_days": periods[kind]["statutory_ceiling_days"],
+            }
+            for kind in DATA_PRINCIPAL_REQUEST_KINDS
+        ]
+
+    # ── INDIA-READINESS / breach operations: incident ledger and report workflow (migration 0031) ──
+    # Nothing here transmits anything. A person prepares a report, a DIFFERENT person approves it, and a person RECORDS that it was submitted
+    # elsewhere and, later, acknowledged. The clocks are those of scripts/compliance/breach_clock.py (a test pins the two together).
+
+    BREACH_ROLES = ("Legal and Privacy", "Administrator")
+
+    def _breach_incident(self, org_id: uuid.UUID, incident_id: uuid.UUID) -> dict[str, Any]:
+        row = self._query_one(
+            "SELECT incident_id, title, summary, incident_type, occurred_at, aware_at, declared_by, declared_at FROM breach_incidents "
+            "WHERE org_id = %s AND incident_id = %s",
+            (org_id, incident_id),
+        )
+        if row is None:
+            raise NotFoundError(BREACH_INCIDENT_NOT_FOUND)
+        keys = ("incident_id", "title", "summary", "incident_type", "occurred_at", "aware_at", "declared_by", "declared_at")
+        return dict(zip(keys, row))
+
+    def _breach_report(self, org_id: uuid.UUID, report_id: uuid.UUID) -> dict[str, Any]:
+        row = self._query_one(
+            "SELECT report_id, incident_id, regime, content, content_sha256, due_at, due_basis, in_force, prepared_by, prepared_at "
+            "FROM breach_reports WHERE org_id = %s AND report_id = %s",
+            (org_id, report_id),
+        )
+        if row is None:
+            raise NotFoundError(BREACH_REPORT_NOT_FOUND)
+        keys = ("report_id", "incident_id", "regime", "content", "content_sha256", "due_at", "due_basis", "in_force", "prepared_by", "prepared_at")
+        out = dict(zip(keys, row))
+        if isinstance(out["content"], str):
+            out["content"] = json.loads(out["content"])
+        return out
+
+    def _breach_report_events(self, org_id: uuid.UUID, report_id: uuid.UUID) -> dict[str, dict[str, Any]]:
+        rows = self._query(
+            "SELECT event, actor_id, recorded_at, happened_at, reference, note FROM breach_report_events WHERE org_id = %s AND report_id = %s "
+            "ORDER BY recorded_at, event_id",
+            (org_id, report_id),
+        )
+        return {r[0]: {"event": r[0], "actor_id": r[1], "recorded_at": r[2], "happened_at": r[3], "reference": r[4], "note": r[5]} for r in rows}
+
+    @staticmethod
+    def _breach_due(regime: str, aware_at: Any) -> tuple[Optional[Any], str, bool]:
+        """(due_at or None for 'without delay', the basis, in force at the moment of awareness)."""
+        rule7 = aware_at.date() >= BREACH_DPDP_RULE_7_IN_FORCE_FROM
+        if regime == "cert_in":
+            return (
+                aware_at + _datetime.timedelta(hours=BREACH_CERT_IN_REPORT_HOURS),
+                "CERT-In Directions of 28 April 2022, direction (ii): 6 hours from noticing the incident",
+                True,
+            )
+        if regime == "dpdp_board_detailed":
+            return (
+                aware_at + _datetime.timedelta(hours=BREACH_BOARD_DETAILED_HOURS),
+                "DPDP Rules 2025, Rule 7(2)(b): 72 hours, or longer if the Board allows on a written request"
+                + ("" if rule7 else " (Rule 7 is not in force until 13 May 2027)"),
+                rule7,
+            )
+        label = "Rule 7(2)(a)" if regime == "dpdp_board_initial" else "Rule 7(1)"
+        return (None, f"DPDP Rules 2025, {label}: without delay" + ("" if rule7 else " (Rule 7 is not in force until 13 May 2027)"), rule7)
+
+    def _breach_report_state(self, report: dict[str, Any], events: dict[str, dict[str, Any]], now: Any) -> dict[str, Any]:
+        state = (
+            "acknowledged" if "acknowledged" in events else "submitted" if "submitted" in events else "rejected" if "rejected" in events
+            else "approved" if "approved" in events else "prepared"
+        )
+        due = report["due_at"]
+        submitted = events.get("submitted")
+        overdue = bool(due is not None and submitted is None and "rejected" not in events and now > due)
+        late = bool(due is not None and submitted is not None and submitted["happened_at"] > due)
+        return {
+            "report_id": report["report_id"],
+            "regime": report["regime"],
+            "state": state,
+            "in_force": report["in_force"],
+            "due_at": due,
+            "due_basis": report["due_basis"],
+            "overdue": overdue,
+            "submitted_late": late,
+            "seconds_until_due": None if due is None or submitted is not None else (due - now).total_seconds(),
+            "content_sha256": report["content_sha256"],
+            "prepared_by": report["prepared_by"],
+            "prepared_at": report["prepared_at"],
+            "events": list(events.values()),
+        }
+
+    @auditable(
+        action="breach_incident_declared",
+        resource_type="breach_incident",
+        requires_session=True,
+        auditable=True,
+        resource_id_from_result=lambda result: str(result["incident_id"]) if isinstance(result, dict) else None,
+        details_builder=lambda params, result: {"incident_type": params.get("incident_type")},
+    )
+    @transactional
+    def declare_breach_incident(
+        self, session: Session, title: str, summary: str, incident_type: str, aware_at: Any, occurred_at: Optional[Any] = None
+    ) -> dict[str, Any]:
+        """Legal and Privacy or Administrator. Records that the organisation became aware of an incident, AT `aware_at` (timezone-aware, not in the
+        future): that moment starts the reporting clocks. This records a declaration; it does not decide that the event is a reportable incident
+        or a personal-data breach. Returns the incident and what is due, and when."""
+        self._require_any_role(session, self.BREACH_ROLES)
+        for label, value, limit in (("title", title, 200), ("summary", summary, 4000), ("incident_type", incident_type, 200)):
+            _bound_text(value, label, limit)
+            if not isinstance(value, str) or not value.strip():
+                raise BreachWorkflowError(f"{label} is required")
+        now = self._clock.now()
+        for label, value in (("aware_at", aware_at), ("occurred_at", occurred_at)):
+            if value is None and label == "occurred_at":
+                continue
+            if not isinstance(value, _datetime.datetime) or value.tzinfo is None:
+                raise BreachWorkflowError(f"{label} must be a timezone-aware date and time")
+            if value > now:
+                raise BreachWorkflowError(f"{label} cannot be in the future")
+        incident_id = uuid.uuid4()
+        self._execute(
+            "INSERT INTO breach_incidents (org_id, incident_id, title, summary, incident_type, occurred_at, aware_at, declared_by, declared_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (session.org_id, incident_id, title.strip(), summary.strip(), incident_type.strip(), occurred_at, aware_at, session.user_id, now),
+        )
+        deadlines = []
+        for regime in BREACH_REGIMES:
+            due, basis, in_force = self._breach_due(regime, aware_at)
+            deadlines.append({"regime": regime, "due_at": due, "due_basis": basis, "in_force": in_force})
+        return {"incident_id": incident_id, "aware_at": aware_at, "declared_at": now, "deadlines": deadlines}
+
+    @auditable(
+        action="breach_evidence_recorded",
+        resource_type="breach_incident",
+        requires_session=True,
+        auditable=True,
+        resource_id_param="incident_id",
+        denied_on=(NotFoundError,),
+    )
+    @transactional
+    def add_breach_evidence(self, session: Session, incident_id: uuid.UUID, description: str, sha256: str, location_ref: str) -> dict[str, Any]:
+        """Attach a piece of evidence BY HASH: the SHA-256 of a file the organisation holds, where it is kept, and what it is. The file itself is
+        never stored here, so this table cannot become a second copy of the incident's data."""
+        self._require_any_role(session, self.BREACH_ROLES)
+        self._breach_incident(session.org_id, incident_id)
+        for label, value, limit in (("description", description, 1000), ("location_ref", location_ref, 500)):
+            _bound_text(value, label, limit)
+            if not isinstance(value, str) or not value.strip():
+                raise BreachWorkflowError(f"{label} is required")
+        if not isinstance(sha256, str) or not _SHA256_HEX.match(sha256):
+            raise BreachWorkflowError("sha256 is 64 lower-case hexadecimal characters")
+        evidence_id, now = uuid.uuid4(), self._clock.now()
+        self._execute(
+            "INSERT INTO breach_evidence (org_id, evidence_id, incident_id, description, sha256, location_ref, recorded_by, recorded_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+            (session.org_id, evidence_id, incident_id, description.strip(), sha256, location_ref.strip(), session.user_id, now),
+        )
+        return {"evidence_id": evidence_id, "incident_id": incident_id, "recorded_at": now}
+
+    @auditable(
+        action="breach_affected_recorded",
+        resource_type="breach_incident",
+        requires_session=True,
+        auditable=True,
+        resource_id_param="incident_id",
+        denied_on=(NotFoundError,),
+        details_builder=lambda params, result: {"count": result.get("added") if isinstance(result, dict) else None},
+    )
+    @transactional
+    def record_breach_affected(self, session: Session, incident_id: uuid.UUID, patients: list[dict[str, Any]]) -> dict[str, Any]:
+        """Record which patients are affected, each as `confirmed` or `possible` (the two groups `scripts.compliance.breach_impact` produces). A
+        patient of another organisation is refused as a whole (nothing is recorded). Re-recording a patient changes nothing."""
+        self._require_any_role(session, self.BREACH_ROLES)
+        self._breach_incident(session.org_id, incident_id)
+        if not isinstance(patients, list) or not patients or len(patients) > BREACH_AFFECTED_MAX:
+            raise BreachWorkflowError(f"patients is a list of 1 to {BREACH_AFFECTED_MAX} entries")
+        entries: dict[uuid.UUID, str] = {}
+        for p in patients:
+            if not isinstance(p, dict) or p.get("basis") not in ("confirmed", "possible"):
+                raise BreachWorkflowError("each entry needs a patient_id and a basis of confirmed or possible")
+            try:
+                pid = p["patient_id"] if isinstance(p["patient_id"], uuid.UUID) else uuid.UUID(str(p["patient_id"]))
+            except (KeyError, ValueError):
+                raise BreachWorkflowError("each entry needs a valid patient_id") from None
+            if entries.get(pid) != "confirmed":
+                entries[pid] = p["basis"]
+        ids = list(entries)
+        found = {r[0] for r in self._query("SELECT patient_id FROM patients WHERE org_id = %s AND patient_id = ANY(%s)", (session.org_id, ids))}
+        if found != set(ids):
+            raise NotFoundError("One or more patients were not found in this organisation")
+        now, added = self._clock.now(), 0
+        for pid, basis in entries.items():
+            before = self._query_one(
+                "SELECT 1 FROM breach_affected_persons WHERE org_id = %s AND incident_id = %s AND patient_id = %s", (session.org_id, incident_id, pid)
+            )
+            if before is None:
+                self._execute(
+                    "INSERT INTO breach_affected_persons (org_id, incident_id, patient_id, basis, recorded_by, recorded_at) VALUES (%s,%s,%s,%s,%s,%s)",
+                    (session.org_id, incident_id, pid, basis, session.user_id, now),
+                )
+                added += 1
+        return {"incident_id": incident_id, "added": added, "already_recorded": len(entries) - added}
+
+    @auditable(
+        action="breach_report_prepared",
+        resource_type="breach_report",
+        requires_session=True,
+        auditable=True,
+        resource_id_from_result=lambda result: str(result["report_id"]) if isinstance(result, dict) else None,
+        details_builder=lambda params, result: {"incident_id": str(params.get("incident_id")), "regime": params.get("regime")},
+    )
+    @transactional
+    def prepare_breach_report(self, session: Session, incident_id: uuid.UUID, regime: str, content: dict[str, str]) -> dict[str, Any]:
+        """Prepare a report of one regime for approval. Every field the Rule names is required (the DPDP regimes take exactly those fields); the
+        CERT-In report needs the minimal set below and may carry further text fields, because the official form, not this table, governs it. The
+        content is frozen with its SHA-256. Do not put patient identifiers in a report: the affected people are recorded separately."""
+        self._require_any_role(session, self.BREACH_ROLES)
+        incident = self._breach_incident(session.org_id, incident_id)
+        if regime not in BREACH_REGIMES:
+            raise BreachWorkflowError(f"regime must be one of {', '.join(BREACH_REGIMES)}")
+        if not isinstance(content, dict) or len(content) > 40:
+            raise BreachWorkflowError("content is a mapping of at most 40 text fields")
+        for key, value in content.items():
+            if not isinstance(key, str) or not _BREACH_FIELD.match(key):
+                raise BreachWorkflowError("field names are short lower-case codes")
+            _bound_text(value, key, 4000)
+            if not isinstance(value, str):
+                raise BreachWorkflowError(f"{key} must be text")
+        required = BREACH_REQUIRED_FIELDS[regime]
+        missing = [f for f in required if not str(content.get(f, "")).strip()]
+        if missing:
+            raise BreachWorkflowError(f"missing {', '.join(missing)}")
+        if regime != "cert_in" and set(content) != set(required):
+            raise BreachWorkflowError(f"this regime takes exactly: {', '.join(required)}")
+        due, basis, in_force = self._breach_due(regime, incident["aware_at"])
+        canonical = json.dumps(content, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        report_id, now = uuid.uuid4(), self._clock.now()
+        self._execute(
+            "INSERT INTO breach_reports (org_id, report_id, incident_id, regime, content, content_sha256, due_at, due_basis, in_force, "
+            "  prepared_by, prepared_at) VALUES (%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s)",
+            (session.org_id, report_id, incident_id, regime, canonical, digest, due, basis, in_force, session.user_id, now),
+        )
+        return {"report_id": report_id, "incident_id": incident_id, "regime": regime, "state": "prepared", "content_sha256": digest,
+                "due_at": due, "due_basis": basis, "in_force": in_force}
+
+    @auditable(
+        action="breach_report_decided",
+        resource_type="breach_report",
+        requires_session=True,
+        auditable=True,
+        resource_id_param="report_id",
+        denied_on=(NotFoundError,),
+        details_builder=lambda params, result: {"decision": params.get("decision")},
+    )
+    @transactional
+    def decide_breach_report(self, session: Session, report_id: uuid.UUID, decision: str, note: str) -> dict[str, Any]:
+        """Approve or reject a prepared report. The person who prepared it cannot decide it, and it is decided once. Approving is permission to
+        submit it ELSEWHERE; the system submits nothing."""
+        self._require_any_role(session, self.BREACH_ROLES)
+        report = self._breach_report(session.org_id, report_id)
+        if decision not in ("approved", "rejected"):
+            raise BreachWorkflowError("decision is approved or rejected")
+        if report["prepared_by"] == session.user_id:
+            raise BreachWorkflowError("a report is decided by someone other than the person who prepared it")
+        events = self._breach_report_events(session.org_id, report_id)
+        if "approved" in events or "rejected" in events:
+            raise BreachWorkflowError("this report has already been decided")
+        return self._record_breach_event(session, report_id, decision, None, None, note)
+
+    def _record_breach_event(
+        self, session: Session, report_id: uuid.UUID, event: str, happened_at: Optional[Any], reference: Optional[str], note: str
+    ) -> dict[str, Any]:
+        _bound_text(note, "note", 2000)
+        _bound_text(reference, "reference", 200)
+        if not isinstance(note, str) or not note.strip():
+            raise BreachWorkflowError("note is required")
+        if reference is not None and not reference.strip():
+            raise BreachWorkflowError("reference cannot be blank")
+        now = self._clock.now()
+        happened = happened_at if happened_at is not None else now
+        if not isinstance(happened, _datetime.datetime) or happened.tzinfo is None:
+            raise BreachWorkflowError("the time must be timezone-aware")
+        if happened > now:
+            raise BreachWorkflowError("the time cannot be in the future")
+        event_id = uuid.uuid4()
+        self._execute(
+            "INSERT INTO breach_report_events (org_id, event_id, report_id, event, actor_id, recorded_at, happened_at, reference, note) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (session.org_id, event_id, report_id, event, session.user_id, now, happened, reference.strip() if reference else None, note.strip()),
+        )
+        return {"report_id": report_id, "event": event, "recorded_at": now, "happened_at": happened, "reference": reference}
+
+    @auditable(
+        action="breach_report_submission_recorded",
+        resource_type="breach_report",
+        requires_session=True,
+        auditable=True,
+        resource_id_param="report_id",
+        denied_on=(NotFoundError,),
+        details_builder=lambda params, result: {"submitted_late": result.get("submitted_late") if isinstance(result, dict) else None},
+    )
+    @transactional
+    def record_breach_report_submission(
+        self, session: Session, report_id: uuid.UUID, happened_at: Any, note: str, reference: Optional[str] = None
+    ) -> dict[str, Any]:
+        """Record that an APPROVED report was submitted, by a person, outside this system, at `happened_at`, with whatever reference they hold.
+        This system does not submit; the entry is a record of what a person did and says. Whether it was late is worked out against the due time."""
+        self._require_any_role(session, self.BREACH_ROLES)
+        report = self._breach_report(session.org_id, report_id)
+        events = self._breach_report_events(session.org_id, report_id)
+        if "approved" not in events:
+            raise BreachWorkflowError("only an approved report can be recorded as submitted")
+        if "submitted" in events:
+            raise BreachWorkflowError("this report has already been recorded as submitted")
+        out = self._record_breach_event(session, report_id, "submitted", happened_at, reference, note)
+        out["submitted_late"] = bool(report["due_at"] is not None and out["happened_at"] > report["due_at"])
+        return out
+
+    @auditable(
+        action="breach_report_acknowledgement_recorded",
+        resource_type="breach_report",
+        requires_session=True,
+        auditable=True,
+        resource_id_param="report_id",
+        denied_on=(NotFoundError,),
+    )
+    @transactional
+    def record_breach_report_acknowledgement(
+        self, session: Session, report_id: uuid.UUID, happened_at: Any, reference: str, note: str
+    ) -> dict[str, Any]:
+        """Record the receiving body's acknowledgement, with ITS reference (required), after a submission was recorded."""
+        self._require_any_role(session, self.BREACH_ROLES)
+        self._breach_report(session.org_id, report_id)
+        events = self._breach_report_events(session.org_id, report_id)
+        if "submitted" not in events:
+            raise BreachWorkflowError("an acknowledgement follows a recorded submission")
+        if "acknowledged" in events:
+            raise BreachWorkflowError("this report has already been recorded as acknowledged")
+        if not isinstance(reference, str) or not reference.strip():
+            raise BreachWorkflowError("the acknowledgement reference is required")
+        if isinstance(happened_at, _datetime.datetime) and happened_at < events["submitted"]["happened_at"]:
+            raise BreachWorkflowError("an acknowledgement cannot precede the submission")
+        return self._record_breach_event(session, report_id, "acknowledged", happened_at, reference, note)
+
+    @auditable(
+        action="breach_notice_delivery_recorded",
+        resource_type="breach_incident",
+        requires_session=True,
+        auditable=True,
+        resource_id_param="incident_id",
+        denied_on=(NotFoundError,),
+        details_builder=lambda params, result: {"outcome": params.get("outcome"), "channel": params.get("channel")},
+    )
+    @transactional
+    def record_breach_notice_delivery(
+        self, session: Session, incident_id: uuid.UUID, patient_id: uuid.UUID, outcome: str, channel: str, note: Optional[str] = None
+    ) -> dict[str, Any]:
+        """Record that the APPROVED notice reached (or could not reach) one affected patient, through `channel`. Needs an approved
+        principal-notice report for the incident and the patient to be recorded as affected. The system delivers nothing."""
+        self._require_any_role(session, self.BREACH_ROLES)
+        self._breach_incident(session.org_id, incident_id)
+        if outcome not in ("delivered", "could_not_deliver"):
+            raise BreachWorkflowError("outcome is delivered or could_not_deliver")
+        _bound_text(channel, "channel", 100)
+        _bound_text(note, "note", 1000)
+        if not isinstance(channel, str) or not channel.strip():
+            raise BreachWorkflowError("channel is required")
+        notice = self._query_one(
+            "SELECT r.report_id FROM breach_reports r JOIN breach_report_events e ON e.org_id = r.org_id AND e.report_id = r.report_id "
+            "AND e.event = 'approved' WHERE r.org_id = %s AND r.incident_id = %s AND r.regime = 'dpdp_principal_notice' "
+            "ORDER BY r.prepared_at DESC LIMIT 1",
+            (session.org_id, incident_id),
+        )
+        if notice is None:
+            raise BreachWorkflowError("the notice to affected people must be prepared and approved first")
+        if self._query_one(
+            "SELECT 1 FROM breach_affected_persons WHERE org_id = %s AND incident_id = %s AND patient_id = %s", (session.org_id, incident_id, patient_id)
+        ) is None:
+            raise NotFoundError("That patient is not recorded as affected by this incident")
+        if outcome == "delivered" and self._query_one(
+            "SELECT 1 FROM breach_notice_deliveries WHERE org_id = %s AND incident_id = %s AND patient_id = %s AND outcome = 'delivered'",
+            (session.org_id, incident_id, patient_id),
+        ):
+            raise BreachWorkflowError("this patient is already recorded as notified")
+        delivery_id, now = uuid.uuid4(), self._clock.now()
+        self._execute(
+            "INSERT INTO breach_notice_deliveries (org_id, delivery_id, incident_id, patient_id, report_id, outcome, channel, recorded_by, recorded_at, note) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (session.org_id, delivery_id, incident_id, patient_id, notice[0], outcome, channel.strip(), session.user_id, now, note),
+        )
+        return {"delivery_id": delivery_id, "incident_id": incident_id, "outcome": outcome, "recorded_at": now}
+
+    @auditable(
+        action="breach_incident_read",
+        resource_type="breach_incident",
+        requires_session=True,
+        resource_id_param="incident_id",
+        denied_on=(NotFoundError,),
+    )
+    def get_breach_incident(self, session: Session, incident_id: uuid.UUID) -> dict[str, Any]:
+        """The incident and where each obligation stands: for each regime, whether a report is prepared, approved, submitted or acknowledged, when it
+        is due, and whether it is overdue or was late. Counts of affected and notified people; never a name."""
+        self._require_any_role(session, self.BREACH_ROLES + ("Auditor",))
+        incident = self._breach_incident(session.org_id, incident_id)
+        now = self._clock.now()
+        reports = []
+        by_regime: dict[str, dict[str, Any]] = {}
+        for r in self._query(
+            "SELECT report_id FROM breach_reports WHERE org_id = %s AND incident_id = %s ORDER BY prepared_at, report_id", (session.org_id, incident_id)
+        ):
+            rep = self._breach_report(session.org_id, r[0])
+            st = self._breach_report_state(rep, self._breach_report_events(session.org_id, r[0]), now)
+            reports.append(st)
+            by_regime[rep["regime"]] = st
+        obligations = []
+        for regime in BREACH_REGIMES:
+            due, basis, in_force = self._breach_due(regime, incident["aware_at"])
+            current = by_regime.get(regime)
+            obligations.append(
+                {
+                    "regime": regime,
+                    "in_force": in_force,
+                    "due_at": due,
+                    "due_basis": basis,
+                    "state": current["state"] if current else "not_prepared",
+                    "overdue": current["overdue"] if current else bool(due is not None and now > due),
+                    "submitted_late": bool(current and current["submitted_late"]),
+                }
+            )
+        counts = {
+            b: n
+            for b, n in self._query(
+                "SELECT basis, count(*) FROM breach_affected_persons WHERE org_id = %s AND incident_id = %s GROUP BY basis", (session.org_id, incident_id)
+            )
+        }
+        delivered = self._query_one(
+            "SELECT count(*) FROM breach_notice_deliveries WHERE org_id = %s AND incident_id = %s AND outcome = 'delivered'", (session.org_id, incident_id)
+        )[0]
+        evidence = self._query(
+            "SELECT evidence_id, description, sha256, location_ref, recorded_by, recorded_at FROM breach_evidence WHERE org_id = %s AND incident_id = %s "
+            "ORDER BY recorded_at, evidence_id",
+            (session.org_id, incident_id),
+        )
+        return {
+            **incident,
+            "obligations": obligations,
+            "reports": reports,
+            "evidence": [
+                {"evidence_id": e[0], "description": e[1], "sha256": e[2], "location_ref": e[3], "recorded_by": e[4], "recorded_at": e[5]} for e in evidence
+            ],
+            "affected": {"confirmed": int(counts.get("confirmed", 0)), "possible": int(counts.get("possible", 0)), "notified": int(delivered)},
+        }
+
+    @auditable(
+        action="breach_incidents_read",
+        resource_type="breach_incident",
+        requires_session=True,
+        resource_id_from_result=lambda result: None,
+    )
+    def list_breach_incidents(self, session: Session) -> list[dict[str, Any]]:
+        """Every incident of the organisation, newest awareness first."""
+        self._require_any_role(session, self.BREACH_ROLES + ("Auditor",))
+        rows = self._query(
+            "SELECT incident_id, title, incident_type, aware_at, declared_at FROM breach_incidents WHERE org_id = %s ORDER BY aware_at DESC, incident_id",
+            (session.org_id,),
+        )
+        return [{"incident_id": r[0], "title": r[1], "incident_type": r[2], "aware_at": r[3], "declared_at": r[4]} for r in rows]
+
+    @auditable(
+        action="breach_notice_worklist_read",
+        resource_type="breach_incident",
+        requires_session=True,
+        resource_id_param="incident_id",
+        denied_on=(NotFoundError,),
+    )
+    def list_breach_notice_worklist(self, session: Session, incident_id: uuid.UUID) -> list[dict[str, Any]]:
+        """Affected patients not yet recorded as notified: identifiers and basis only, no name and no contact detail."""
+        self._require_any_role(session, self.BREACH_ROLES)
+        self._breach_incident(session.org_id, incident_id)
+        rows = self._query(
+            "SELECT a.patient_id, a.basis FROM breach_affected_persons a WHERE a.org_id = %s AND a.incident_id = %s AND NOT EXISTS ("
+            "  SELECT 1 FROM breach_notice_deliveries d WHERE d.org_id = a.org_id AND d.incident_id = a.incident_id AND d.patient_id = a.patient_id "
+            "  AND d.outcome = 'delivered') ORDER BY a.basis, a.patient_id",
+            (session.org_id, incident_id),
+        )
+        return [{"patient_id": r[0], "basis": r[1]} for r in rows]
+
     def _insert_dpr(
         self, org_id: uuid.UUID, patient_id: uuid.UUID, kind: str, details: str, channel: str, user_id: Optional[uuid.UUID]
     ) -> dict[str, Any]:
@@ -18700,7 +19362,7 @@ class DataAccess:
             raise NotFoundError(PATIENT_NOT_FOUND)
         request_id = uuid.uuid4()
         now = self._clock.now()
-        due_by = now + _datetime.timedelta(days=DATA_PRINCIPAL_REQUEST_DUE_DAYS)
+        due_by = now + _datetime.timedelta(days=self._request_periods(org_id)[kind]["due_days"])
         self._execute(
             "INSERT INTO data_principal_requests (org_id, request_id, patient_id, kind, channel, details, submitted_at, "
             "submitted_by_user, due_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
@@ -18755,6 +19417,439 @@ class DataAccess:
                 }
             )
         return out
+
+    # ── INDIA-READINESS / DPDP s.9, Rules 10-12: guardian authorisation for a child (migration 0029) ──
+    # The legal questions this raises (which verification methods are sufficient; whether the Fourth Schedule exemption applies) are NOT
+    # answered here: they are the organisation's policy, recorded as data (`guardian_consent_policy_versions`), failing closed by default.
+
+    GUARDIAN_VERIFIER_ROLES = ("Administrator", "Legal and Privacy")
+    GUARDIAN_READ_ROLES = ("Orderer", "Interpreter", "Approver", "Administrator", "Auditor", "Legal and Privacy")
+
+    def _guardian_policy(self, org_id: uuid.UUID) -> dict[str, Any]:
+        row = self._query_one(
+            "SELECT policy_id, mode, age_of_majority, verification_required, accepted_methods, require_separate_verifier, "
+            "       authorisation_valid_days, legal_basis_note, set_at "
+            "FROM guardian_consent_policy_versions WHERE org_id = %s ORDER BY set_at DESC, policy_id DESC LIMIT 1",
+            (org_id,),
+        )
+        if row is None:
+            policy = dict(GUARDIAN_DEFAULT_POLICY)
+            policy.update(accepted_methods=[], policy_id=None, set_at=None, is_default=True)
+            return policy
+        return {
+            "policy_id": row[0],
+            "mode": row[1],
+            "age_of_majority": int(row[2]),
+            "verification_required": bool(row[3]),
+            "accepted_methods": list(row[4] or []),
+            "require_separate_verifier": bool(row[5]),
+            "authorisation_valid_days": row[6],
+            "legal_basis_note": row[7],
+            "set_at": row[8],
+            "is_default": False,
+        }
+
+    @staticmethod
+    def _completed_years(dob: Any, on: Any) -> int:
+        on_date = on.date() if isinstance(on, _datetime.datetime) else on
+        return on_date.year - dob.year - ((on_date.month, on_date.day) < (dob.month, dob.day))
+
+    def _patient_is_minor(self, org_id: uuid.UUID, patient_id: uuid.UUID, on: Any, majority: int) -> bool:
+        row = self._query_one("SELECT dob FROM patients WHERE patient_id = %s AND org_id = %s", (patient_id, org_id))
+        if row is None:
+            raise NotFoundError(f"Patient {patient_id} not found")
+        return self._completed_years(row[0], on) < majority
+
+    @staticmethod
+    def _guardian_status(judged: Optional[str], withdrawn: bool, valid_until: Any, now: Any) -> str:
+        if withdrawn:
+            return "withdrawn"
+        if judged == "rejected":
+            return "rejected"
+        if valid_until is not None and valid_until <= now:
+            return "expired"
+        return "verified" if judged == "verified" else "pending"
+
+    def _authorisation_rows(self, org_id: uuid.UUID, patient_id: uuid.UUID, scope: Optional[str]) -> list[tuple]:
+        sql = (
+            "SELECT a.authorisation_id, a.guardian_id, a.scope, a.method, a.valid_until, a.recorded_by, a.recorded_at, "
+            "  (SELECT e.event FROM guardian_authorisation_events e WHERE e.org_id = a.org_id AND e.authorisation_id = a.authorisation_id "
+            "     AND e.event IN ('verified', 'rejected')) AS judged, "
+            "  EXISTS (SELECT 1 FROM guardian_authorisation_events e WHERE e.org_id = a.org_id AND e.authorisation_id = a.authorisation_id "
+            "     AND e.event = 'withdrawn') AS withdrawn "
+            "FROM guardian_authorisations a WHERE a.org_id = %s AND a.patient_id = %s"
+        )
+        params: list[Any] = [org_id, patient_id]
+        if scope is not None:
+            sql += " AND a.scope = %s"
+            params.append(scope)
+        return self._query(sql + " ORDER BY a.recorded_at DESC, a.authorisation_id", tuple(params))
+
+    def _valid_authorisation(
+        self, org_id: uuid.UUID, patient_id: uuid.UUID, scope: Optional[str], policy: dict[str, Any], now: Any
+    ) -> Optional[uuid.UUID]:
+        for row in self._authorisation_rows(org_id, patient_id, scope):
+            status_ = self._guardian_status(row[7], bool(row[8]), row[4], now)
+            if policy["verification_required"]:
+                if status_ == "verified" and row[3] in policy["accepted_methods"]:
+                    return row[0]
+            elif status_ in ("pending", "verified"):
+                return row[0]
+        return None
+
+    def _guardian_gate(self, org_id: uuid.UUID, patient_id: uuid.UUID, scope: Optional[str], now: Any) -> Optional[uuid.UUID]:
+        """The authorisation backing a minor's act, or None for an adult / a policy that does not require one. Raises
+        `GuardianConsentRequired` in `enforce` mode when a minor has no valid authorisation for `scope` (None = any scope)."""
+        policy = self._guardian_policy(org_id)
+        if policy["mode"] == "off" or not self._patient_is_minor(org_id, patient_id, now, policy["age_of_majority"]):
+            return None
+        valid = self._valid_authorisation(org_id, patient_id, scope, policy, now)
+        if valid is None and policy["mode"] == "enforce":
+            raise GuardianConsentRequired(
+                "This patient is under the age of majority. A guardian authorisation that is verified under this organisation's "
+                "policy, not withdrawn, not expired and covering this scope is required first."
+            )
+        return valid
+
+    @auditable(
+        action="guardian_policy_read",
+        resource_type="guardian_policy",
+        requires_session=True,
+        auditable=True,
+        resource_id_from_result=lambda result: str(result["policy_id"]) if isinstance(result, dict) and result.get("policy_id") else None,
+    )
+    def get_guardian_consent_policy(self, session: Session) -> dict[str, Any]:
+        """The organisation's CURRENT guardian-consent policy (the defaults, flagged `is_default`, until one is set)."""
+        self._require_any_role(session, self.GUARDIAN_READ_ROLES)
+        return self._guardian_policy(session.org_id)
+
+    @auditable(
+        action="guardian_policy_set",
+        resource_type="guardian_policy",
+        requires_session=True,
+        auditable=True,
+        resource_id_from_result=lambda result: str(result["policy_id"]) if isinstance(result, dict) else None,
+        details_builder=lambda params, result: {
+            "mode": params.get("mode"),
+            "age_of_majority": params.get("age_of_majority"),
+            "verification_required": params.get("verification_required"),
+            "accepted_methods": list(params.get("accepted_methods") or []),
+            "require_separate_verifier": params.get("require_separate_verifier"),
+            "authorisation_valid_days": params.get("authorisation_valid_days"),
+        },
+    )
+    @transactional
+    def set_guardian_consent_policy(
+        self,
+        session: Session,
+        mode: str,
+        age_of_majority: int,
+        verification_required: bool,
+        accepted_methods: Sequence[str],
+        require_separate_verifier: bool,
+        authorisation_valid_days: Optional[int],
+        legal_basis_note: str,
+    ) -> dict[str, Any]:
+        """Administrator only. Appends a new policy version (nothing is overwritten). Relaxing the default (any mode but `enforce`, no
+        verification, or the same person recording and verifying) REQUIRES a `legal_basis_note` saying on whose advice, so the reason is on the
+        record. This method decides nothing about what the law requires: it records what the organisation has decided."""
+        self._require_role(session, "Administrator")
+        if mode not in GUARDIAN_POLICY_MODES:
+            raise GuardianConsentError(f"mode must be one of {', '.join(GUARDIAN_POLICY_MODES)}")
+        if isinstance(age_of_majority, bool) or not isinstance(age_of_majority, int) or not 1 <= age_of_majority <= 25:
+            raise GuardianConsentError("age_of_majority must be a whole number from 1 to 25")
+        if not isinstance(verification_required, bool) or not isinstance(require_separate_verifier, bool):
+            raise GuardianConsentError("verification_required and require_separate_verifier must be true or false")
+        methods = list(accepted_methods)
+        if len(methods) > GUARDIAN_MAX_METHODS or len(set(methods)) != len(methods):
+            raise GuardianConsentError(f"accepted_methods must be at most {GUARDIAN_MAX_METHODS} distinct codes")
+        for code in methods:
+            if not isinstance(code, str) or not GUARDIAN_METHOD_PATTERN.match(code):
+                raise GuardianConsentError("each accepted method is a short lower-case code (letters, digits, underscore)")
+        if authorisation_valid_days is not None and (
+            isinstance(authorisation_valid_days, bool) or not isinstance(authorisation_valid_days, int) or not 1 <= authorisation_valid_days <= 3650
+        ):
+            raise GuardianConsentError("authorisation_valid_days must be empty or a whole number from 1 to 3650")
+        note = legal_basis_note if isinstance(legal_basis_note, str) else ""
+        _bound_text(note, "legal_basis_note", 2000)
+        relaxed = mode != "enforce" or not verification_required or not require_separate_verifier
+        if relaxed and not note.strip():
+            raise GuardianConsentError("Relaxing the default policy needs a legal_basis_note recording whose advice it follows.")
+        policy_id = uuid.uuid4()
+        self._execute(
+            "INSERT INTO guardian_consent_policy_versions (org_id, policy_id, mode, age_of_majority, verification_required, accepted_methods, "
+            "  require_separate_verifier, authorisation_valid_days, legal_basis_note, set_by, set_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (session.org_id, policy_id, mode, age_of_majority, verification_required, methods, require_separate_verifier,
+             authorisation_valid_days, note, session.user_id, self._clock.now()),
+        )  # fmt: skip
+        return self._guardian_policy(session.org_id)
+
+    @auditable(
+        action="guardian_recorded",
+        resource_type="guardian",
+        requires_session=True,
+        auditable=True,
+        resource_id_from_result=lambda result: str(result["guardian_id"]) if isinstance(result, dict) else None,
+        details_builder=lambda params, result: {"patient_id": str(params.get("patient_id")), "relationship": params.get("relationship")},
+    )
+    @transactional
+    def record_guardian(
+        self,
+        session: Session,
+        patient_id: uuid.UUID,
+        full_name: str,
+        relationship: str,
+        contact: Optional[str] = None,
+        identity_evidence_ref: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Orderer. Who the guardian is and how they relate to the patient. `identity_evidence_ref` is a REFERENCE to evidence the organisation
+        holds (a register number); never an identity number or a document. The audit row carries the relationship, never the name."""
+        self._require_role(session, "Orderer")
+        _bound_text(full_name, "full_name", 200)
+        if not isinstance(full_name, str) or not full_name.strip():
+            raise GuardianConsentError("the guardian's name is required")
+        if relationship not in GUARDIAN_RELATIONSHIPS:
+            raise GuardianConsentError(f"relationship must be one of {', '.join(GUARDIAN_RELATIONSHIPS)}")
+        for label, value in (("contact", contact), ("identity_evidence_ref", identity_evidence_ref)):
+            if value is not None:
+                _bound_text(value, label, 200)
+        if self._query_one("SELECT 1 FROM patients WHERE patient_id = %s AND org_id = %s", (patient_id, session.org_id)) is None:
+            raise NotFoundError(f"Patient {patient_id} not found")
+        guardian_id, now = uuid.uuid4(), self._clock.now()
+        self._execute(
+            "INSERT INTO guardians (org_id, guardian_id, patient_id, full_name, relationship, contact, identity_evidence_ref, recorded_by, "
+            "  recorded_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (session.org_id, guardian_id, patient_id, full_name.strip(), relationship, contact, identity_evidence_ref, session.user_id, now),
+        )
+        return {"guardian_id": guardian_id, "patient_id": patient_id, "relationship": relationship, "recorded_at": now}
+
+    @auditable(
+        action="guardian_authorisation_recorded",
+        resource_type="guardian_authorisation",
+        requires_session=True,
+        auditable=True,
+        resource_id_from_result=lambda result: str(result["authorisation_id"]) if isinstance(result, dict) else None,
+        details_builder=lambda params, result: {"patient_id": str(params.get("patient_id")), "scope": params.get("scope"), "method": params.get("method")},
+    )
+    @transactional
+    def record_guardian_authorisation(
+        self,
+        session: Session,
+        patient_id: uuid.UUID,
+        guardian_id: uuid.UUID,
+        scope: str,
+        method: str,
+        valid_until: Optional[Any] = None,
+    ) -> dict[str, Any]:
+        """Orderer. The guardian authorises consent for `scope`, put forward under verification `method`. It starts PENDING: nothing is
+        authorised until someone else verifies it (policy permitting). Under a policy that requires verification, `method` must be one of the
+        organisation's accepted methods. `valid_until` defaults to the policy's validity period, if it has one."""
+        self._require_role(session, "Orderer")
+        _bound_text(scope, "scope", SHORT_TEXT_MAX)
+        if not isinstance(scope, str) or not scope.strip():
+            raise GuardianConsentError("scope is required")
+        if not isinstance(method, str) or not GUARDIAN_METHOD_PATTERN.match(method):
+            raise GuardianConsentError("method is a short lower-case code (letters, digits, underscore)")
+        guardian = self._query_one(
+            "SELECT 1 FROM guardians WHERE guardian_id = %s AND patient_id = %s AND org_id = %s", (guardian_id, patient_id, session.org_id)
+        )
+        if guardian is None:
+            raise NotFoundError("Guardian not found for this patient")
+        policy = self._guardian_policy(session.org_id)
+        if policy["verification_required"] and method not in policy["accepted_methods"]:
+            raise GuardianConsentError(
+                "That method is not accepted by this organisation's guardian-consent policy (an Administrator lists the accepted methods)."
+            )
+        now = self._clock.now()
+        if valid_until is None and policy["authorisation_valid_days"]:
+            valid_until = now + _datetime.timedelta(days=int(policy["authorisation_valid_days"]))
+        if valid_until is not None and valid_until <= now:
+            raise GuardianConsentError("valid_until must be in the future")
+        authorisation_id = uuid.uuid4()
+        self._execute(
+            "INSERT INTO guardian_authorisations (org_id, authorisation_id, patient_id, guardian_id, scope, method, valid_until, recorded_by, "
+            "  recorded_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (session.org_id, authorisation_id, patient_id, guardian_id, scope, method, valid_until, session.user_id, now),
+        )
+        return {"authorisation_id": authorisation_id, "patient_id": patient_id, "status": "pending", "valid_until": valid_until}
+
+    def _authorisation_for_update(self, org_id: uuid.UUID, authorisation_id: uuid.UUID) -> tuple:
+        # No row lock: the request role holds no UPDATE on these append-only tables (a locking read would be refused), and the partial UNIQUE
+        # indexes on guardian_authorisation_events already make a second judgement or withdrawal of one authorisation impossible.
+        row = self._query_one(
+            "SELECT a.authorisation_id, a.patient_id, a.method, a.valid_until, a.recorded_by, "
+            "  (SELECT e.event FROM guardian_authorisation_events e WHERE e.org_id = a.org_id AND e.authorisation_id = a.authorisation_id "
+            "     AND e.event IN ('verified', 'rejected')), "
+            "  EXISTS (SELECT 1 FROM guardian_authorisation_events e WHERE e.org_id = a.org_id AND e.authorisation_id = a.authorisation_id "
+            "     AND e.event = 'withdrawn') "
+            "FROM guardian_authorisations a WHERE a.authorisation_id = %s AND a.org_id = %s",
+            (authorisation_id, org_id),
+        )
+        if row is None:
+            raise NotFoundError("Guardian authorisation not found")
+        return row
+
+    @auditable(
+        action="guardian_authorisation_judged",
+        resource_type="guardian_authorisation",
+        resource_id_param="authorisation_id",
+        requires_session=True,
+        auditable=True,
+        details_builder=lambda params, result: {"outcome": params.get("outcome")},
+    )
+    @transactional
+    def verify_guardian_authorisation(
+        self, session: Session, authorisation_id: uuid.UUID, outcome: str, verification_ref: Optional[str], note: str
+    ) -> dict[str, Any]:
+        """Administrator or Legal and Privacy. Record that the authorisation was `verified` (with a reference to the evidence the organisation
+        holds) or `rejected`, once. Under a policy that requires a separate verifier the recorder cannot verify their own authorisation. This
+        method does not say how verification is done; it records that a named person says it was done, and when."""
+        self._require_any_role(session, self.GUARDIAN_VERIFIER_ROLES)
+        if outcome not in ("verified", "rejected"):
+            raise GuardianConsentError("outcome must be verified or rejected")
+        _bound_text(note, "note", 2000)
+        if not isinstance(note, str) or not note.strip():
+            raise GuardianConsentError("a note is required")
+        if outcome == "verified":
+            _bound_text(verification_ref, "verification_ref", 200)
+            if not isinstance(verification_ref, str) or not verification_ref.strip():
+                raise GuardianConsentError("verification_ref (a reference to the evidence held) is required to verify")
+        elif verification_ref is not None:
+            raise GuardianConsentError("verification_ref applies to a verification only")
+        row = self._authorisation_for_update(session.org_id, authorisation_id)
+        policy = self._guardian_policy(session.org_id)
+        now = self._clock.now()
+        if row[5] is not None or row[6]:
+            raise GuardianConsentError("This authorisation has already been judged or withdrawn.")
+        if policy["require_separate_verifier"] and row[4] == session.user_id:
+            raise GuardianConsentError("An authorisation must be verified by a different person than the one who recorded it.")
+        if outcome == "verified" and policy["verification_required"] and row[2] not in policy["accepted_methods"]:
+            raise GuardianConsentError("The method this authorisation was put forward under is not accepted by the organisation's policy.")
+        self._execute(
+            "INSERT INTO guardian_authorisation_events (org_id, authorisation_id, event, actor_id, recorded_at, verification_ref, note) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+            (session.org_id, authorisation_id, outcome, session.user_id, now, verification_ref, note),
+        )
+        return {"authorisation_id": authorisation_id, "status": self._guardian_status(outcome, False, row[3], now)}
+
+    @auditable(
+        action="guardian_authorisation_withdrawn",
+        resource_type="guardian_authorisation",
+        resource_id_param="authorisation_id",
+        requires_session=True,
+        auditable=True,
+        details_builder=lambda params, result: {
+            "consents_withdrawn": result.get("consents_withdrawn") if isinstance(result, dict) else None
+        },
+    )
+    @transactional
+    def withdraw_guardian_authorisation(self, session: Session, authorisation_id: uuid.UUID, reason: str) -> dict[str, Any]:
+        """Orderer, Administrator or Legal and Privacy. The guardian withdraws, or the organisation ends, an authorisation. Every ACTIVE
+        consent that rests on it is withdrawn in the same transaction (the consents stay as history); work already done is not undone (what
+        withdrawal means for orders in flight is the open product ruling `withdraw_consent` documents)."""
+        self._require_any_role(session, ("Orderer", "Administrator", "Legal and Privacy"))
+        _bound_text(reason, "reason", 2000)
+        if not isinstance(reason, str) or not reason.strip():
+            raise GuardianConsentError("a reason is required")
+        row = self._authorisation_for_update(session.org_id, authorisation_id)
+        if row[6]:
+            raise GuardianConsentError("This authorisation has already been withdrawn.")
+        now = self._clock.now()
+        self._execute(
+            "INSERT INTO guardian_authorisation_events (org_id, authorisation_id, event, actor_id, recorded_at, verification_ref, note) "
+            "VALUES (%s,%s,'withdrawn',%s,%s,NULL,%s)",
+            (session.org_id, authorisation_id, session.user_id, now, reason),
+        )
+        withdrawn = self._query(
+            "UPDATE consents SET withdrawn_at = %s, withdrawn_by = %s WHERE org_id = %s AND authorised_by = %s AND withdrawn_at IS NULL "
+            "RETURNING consent_id",
+            (now, session.user_id, session.org_id, authorisation_id),
+        )
+        return {"authorisation_id": authorisation_id, "status": "withdrawn", "consents_withdrawn": len(withdrawn)}
+
+    @auditable(
+        action="guardian_authorisations_read",
+        resource_type="patient",
+        resource_id_param="patient_id",
+        requires_session=True,
+        auditable=True,
+        denied_on=(NotFoundError,),
+    )
+    @transactional
+    def list_guardian_authorisations(self, session: Session, patient_id: uuid.UUID) -> dict[str, Any]:
+        """The patient's guardians, authorisations (with derived status), their full event history and the consents each backs: the consent
+        history for a child."""
+        self._require_any_role(session, self.GUARDIAN_READ_ROLES)
+        policy = self._guardian_policy(session.org_id)
+        now = self._clock.now()
+        minor = self._patient_is_minor(session.org_id, patient_id, now, policy["age_of_majority"])
+        guardians = [
+            {"guardian_id": r[0], "full_name": r[1], "relationship": r[2], "contact": r[3], "identity_evidence_ref": r[4], "recorded_at": r[5]}
+            for r in self._query(
+                "SELECT guardian_id, full_name, relationship, contact, identity_evidence_ref, recorded_at FROM guardians "
+                "WHERE org_id = %s AND patient_id = %s ORDER BY recorded_at, guardian_id",
+                (session.org_id, patient_id),
+            )
+        ]
+        authorisations = []
+        for r in self._authorisation_rows(session.org_id, patient_id, None):
+            events = [
+                {"event": e[0], "actor_id": e[1], "recorded_at": e[2], "verification_ref": e[3], "note": e[4]}
+                for e in self._query(
+                    "SELECT event, actor_id, recorded_at, verification_ref, note FROM guardian_authorisation_events "
+                    "WHERE org_id = %s AND authorisation_id = %s ORDER BY recorded_at, event_id",
+                    (session.org_id, r[0]),
+                )
+            ]
+            consents = [
+                {"consent_id": c[0], "scope": c[1], "recorded_at": c[2], "withdrawn_at": c[3]}
+                for c in self._query(
+                    "SELECT consent_id, scope, recorded_at, withdrawn_at FROM consents WHERE org_id = %s AND authorised_by = %s "
+                    "ORDER BY recorded_at, consent_id",
+                    (session.org_id, r[0]),
+                )
+            ]
+            authorisations.append(
+                {
+                    "authorisation_id": r[0],
+                    "guardian_id": r[1],
+                    "scope": r[2],
+                    "method": r[3],
+                    "valid_until": r[4],
+                    "recorded_by": r[5],
+                    "recorded_at": r[6],
+                    "status": self._guardian_status(r[7], bool(r[8]), r[4], now),
+                    "events": events,
+                    "consents": consents,
+                }
+            )
+        return {
+            "patient_is_minor": minor,
+            "policy_mode": policy["mode"],
+            "age_of_majority": policy["age_of_majority"],
+            "guardians": guardians,
+            "authorisations": authorisations,
+        }
+
+    @auditable(
+        action="guardian_reconsent_due_read",
+        resource_type="consent",
+        requires_session=True,
+        auditable=True,
+        resource_id_from_result=lambda result: None,
+    )
+    def list_consents_needing_reconsent(self, session: Session) -> list[dict[str, Any]]:
+        """Active consents given by a guardian for a patient who has since reached the age of majority: the patient's own consent is due."""
+        self._require_any_role(session, self.GUARDIAN_READ_ROLES)
+        policy = self._guardian_policy(session.org_id)
+        today = self._clock.now().date()
+        rows = self._query(
+            "SELECT c.consent_id, c.patient_id, c.scope, c.authorised_by FROM consents c JOIN patients p ON p.org_id = c.org_id AND "
+            "p.patient_id = c.patient_id WHERE c.org_id = %s AND c.authorised_by IS NOT NULL AND c.withdrawn_at IS NULL AND c.superseded_by IS NULL "
+            "AND p.dob + make_interval(years => %s) <= %s ORDER BY c.recorded_at, c.consent_id",
+            (session.org_id, policy["age_of_majority"], today),
+        )
+        return [{"consent_id": r[0], "patient_id": r[1], "scope": r[2], "authorised_by": r[3]} for r in rows]
 
     @auditable(
         action="data_principal_request_recorded",

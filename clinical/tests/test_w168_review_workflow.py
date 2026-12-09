@@ -674,9 +674,26 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
         "/review/reports/{report_id}/render-gate": ("GET",),
         # INDIA-READINESS / DPDP (migration 0027): a staff member closes or acknowledges a Data Principal request.
         "/review/data-principal-requests/{request_id}/events": ("POST",),
+        # INDIA-READINESS (migration 0031): the breach incident ledger and the regulator-report workflow. Nothing here transmits anything: a
+        # person prepares a report, a different person decides it, and a person records that it was submitted elsewhere and later acknowledged.
+        "/review/breach-incidents/{incident_id}": ("GET",),
+        "/review/breach-incidents/{incident_id}/evidence": ("POST",),
+        "/review/breach-incidents/{incident_id}/affected": ("POST",),
+        "/review/breach-incidents/{incident_id}/notice-worklist": ("GET",),
+        "/review/breach-incidents/{incident_id}/notice-deliveries": ("POST",),
+        "/review/breach-incidents/{incident_id}/reports": ("POST",),
+        "/review/breach-reports/{report_id}/decision": ("POST",),
+        "/review/breach-reports/{report_id}/submission": ("POST",),
+        "/review/breach-reports/{report_id}/acknowledgement": ("POST",),
     }
     # A path served by TWO route entries (one per method). Listed apart so the one-entry-per-path rule above is not loosened for any other path.
-    DUAL_METHOD_PATHS = {"/review/data-principal-requests": (("GET",), ("POST",))}
+    DUAL_METHOD_PATHS = {
+        "/review/data-principal-requests": (("GET",), ("POST",)),
+        # INDIA-READINESS: the per-type request periods are read (GET) and a new version is set (PUT); the breach incidents are listed (GET)
+        # and declared (POST).
+        "/review/data-principal-request-periods": (("GET",), ("PUT",)),
+        "/review/breach-incidents": (("GET",), ("POST",)),
+    }
 
     def test_each_is_served_once_with_the_declared_method_and_the_staff_dependency(self):
         from clinical.app import app
@@ -712,7 +729,7 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
             )
         ]
         assert (
-            len(handlers) == 35
+            len(handlers) == 48
         )  # five writes and the three reads, plus the overnight-sprint routes (RPT-06/21/11/01, RPT-04, RPT-01) and RPT-13's audit read, plus the report-render gate and the three DPDP Data Principal request routes (migration 0027)
         for handler in handlers:
             calls = [

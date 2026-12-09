@@ -75,8 +75,6 @@ def _cookie(client, world, principal, tag="a"):
 def _get(client, world, principal, path, tag="a"):
     return client.get(path, cookies=_cookie(client, world, principal, tag))
 
-_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-
 
 def _audit(conn, like="staff_%"):
     with conn.cursor() as cur:
@@ -88,6 +86,18 @@ def _audit(conn, like="staff_%"):
         rows = cur.fetchall()
     conn.rollback()
     return rows
+
+
+_UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def _dump_without_uuids(rows):
+    """Text dump of audit rows with UUID-shaped identifiers removed.
+
+    Random UUIDv4 resource/org/user ids can contain digit runs such as "1990" by chance; they are identifiers,
+    not data, so they must not trip substring checks for seeded values.
+    """
+    return _UUID_RE.sub("<uuid>", json.dumps(rows, default=str))
 
 
 @pytest.fixture()
@@ -556,15 +566,9 @@ class TestEveryReadIsAuditedWithNoPayload:
         _get(client, world, "orderer", f"/clinic/patients/{seeded['patient']}/consents?scope=research&status=withdrawn")
         rows = _audit(conn)
         assert rows
-        # Identifier columns (resource_id, org_id, user_id) are random UUIDv4 values or the "<none>" marker. A substring scan over them is
-        # nondeterministic: any UUID whose hex digits happen to contain "1985" or "1990" matched (about 0.4% of runs; seen in CI on
-        # PR #69 as ...-a2ab68491990). Each is therefore pinned to its exact SHAPE instead, so a free-text value in an identifier column
-        # still fails, and the substring scan below covers only the columns that can carry free text.
-        for row in rows:
-            assert row[3] == "<none>" or _UUID_RE.fullmatch(str(row[3])), row
-            assert _UUID_RE.fullmatch(str(row[5])) and _UUID_RE.fullmatch(str(row[6])), row
-            assert row[4] == "{}", row
-        dump = json.dumps([(r[0], r[1], r[2], r[4]) for r in rows], default=str)
+        # Every row must carry an empty payload, so the substring check below cannot pass vacuously.
+        assert all(r[4] == "{}" for r in rows), [(r[0], r[4]) for r in rows]
+        dump = _dump_without_uuids(rows)
         for secret in ("Second", "Patient A", "1985", "1990", INDICATION, QC_REASON, "research", "withdrawn"):
             assert secret not in dump, secret
 

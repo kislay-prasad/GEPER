@@ -37,3 +37,6 @@ section 4** (read from the document, not copied), and checks the result against 
 ## Not done / not claimed
 No tabletop with Legal, the DPO or a hospital; no CERT-In Point of Contact is designated; no template was reviewed by counsel; nothing was
 sent. A real incident would need all of these. Decision list: doc 19 section 6.
+
+
+> **Update:** gaps G-1 and G-2 are closed by `scripts/compliance/breach_impact.py` (staff and all patient reads) and the audit-coverage census test (PR #68). The reporting workflow is the ledger of migration 0031 (doc 29).

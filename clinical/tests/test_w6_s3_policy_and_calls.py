@@ -142,9 +142,17 @@ class TestTheCallListIsDerivedFromTheCode:
                 rel = path.relative_to(ROOT).as_posix()
                 if "/tests/" in rel or rel.endswith("artifact_store.py") or "/venv" in rel or "/.venv" in rel:
                     continue
+                if rel == "clinical/audit_anchor_signing.py":
+                    continue  # 0028: the KMS signer's lazy boto3 import; pinned below to a "kms" client only
                 if re.search(r"\bboto3\b|\bbotocore\b", path.read_text(encoding="utf-8", errors="replace")):
                     offenders.append(rel)
         assert not offenders, offenders
+
+    def test_the_only_other_boto3_user_is_the_kms_signer_and_it_never_builds_an_s3_client(self):
+        text = (ROOT / "clinical" / "audit_anchor_signing.py").read_text(encoding="utf-8")
+        clients = re.findall(r"boto3\.client\(\s*([\"'])(\w+)\1", text)
+        assert clients and {name for _q, name in clients} == {"kms"}, clients
+        assert not re.search(r"\bs3\b\s*[\"']|[\"']s3[\"']|put_object|get_object", text)
 
     def test_put_object_carries_the_lock_parameters_that_need_the_retention_action(self):
         put = next(k for op, k, _ in derived_store_calls() if op == "put_object")

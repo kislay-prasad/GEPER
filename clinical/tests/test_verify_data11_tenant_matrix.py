@@ -113,6 +113,8 @@ def census_findings(conn) -> list[str]:
             expected["provision_insert"] = ({"clinical_app"}, "INSERT")
         if table in PLATFORM_POLICIES:
             expected[PLATFORM_POLICIES[table][0]] = ({"clinical_platform"}, "SELECT")
+        if table == "audit_log":  # MIGRATION 0028: the independent verifier's read of the audit rows (an audit reads every organisation); SELECT only
+            expected["audit_verifier_read"] = ({"clinical_audit_verifier"}, "SELECT")
         if set(policies) != set(expected):
             findings.append(f"{table}: policies {sorted(policies)} != expected {sorted(expected)}")
             continue
@@ -163,7 +165,8 @@ class TestTheCensus:
                 )
                 for role in rs
             }
-            assert named <= set(ALL_ROLES), (table, named)
+            # 0028: the NOLOGIN read-only verifier role has one policy on audit_log (audit_verifier_read); it is not a login role
+            assert named <= set(ALL_ROLES) | {"clinical_audit_verifier"}, (table, named)
             assert {WEB, WORKER, AUTH, RETENTION} <= named, (table, named)
 
     def test_negative_control_a_new_organisation_scoped_table_without_rls_fails_the_census(self, world):
@@ -207,7 +210,8 @@ class TestTheCensus:
         ]
         # MIGRATION 0024: the operator namespace has no organisation by design (an operator belongs to the platform, not to a hospital): three tables, each
         # exempt from organisation scoping with a written reason in data_access.TABLES_EXEMPT_FROM_ORG_SCOPING, reachable only by clinical_platform and the definer functions
-        assert names == ["platform_operator_backup_codes", "platform_operators", "platform_sessions", "schema_migrations"], names
+        # MIGRATION 0028: the three audit-anchor ledger tables describe the audit log as a whole and carry no organisation, user or content column
+        assert names == ["audit_anchor_batches", "audit_anchor_events", "audit_anchor_receipts", "platform_operator_backup_codes", "platform_operators", "platform_sessions", "schema_migrations"], names
         # and no view, materialised view or foreign table in public (a view runs with its owner's rights and would bypass RLS)
         assert (
             world.conn.execute(

@@ -7,7 +7,7 @@ All items were reproduced in this cycle on commit `29eac0c` (branch base) in a d
 |---|---|---|---|---|
 | QA-BUG-001 | Medium | 03 Patient | Date of birth in the future is accepted | Open — pinned by `xfail(strict)` test |
 | QA-BUG-002 | Medium | 03 Patient / 09 DB | No duplicate-patient detection | Open — pinned by `xfail(strict)` test |
-| QA-FINDING-003 | Medium–Low | 02 Security / 11 Audit | `audit_log` is not tamper-proof against the table owner | Open — pinned by `xfail(strict)` test |
+| QA-FINDING-003 (tracked as QA-BUG-003) | Medium–Low | 02 Security / 11 Audit | `audit_log` is not tamper-proof against the table owner | **PARTIALLY FIXED** — migration 0028 triggers + signed external anchoring built and tested; **not closed**: no real immutable store, signing key, or DBA/security review yet (`docs/AUDIT_LOG_INTEGRITY.md` §7) |
 | QA-BUG-010 | Medium | 05 QC / 08 Review | A failed-QC sample can be flipped back to passed with one plain call | Open |
 | QA-BUG-005 | Medium | 04 Pipeline | Protected C3 full-engine tests error (17) — fixture feeds sites-only VCF, sign-off refuses | Open — carried from repo's own report, reproduced |
 | QA-OBS-004 | Low | 11 Audit | Data-change audit rows have no source IP | Open (decision needed) |
@@ -41,7 +41,7 @@ All items were reproduced in this cycle on commit `29eac0c` (branch base) in a d
 **Actual:** both succeed. The five application roles (`clinical_web`, `_worker`, `_auth`, `_app`, `_retention`) are correctly denied UPDATE/DELETE/TRUNCATE — protection is grants-only (`TRIGGERS: []` on `audit_log`).
 **Impact:** a DBA or a compromised owner credential can erase evidence of access to genetic data.
 **Suggested fix:** `BEFORE UPDATE OR DELETE OR TRUNCATE` trigger that raises for everyone; optional per-row hash chain; ship rows to WORM storage.
-**Test:** `test_audit_log_is_tamper_proof_even_for_the_owner` (`xfail strict`).
+**Test:** `test_audit_log_is_tamper_proof_even_for_the_owner` (now a normal test: the trigger refuses the owner's ordinary UPDATE/DELETE). **Status: PARTIALLY FIXED.** A superuser can still disable the trigger; that is *detected* by `clinical/audit_anchor*.py` against external signed anchors, which exist only as tested code (`docs/AUDIT_LOG_INTEGRITY.md`).
 
 ## QA-BUG-005 · Protected C3 full-engine tests fail  *(Medium; carried)*
 **Steps:** py3.12 venv with CPU torch; `cd geper && pytest -c pytest.ini tests/test_c3_grch37_full_engine.py`.

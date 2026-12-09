@@ -739,7 +739,7 @@ def get_exceptions_for_order(
     except NotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Order not found",
+            detail=f"Order {order_id} not found",
         )
     except AuthorizationError:
         # AUTH-01: the role gate lives in the DAO and runs before any row is read, so this says nothing about the target.

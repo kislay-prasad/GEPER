@@ -89,6 +89,11 @@ STAFF_LIST_DEFAULT_LIMIT = 50
 STAFF_LIST_MAX_LIMIT = 200
 STAFF_LIST_MAX_OFFSET = 1_000_000_000  # AUTH-09: well inside bigint; beyond it a list is not being paged
 STAFF_PATIENT_NAME_MAX = 300  # AUTH-09
+# QA-BUG-001 (docs/qa/BUG_REPORT.md, approved requirement "reject `dob > today`"): a date of birth is never later than TODAY, where today is the
+# date of the service's injected clock (UTC); the system has no per-organisation timezone to read a local date from. The age bound below is
+# the report's "ideally also an upper age sanity bound": the longest verified human lifespan is 122 years, so a date more than 150 years back
+# is a data-entry slip (1099-05-04, 0001-01-01), never a patient. Both are refusals of impossible input, not clinical rules.
+PATIENT_MAX_AGE_YEARS = 150
 STAFF_FILTER_MAX = (
     200  # AUTH-09 follow-up: longest value any equality filter (state, priority, scope, status, owner) is given
 )
@@ -7267,6 +7272,19 @@ class DataAccess:
                 dob = _datetime.date.fromisoformat(dob)
             except ValueError:
                 raise ValueError(f"Date of birth must be an ISO-8601 date (YYYY-MM-DD), not {dob!r}")
+        # QA-BUG-001 (after the role gate and the format parse, like the other value checks): a future date of birth made a patient with
+        # a negative age on a clinical report. The clock is the injected one, so a test can pin "today".
+        if isinstance(dob, _datetime.datetime) or not isinstance(dob, _datetime.date):
+            raise ValueError("Date of birth must be a date (YYYY-MM-DD).")
+        _today = self._clock.now().date()
+        if dob > _today:
+            raise ValueError("Date of birth cannot be in the future.")
+        try:
+            _oldest = _today.replace(year=_today.year - PATIENT_MAX_AGE_YEARS)
+        except ValueError:  # today is 29 February and the cut-off year has none
+            _oldest = _today.replace(year=_today.year - PATIENT_MAX_AGE_YEARS, day=28)
+        if dob < _oldest:
+            raise ValueError(f"Date of birth cannot be more than {PATIENT_MAX_AGE_YEARS} years ago.")
 
         if sex not in ("M", "F", "O", "U"):
             raise ValueError(f"Sex must be one of M/F/O/U, not {sex!r}")

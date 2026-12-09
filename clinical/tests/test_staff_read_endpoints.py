@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 
 import pytest
 
@@ -73,6 +74,8 @@ def _cookie(client, world, principal, tag="a"):
 
 def _get(client, world, principal, path, tag="a"):
     return client.get(path, cookies=_cookie(client, world, principal, tag))
+
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 def _audit(conn, like="staff_%"):
@@ -551,7 +554,17 @@ class TestEveryReadIsAuditedWithNoPayload:
         _get(client, world, "orderer", f"/clinic/orders/{seeded['order']}")
         _get(client, world, "labtech", f"/lab/samples/{seeded['sample']}")
         _get(client, world, "orderer", f"/clinic/patients/{seeded['patient']}/consents?scope=research&status=withdrawn")
-        dump = json.dumps(_audit(conn), default=str)
+        rows = _audit(conn)
+        assert rows
+        # Identifier columns (resource_id, org_id, user_id) are random UUIDv4 values or the "<none>" marker. A substring scan over them is
+        # nondeterministic: any UUID whose hex digits happen to contain "1985" or "1990" matched (about 0.4% of runs; seen in CI on
+        # PR #69 as ...-a2ab68491990). Each is therefore pinned to its exact SHAPE instead, so a free-text value in an identifier column
+        # still fails, and the substring scan below covers only the columns that can carry free text.
+        for row in rows:
+            assert row[3] == "<none>" or _UUID_RE.fullmatch(str(row[3])), row
+            assert _UUID_RE.fullmatch(str(row[5])) and _UUID_RE.fullmatch(str(row[6])), row
+            assert row[4] == "{}", row
+        dump = json.dumps([(r[0], r[1], r[2], r[4]) for r in rows], default=str)
         for secret in ("Second", "Patient A", "1985", "1990", INDICATION, QC_REASON, "research", "withdrawn"):
             assert secret not in dump, secret
 

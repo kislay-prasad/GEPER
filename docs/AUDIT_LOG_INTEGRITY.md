@@ -48,6 +48,12 @@ second version); a different object under the batch's key is a **conflict** and 
 `UNIQUE (seq, store_id)`. Alerts (`anchor_lag`, `publish_backlog`, `late_rows_detected`, `table_behind_anchor`, `seal_busy`) are written to
 the event table, logged at ERROR and drive the exit code (`0` ok · `1` retry · `2` tampering · `3` missing/late · `4` configuration).
 
+**Hardening after the post-merge audit** (`clinical/tests/test_audit_anchor_service_gaps.py`): (1) `reattest` refuses, before signing anything, any
+ledger row that does not hash to its own `batch_digest`, so a doctored row is never given a fresh signature; (2) `run-loop` survives a dropped
+database connection (it reconnects next cycle, exits non-zero after `--max-consecutive-failures` consecutive failures, and ends cleanly on SIGTERM
+with the worst exit code seen); (3) an object already in the store is adopted only if its signature is confirmed (by the service's own key, or
+by a trust registry), otherwise it is a conflict and no receipt is recorded.
+
 ## 5. What the guarantee is
 
 1. A row sealed into a batch that was published to the external store **cannot be altered, deleted, inserted-around or reordered without

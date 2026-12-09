@@ -224,7 +224,26 @@ def pending_batches(conn: Any, store_id: str) -> List[core.Batch]:
         return [core.Batch.from_row(r) for r in cur.fetchall()]
 
 
-def _matching_existing(store: Any, key: str, batch: core.Batch, deployment_id: str, registry: Optional[signing.TrustRegistry]) -> Dict[str, Any]:
+def _signature_problem(parsed: Any, signer: Optional[signing.Signer], registry: Optional[signing.TrustRegistry]) -> Optional[str]:
+    """Why an object found in the store cannot be adopted as ours, or None when its signature is confirmed (GAP-3). FAIL CLOSED: with
+    neither a registry nor a signer able to check its own key, an existing object is NOT adopted -- recording a receipt for a signature
+    nobody checked would make the ledger vouch for it."""
+    if registry is not None:
+        return core.verify_anchor_signature(parsed, registry)
+    body = parsed.body
+    verify_own = getattr(signer, "verify_own", None)
+    if signer is None or verify_own is None:
+        return "signature_unchecked: no trust registry and the signer cannot check its own signatures"
+    if body["key_id"] != signer.key_id or body["algorithm"] != signer.algorithm:
+        return f"signature_unchecked: the object names key {body['key_id']!r}, not this service's key, and no trust registry was given"
+    if not verify_own(core.signing_message(body), parsed.signature):
+        return "signature_invalid: the stored signature does not verify under this service's key"
+    return None
+
+
+def _matching_existing(
+    store: Any, key: str, batch: core.Batch, deployment_id: str, registry: Optional[signing.TrustRegistry], signer: Optional[signing.Signer] = None
+) -> Dict[str, Any]:
     """Versions already stored under `key`: ({'adopt': (version_id, data) | None, 'conflict': [version ids]})."""
     adopt = None
     conflict: List[str] = []
@@ -244,7 +263,7 @@ def _matching_existing(store: Any, key: str, batch: core.Batch, deployment_id: s
             and b["range_digest"] == batch.range_digest and b["prev_batch_digest"] == batch.prev_batch_digest
             and b["batch_digest"] == batch.batch_digest and b["sealed_at_us"] == batch.sealed_at_us
         )
-        if not same or (registry is not None and core.verify_anchor_signature(parsed, registry)):
+        if not same or _signature_problem(parsed, signer, registry):
             conflict.append(version_id)
         elif adopt is None:
             adopt = (version_id, data, parsed)
@@ -264,7 +283,7 @@ def publish_batch(
     key = core.object_key(settings.deployment_id, batch.seq)
     if batch.recomputed_digest() != batch.batch_digest:
         raise RuntimeError(f"batch {batch.seq}: the ledger row does not hash to its own batch_digest; refusing to sign it")
-    existing = _matching_existing(store, key, batch, settings.deployment_id, registry)
+    existing = _matching_existing(store, key, batch, settings.deployment_id, registry, signer)
     if existing["conflict"]:
         record_event(conn, batch.seq, "publish_conflict", {"key": key, "versions": existing["conflict"][:10]})
         raise AnchorConflict(f"batch {batch.seq}: {key} already holds {len(existing['conflict'])} object version(s) that do not match this batch; refusing to write")
@@ -397,9 +416,20 @@ def reattest(conn: Any, settings: AnchorSettings, signer: signing.Signer, from_s
     object key (the store is versioned and locked, so the old version stays); the verifier accepts the version that verifies under a
     trusted key and reports a conflict if the two disagree about content. Returns how many were written."""
     count = 0
+    if from_seq < 1:
+        raise ValueError("--from-seq must be 1 or greater")
     with conn.cursor() as cur:
         cur.execute(f"SELECT {_BATCH_COLS} FROM public.audit_anchor_batches WHERE seq >= %s ORDER BY seq", (from_seq,))
         batches = [core.Batch.from_row(r) for r in cur.fetchall()]
+    # GAP-1: the same refusal publish_batch makes, applied to EVERY batch before ANY is signed, so a doctored ledger row is never given a
+    # fresh signature and a refusal leaves the store untouched (a partial re-attestation would be harder to reason about than none).
+    for batch in batches:
+        if batch.recomputed_digest() != batch.batch_digest:
+            try:
+                record_event(conn, batch.seq, "publish_failed", {"error": "ledger_row_digest_mismatch", "during": "reattest"})
+            except Exception:  # noqa: BLE001 - the refusal below is what matters
+                log.exception("audit anchor %s: could not record the refused re-attestation", batch.seq)
+            raise RuntimeError(f"batch {batch.seq}: the ledger row does not hash to its own batch_digest; refusing to re-sign it")
     for batch in batches:
         key = core.object_key(settings.deployment_id, batch.seq)  # the verifier requires this key
         body = core.anchor_body(batch, settings.deployment_id, signer.key_id, signer.algorithm, _dt.datetime.now(_dt.timezone.utc))
@@ -413,6 +443,63 @@ def reattest(conn: Any, settings: AnchorSettings, signer: signing.Signer, from_s
 # ─────────────────────────────────────────────────────────────────────────────
 # command line
 # ─────────────────────────────────────────────────────────────────────────────
+
+
+def run_loop(
+    settings: AnchorSettings,
+    signer: signing.Signer,
+    interval: int,
+    max_consecutive_failures: int = 10,
+    connect: Optional[Callable[[], Any]] = None,
+    sleep: Optional[Callable[[float], None]] = None,
+    stop: Optional[Callable[[], bool]] = None,
+    first_connection: Any = None,
+) -> int:
+    """The daemon loop (GAP-2). A database error in one cycle (a dropped connection, a failover, a restart) is logged, the connection is
+    discarded, and the next cycle reconnects after `interval` seconds -- the loop no longer dies on the first one. After
+    `max_consecutive_failures` cycles in a row the process exits EXIT_OPERATIONAL so a supervisor restarts it and the failure is visible
+    (0 means never give up). A `stop()` that returns True (SIGTERM) ends the loop after the current cycle and returns the worst exit code
+    seen. Store and signer failures are not caught here: run_cycle already returns them in `failures`. Anything else is a bug and propagates."""
+    import psycopg
+
+    connect = connect or (lambda: _connect("CLINICAL_AUDIT_ANCHOR_DSN"))
+    sleep = sleep or time.sleep
+    stop = stop or (lambda: False)
+    worst = EXIT_OK
+    failures_in_a_row = 0
+    conn = first_connection
+    try:
+        while not stop():
+            try:
+                if conn is None:
+                    conn = connect()
+                result = run_cycle(conn, settings, signer)
+                print(json.dumps(result, default=str), flush=True)
+                worst = max(worst, cycle_exit_code(result))
+                failures_in_a_row = 0
+            except (psycopg.Error, OSError) as exc:
+                failures_in_a_row += 1
+                worst = max(worst, EXIT_OPERATIONAL)
+                log.error("audit anchor: cycle failed (%s), %d in a row", type(exc).__name__, failures_in_a_row)
+                try:
+                    if conn is not None:
+                        conn.close()
+                except Exception:  # noqa: BLE001 - the connection is already unusable
+                    pass
+                conn = None
+                if max_consecutive_failures and failures_in_a_row >= max_consecutive_failures:
+                    log.error("audit anchor: giving up after %d consecutive failed cycles", failures_in_a_row)
+                    return EXIT_OPERATIONAL
+            if stop():
+                break
+            sleep(interval)
+    finally:
+        try:
+            if conn is not None:
+                conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+    return worst
 
 
 def _connect(dsn_env: str):
@@ -430,6 +517,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     sub.add_parser("run-once")
     loop = sub.add_parser("run-loop")
     loop.add_argument("--interval", type=int, default=60)
+    loop.add_argument("--max-consecutive-failures", type=int, default=10, help="exit non-zero after this many cycles in a row end in a database error (0 = never)")
     sub.add_parser("monitor")
     ver = sub.add_parser("verify")
     ver.add_argument("--trust", required=True, help="the trust registry file (public keys), pinned outside the database")
@@ -453,6 +541,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(report.as_dict(), indent=2, default=str))
             return report.exit_code
         settings = settings_from_environment()
+        if args.command == "run-loop":
+            import signal
+
+            stopping = {"now": False}
+
+            def _request_stop(_signum, _frame):  # SIGTERM / SIGINT: finish the current cycle, then exit with the worst code seen
+                stopping["now"] = True
+
+            signal.signal(signal.SIGTERM, _request_stop)
+            signal.signal(signal.SIGINT, _request_stop)
+            return run_loop(settings, signer_from_environment(), args.interval, args.max_consecutive_failures, stop=lambda: stopping["now"])
         with _connect("CLINICAL_AUDIT_ANCHOR_DSN") as conn:
             if args.command == "monitor":
                 status = read_status(conn)
@@ -467,12 +566,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 result = run_cycle(conn, settings, signer)
                 print(json.dumps(result, indent=2, default=str))
                 return cycle_exit_code(result)
-            worst = EXIT_OK
-            while True:
-                result = run_cycle(conn, settings, signer)
-                print(json.dumps(result, default=str), flush=True)
-                worst = max(worst, cycle_exit_code(result))
-                time.sleep(args.interval)
+            raise AssertionError(f"unhandled command {args.command}")  # pragma: no cover - argparse restricts the choices
     except AnchorConfigurationError as exc:
         print(f"configuration error: {exc}", file=sys.stderr)
         return EXIT_CONFIG

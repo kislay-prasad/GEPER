@@ -202,7 +202,6 @@ def test_patient_validation(env, make_client):
         assert r.status_code in (400, 422), (str(b)[:80], r.status_code, r.text[:100])
 
 
-@pytest.mark.xfail(strict=True, reason="QA-BUG-001: a date of birth in the future (2999-01-01) is accepted (201)")
 def test_future_date_of_birth_is_rejected(env, make_client):
     c = _orderer(env, make_client, Hospital(env))
     assert c.post("/clinic/patients", json={"name": "Future", "dob": "2999-01-01", "sex": "F"}).status_code in (

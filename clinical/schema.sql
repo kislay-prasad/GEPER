@@ -6651,4 +6651,4 @@ INSERT INTO schema_migrations (version, name, checksum) VALUES
     (23, 'application_cutover_legacy_role_retirement', 'c922d8f58f3554698e4abfb7abbdde7838d42aea513855ab9307ea0fb7b9e1fd'),
     (24, 'platform_operators_and_onboarding', '9b72fbb9ba80aebdc88f719213416b32c456965f58fd6a1885ba413ecb23d242'),
     (25, 'platform_credential_verifier_and_onboarding_audit', '162fb77c4de5474e92bf0e82751fe718756ea52f409c8e47a882b996b280c629'),
-    (26, 'genomic_result_documents', '795452c23eb5c17e8abf3d8839fd39c8a95e187711d0e643a394a8f13b1f8996');
+    (26, 'genomic_result_documents', '4a21e5742ef6785029598e85873456e6eb855e480f2004ec690a7bb8e0b7ccdb');

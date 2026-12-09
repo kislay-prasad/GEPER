@@ -115,8 +115,8 @@ class TestStructure:
         # route-class router `_token_router` that is merged into `router` (so `_token_router` joins the decorator names counted here). `PATCH /admin/organisation` is registered with `add_api_route` (a route class of its own), so the decorator census sees 95 and not 96: 94 decorated handlers + that one, which the route census above (`test_w132_structural_guards`) counts.
         # The route CLASS they use (`clinical/route_classes.py`) is a coroutine wrapper and therefore lives OUTSIDE every endpoint module.
         # 96 with INDIA-READINESS / DPDP s.11: `GET /portal/me/data-summary` (+1 on `portal_endpoints.py`), a plain function like the rest.
-        # 101 with the DPDP data-principal requests (migration 0026): +2 on `portal_endpoints.py`, +3 on `review_endpoints.py`.
-        assert count == 101, f"the census of route handlers changed: {count} (was 101)"
+        # 102: 101 with the DPDP data-principal requests (migration 0026) plus the report render gate (doc 07), +1 on `review_endpoints.py`.
+        assert count == 102, f"the census of route handlers changed: {count} (was 102)"
 
 
 class TestTheHandlerReallyRunsOffTheLoop:

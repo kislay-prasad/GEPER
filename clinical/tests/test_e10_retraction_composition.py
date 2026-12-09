@@ -397,6 +397,8 @@ EXPECTED_HELPER_CALLERS = {
     # ONLY a retracted report's original bytes.
     "get_final_report_artifact",
     "get_retracted_final_report_for_audit",
+    # India readiness (report-render gate): the gate that decides whether a report may be shown to a patient or a clinician composes retraction here.
+    "get_report_render_gate",
 }
 
 

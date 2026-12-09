@@ -670,6 +670,8 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
         "/review/reports/{report_id}/signoff-state": ("GET",),
         # RPT-13: the audit-only read of a retracted report's original artefact (Auditor, Administrator).
         "/review/reports/{report_id}/retracted-final-report/{kind}": ("GET",),
+        # INDIA-READINESS: the report-render gate (database-backed answer for what a report may render).
+        "/review/reports/{report_id}/render-gate": ("GET",),
         # INDIA-READINESS / DPDP (migration 0026): a staff member closes or acknowledges a Data Principal request.
         "/review/data-principal-requests/{request_id}/events": ("POST",),
     }
@@ -710,8 +712,8 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
             )
         ]
         assert (
-            len(handlers) == 34
-        )  # five writes and the three reads, plus the overnight-sprint routes (RPT-06/21/11/01, RPT-04, RPT-01) and RPT-13's audit read, plus the three DPDP Data Principal request routes (migration 0026)
+            len(handlers) == 35
+        )  # five writes and the three reads, plus the overnight-sprint routes (RPT-06/21/11/01, RPT-04, RPT-01) and RPT-13's audit read, plus the report-render gate and the three DPDP Data Principal request routes (migration 0026)
         for handler in handlers:
             calls = [
                 n

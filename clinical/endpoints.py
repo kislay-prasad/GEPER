@@ -699,10 +699,14 @@ def get_exceptions_for_order(
         )
 
     try:
-        # The order's existence is checked INSIDE the audited DAO read (NotFoundError -> a `denied` audit row in the caller's own
-        # organisation), so a probe for an absent or foreign order leaves a trace; INDIA-READINESS audit coverage.
-        # Get exceptions with event history
+        # Get exceptions with event history. The audited DAO read runs FIRST, so a probe for an absent or foreign order leaves an audit row in the
+        # caller's own organisation (INDIA-READINESS audit coverage); the existence check, which only decides 404 versus an empty list, follows it.
         exception_dtos = dao.get_exceptions_for_order(session, order_uuid)
+        if not exception_dtos and dao.get_order(session, order_uuid) is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Order {order_id} not found",
+            )
 
         # Convert DTOs to response models
         result = []

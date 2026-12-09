@@ -19134,11 +19134,17 @@ class DataAccess:
         if happened > now:
             raise BreachWorkflowError("the time cannot be in the future")
         event_id = uuid.uuid4()
-        self._execute(
-            "INSERT INTO breach_report_events (org_id, event_id, report_id, event, actor_id, recorded_at, happened_at, reference, note) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-            (session.org_id, event_id, report_id, event, session.user_id, now, happened, reference.strip() if reference else None, note.strip()),
-        )
+        try:
+            self._execute(
+                "INSERT INTO breach_report_events (org_id, event_id, report_id, event, actor_id, recorded_at, happened_at, reference, note) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (session.org_id, event_id, report_id, event, session.user_id, now, happened, reference.strip() if reference else None, note.strip()),
+            )
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) != "23505":
+                raise
+            # lost a race with another request that recorded the same once-only event first (the partial UNIQUE index let exactly one through)
+            raise BreachWorkflowError("this event has already been recorded for this report") from exc
         return {"report_id": report_id, "event": event, "recorded_at": now, "happened_at": happened, "reference": reference}
 
     @auditable(
@@ -19234,11 +19240,16 @@ class DataAccess:
         ):
             raise BreachWorkflowError("this patient is already recorded as notified")
         delivery_id, now = uuid.uuid4(), self._clock.now()
-        self._execute(
-            "INSERT INTO breach_notice_deliveries (org_id, delivery_id, incident_id, patient_id, report_id, outcome, channel, recorded_by, recorded_at, note) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-            (session.org_id, delivery_id, incident_id, patient_id, notice[0], outcome, channel.strip(), session.user_id, now, note),
-        )
+        try:
+            self._execute(
+                "INSERT INTO breach_notice_deliveries (org_id, delivery_id, incident_id, patient_id, report_id, outcome, channel, recorded_by, recorded_at, note) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (session.org_id, delivery_id, incident_id, patient_id, notice[0], outcome, channel.strip(), session.user_id, now, note),
+            )
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) != "23505":
+                raise
+            raise BreachWorkflowError("this patient is already recorded as notified") from exc
         return {"delivery_id": delivery_id, "incident_id": incident_id, "outcome": outcome, "recorded_at": now}
 
     @auditable(
@@ -19707,11 +19718,17 @@ class DataAccess:
             raise GuardianConsentError("An authorisation must be verified by a different person than the one who recorded it.")
         if outcome == "verified" and policy["verification_required"] and row[2] not in policy["accepted_methods"]:
             raise GuardianConsentError("The method this authorisation was put forward under is not accepted by the organisation's policy.")
-        self._execute(
-            "INSERT INTO guardian_authorisation_events (org_id, authorisation_id, event, actor_id, recorded_at, verification_ref, note) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s)",
-            (session.org_id, authorisation_id, outcome, session.user_id, now, verification_ref, note),
-        )
+        try:
+            self._execute(
+                "INSERT INTO guardian_authorisation_events (org_id, authorisation_id, event, actor_id, recorded_at, verification_ref, note) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                (session.org_id, authorisation_id, outcome, session.user_id, now, verification_ref, note),
+            )
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) != "23505":
+                raise
+            # lost a race with another request that judged it first (the partial UNIQUE index let exactly one through)
+            raise GuardianConsentError("This authorisation has already been judged or withdrawn.") from exc
         return {"authorisation_id": authorisation_id, "status": self._guardian_status(outcome, False, row[3], now)}
 
     @auditable(
@@ -19737,11 +19754,16 @@ class DataAccess:
         if row[6]:
             raise GuardianConsentError("This authorisation has already been withdrawn.")
         now = self._clock.now()
-        self._execute(
-            "INSERT INTO guardian_authorisation_events (org_id, authorisation_id, event, actor_id, recorded_at, verification_ref, note) "
-            "VALUES (%s,%s,'withdrawn',%s,%s,NULL,%s)",
-            (session.org_id, authorisation_id, session.user_id, now, reason),
-        )
+        try:
+            self._execute(
+                "INSERT INTO guardian_authorisation_events (org_id, authorisation_id, event, actor_id, recorded_at, verification_ref, note) "
+                "VALUES (%s,%s,'withdrawn',%s,%s,NULL,%s)",
+                (session.org_id, authorisation_id, session.user_id, now, reason),
+            )
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) != "23505":
+                raise
+            raise GuardianConsentError("This authorisation has already been withdrawn.") from exc
         withdrawn = self._query(
             "UPDATE consents SET withdrawn_at = %s, withdrawn_by = %s WHERE org_id = %s AND authorised_by = %s AND withdrawn_at IS NULL "
             "RETURNING consent_id",

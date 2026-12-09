@@ -374,3 +374,40 @@ class TestOverHttp:
         _user_with_role(dao, conn, world["a"], "orderer2@a.example", "Orderer")
         cookie = _staff_login(client, world["a"]["org_id"], "orderer2@a.example")
         assert client.get("/review/breach-incidents", cookies={STAFF_COOKIE: cookie}).status_code == 403
+
+
+class TestARaceOnTheLedgerIsAnOrdinaryRefusal:
+    """Two requests that both pass the application's checks and then both insert: the partial UNIQUE indexes let exactly one in, but the loser
+    used to surface as a raw database error (an HTTP 500). It must be the same refusal as the sequential case. The race is reproduced by
+    running the very INSERT the method issues once as the winner (under another id) and then as the loser."""
+
+    @staticmethod
+    def _race_on(monkeypatch, dao, table):
+        original = type(dao)._execute
+        state = {"raced": False}
+
+        def racing(self, sql, params=()):
+            if not state["raced"] and f"INSERT INTO {table} " in sql:
+                state["raced"] = True
+                winner = list(params)
+                winner[1] = uuid.uuid4()  # a different event_id / delivery_id: the winner's row
+                original(self, sql, tuple(winner))
+            return original(self, sql, params)
+
+        monkeypatch.setattr(type(dao), "_execute", racing)
+
+    def test_a_decision_that_lost_the_race(self, dao, world, legal, approver, monkeypatch):
+        report = _cert(dao, legal, _declare(dao, legal)["incident_id"])
+        self._race_on(monkeypatch, dao, "breach_report_events")
+        with pytest.raises(BreachWorkflowError, match="already"):
+            dao.decide_breach_report(approver, report["report_id"], "approved", "Reviewed.")
+
+    def test_a_delivery_that_lost_the_race(self, dao, world, legal, approver, monkeypatch):
+        a = world["a"]
+        incident = _declare(dao, legal)["incident_id"]
+        dao.record_breach_affected(legal, incident, [{"patient_id": a["first_patient"], "basis": "confirmed"}])
+        notice = dao.prepare_breach_report(legal, incident, "dpdp_principal_notice", dict.fromkeys(breach_notices.PRINCIPAL_FIELDS, "x"))
+        dao.decide_breach_report(approver, notice["report_id"], "approved", "Checked.")
+        self._race_on(monkeypatch, dao, "breach_notice_deliveries")
+        with pytest.raises(BreachWorkflowError, match="already"):
+            dao.record_breach_notice_delivery(legal, incident, a["first_patient"], "delivered", "post")

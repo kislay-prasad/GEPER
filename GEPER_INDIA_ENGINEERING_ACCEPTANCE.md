@@ -67,11 +67,30 @@ Passing locally (synthetic data, disposable PostgreSQL): all non-public routes r
 
 Local targeted runs, all on a disposable PostgreSQL, with the structural, migration, data11 and isolation suites re-run after the pin updates. Pins updated, none weakened or skipped: handler census 104 to 126, route census 118 to 140, staff-route probe list 97 to 118 (944 refusal probes), table census 44 to 55, migration ledger 27 to 30, composite-key exemptions for four event tables, DBA runbook rows. Known environment-only failure locally: `test_stab_data11_application_cutover::...::test_two_tenants_through_one_application_never_see_each_other` (also fails on a tree without these changes). The full clinical suite takes hours and is run by CI.
 
-CI on the pull requests (fill from the checks): see the PR pages. At the time this file was written #68 showed pip-audit, gitleaks, ruff, mypy, geper, kim_pipeline, shared and deployment checks green with the clinical PostgreSQL job still running; #70 was running. **A green result is not clinical or regulatory approval.**
+CI on the pull requests, read from the GitHub check runs on the current heads (not from local runs):
+
+| PR | Head | clinical PostgreSQL | geper | kim_pipeline | shared | ruff | mypy | pip-audit | deployment files | gitleaks |
+|---|---|---|---|---|---|---|---|---|---|---|
+| #68 audit and breach-impact | cdc7d79 | pass: 6986 passed, 1 skipped (two runs) | pass | pass | pass | pass | pass | pass | pass | **fail** |
+| #70 guardian, periods, breach workflow | 0577200 | pass: 7093 passed, 1 skipped (a second, duplicate run was cancelled) | pass | pass | pass | pass | pass | pass | pass | **fail** |
+| #71 this record | 6941a28 | pass: 7093 passed, 1 skipped (two runs) | pass | pass | pass | pass | pass | pass | pass | **fail** |
+
+The one skipped test is `test_w171_compose_and_secrets.py:755`, a documented local-only test that needs files owned by uid 0 and cannot run on the unprivileged CI runner. It is skipped by the repository's own rule, not by this work.
+
+How the clinical job got to green, so the history is not hidden: the first full run of #68 failed two tests (`test_get_exceptions_cross_org_read_blocked`, `test_a_denials_only_wrapper_cannot_be_given_a_success_declaration`), fixed at the cause in cdc7d79. The first full run of #70/#71 failed 18 tests and errored 244 setups, all caused by this work: the pre-cutover `clinical_app` role used by older test modules held no grants on the new tables, migration 0028's post-condition read a privilege-filtered catalogue view, an over-long or NUL reason on a guardian route returned 500, and several pinned censuses had not been updated. These were fixed at the cause in 0577200 (merged into #71 as 6941a28); no test was skipped, weakened or deleted. The passing counts above are the re-runs after those fixes.
+
+**Gitleaks fails on all three PRs and is not resolved.** Two findings, both in commit 6a1d812 on `claude/qa-bug-003-audit-log-anchoring` (PR #69), which none of these three branches contains. The CI job scans every ref (`gitleaks detect` defaults to all branches), so it finds that commit from any PR. Findings (fingerprints, no value printed):
+
+* `6a1d81217279754fdd1deb22621cc1e2a41d4ab3:clinical/tests/test_audit_anchor_config.py:private-key:160`
+* `6a1d81217279754fdd1deb22621cc1e2a41d4ab3:clinical/tests/test_audit_anchor_publish_verify.py:generic-api-key:380`
+
+Classified by structure: line 160 is a test that searches the repository for the PEM header text (the finding is the search string, not a key); line 380 is `key_id, algorithm = "key-1", ...`, a key identifier. The branch generates its test keys at run time and holds no PEM body in any added line. Both are synthetic. The branch tip (2600d04, later) already rewrites both lines, and gitleaks v8.30.1 run locally on that tip finds nothing; only the history of 6a1d812 is flagged. No allow-list entry was added and Gitleaks was not disabled. Resolving it needs an owner decision on #69 (rewrite that branch's history, or approve two exact allow-list entries); see the covering report.
+
+**A green result is not clinical or regulatory approval.**
 
 ## 10. Remaining code-level blockers
 
-* The full clinical PostgreSQL job on each PR must finish green before review (not yet confirmed at the time of writing).
+* Gitleaks is red on #68, #70 and #71 because of two synthetic-fixture findings in the history of another branch (#69); it needs the owner decision described in section 9 before any of the three can be called fully green.
 * A bound-role (`clinical_web`) end-to-end test of the guardian and breach flows.
 * A UI for the new staff and patient surfaces (the timelines are served by API; no front end was in scope).
 * A concurrent double-verify of one authorisation surfaces as a database unique violation rather than a friendly 409.

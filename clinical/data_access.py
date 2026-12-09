@@ -53,9 +53,10 @@ import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Protocol, Sequence
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Protocol, Sequence
 
 from clinical.retention import resolve_vcf_retention_days
+from clinical import genomic_results as _genomic_results
 from clinical import password_policy as _password_policy
 from clinical.password_policy import MAX_PASSWORD_BYTES, InvalidPasswordError
 
@@ -1197,6 +1198,24 @@ class CallSetConflictError(Exception):
     NOT an AuthorizationError or NotFoundError: `transactional` commits work done before those two, and a refused
     lifecycle act must roll back, not commit.
     """
+
+
+class GenomicResultDocumentError(ValueError):
+    """
+    record_genomic_result_documents (migration 0026): the batch of analysis-layer result documents cannot be stored AS GIVEN -- a
+    document fails the envelope or digest check (clinical/genomic_results.py), the documents disagree on the pipeline sample or run,
+    the sample is not the run's VCF sample, or a layer repeats. NOTHING of the batch is stored. `reasons` are machine codes only;
+    no document content is carried.
+    """
+
+    def __init__(self, message: str, reasons: Sequence[str]) -> None:
+        super().__init__(message)
+        self.reasons = tuple(reasons)
+
+
+class DuplicateGenomicResultError(GenomicResultDocumentError):
+    """record_genomic_result_documents: a document is byte-for-byte (same digest) the live document already stored for its run and
+    layer. Nothing of the batch is stored; a re-analysis that changes the document supersedes instead."""
 
 
 _TRANSIENT_CATEGORY = "transient_submission_failure"  # ExceptionCategory.TRANSIENT_SUBMISSION_FAILURE's value
@@ -8413,6 +8432,104 @@ class DataAccess:
             for r in rows
         ]
 
+    # ── Migration 0026: the clinician's read of analysis-layer result documents ──────────────────────────────────────────────
+    #
+    # The same trust model as `list_patient_genome_analyses`: role gate first (GENOME_READ_ROLES), then the patient must be THIS
+    # organisation's (every miss is one NotFoundError), then consent (Policy C): if any layer's order fails it, the whole read is
+    # refused with GenomeConsentWithheldError, never filtered. AUDITED as `genome_read` on the patient, no details. Only LIVE rows
+    # (nothing supersedes them) are returned. Every entry carries its validation state and `research_use_only`.
+
+    def _patient_genomic_result_rows(
+        self, session: Session, patient_id: uuid.UUID, analysis_type: Optional[str], with_document: bool
+    ) -> list[tuple]:
+        self._require_any_role(session, self.GENOME_READ_ROLES)
+        exists = self._query_one(
+            "SELECT 1 FROM patients WHERE patient_id = %s AND org_id = %s", (patient_id, session.org_id)
+        )
+        if exists is None:
+            raise NotFoundError(PATIENT_NOT_FOUND)
+        if analysis_type is not None and analysis_type not in _genomic_results.ANALYSIS_TYPES:
+            raise NotFoundError("Not found.")
+        rows = self._query(
+            "SELECT g.id, g.sequencing_run_id, g.analysis_type, g.section_state, g.validation_state, g.digest_sha256, "
+            "       g.created_at, g.supersedes_id, g.schema_version, "
+            + ("g.document, " if with_document else "NULL, ")
+            + self._CALLSET_CONSENT_OK_SQL
+            + " "
+            + self._PATIENT_RUN_CHAIN
+            + "JOIN genomic_result_documents g ON g.org_id = r.org_id AND g.sequencing_run_id = r.id "
+            "WHERE p.patient_id = %s AND p.org_id = %s "
+            "  AND (%s::text IS NULL OR g.analysis_type = %s::text) "
+            "  AND NOT EXISTS (SELECT 1 FROM genomic_result_documents n "
+            "                   WHERE n.org_id = g.org_id AND n.supersedes_id = g.id) "
+            "ORDER BY g.created_at, g.id",
+            (patient_id, session.org_id, analysis_type, analysis_type),
+        )
+        if any(not r[10] for r in rows):
+            raise GenomeConsentWithheldError(self.GENOME_CONSENT_WITHHELD)
+        return rows
+
+    @staticmethod
+    def _genomic_result_entry(r: tuple) -> dict[str, Any]:
+        return {
+            "id": r[0],
+            "sequencing_run_id": r[1],
+            "analysis_type": r[2],
+            "section_state": r[3],
+            "validation_state": r[4],
+            "research_use_only": _genomic_results.research_use_only(r[2], r[4]),
+            "digest_sha256": r[5].strip() if isinstance(r[5], str) else r[5],
+            "created_at": r[6],
+            "supersedes_id": r[7],
+            "schema_version": r[8],
+        }
+
+    @auditable(
+        action="genome_read",
+        resource_type="patient",
+        resource_id_param="patient_id",
+        resource_id_transform=str,
+    )
+    @transactional
+    def list_patient_genomic_results(self, session: Session, patient_id: uuid.UUID) -> list[dict[str, Any]]:
+        """
+        Staff read: the LIVE analysis-layer result of every sequencing run of a patient IN THE CALLER'S ORGANISATION -- layer,
+        section state, validation state, `research_use_only`, digest, creation time -- WITHOUT the documents. See the block comment
+        above for the gate, the consent rule and the audit.
+        """
+        return [self._genomic_result_entry(r) for r in self._patient_genomic_result_rows(session, patient_id, None, False)]
+
+    @auditable(
+        action="genome_read",
+        resource_type="patient",
+        resource_id_param="patient_id",
+        resource_id_transform=str,
+    )
+    @transactional
+    def get_patient_genomic_results(
+        self, session: Session, patient_id: uuid.UUID, analysis_type: str
+    ) -> list[dict[str, Any]]:
+        """
+        Staff read: the LIVE document of ONE analysis layer for each of the patient's sequencing runs that has one (most runs have
+        at most one; several runs give several entries, never merged). An unknown layer name is NotFoundError, after the role gate.
+
+        INTEGRITY ON READ: the stored document is re-checked with clinical/genomic_results.validate_document and its digest compared
+        with the row's. An entry that fails (`integrity_verified` False) carries NO document: a damaged record is withheld, not
+        shown, and the reason codes say why.
+        """
+        out = []
+        for r in self._patient_genomic_result_rows(session, patient_id, analysis_type, True):
+            entry = self._genomic_result_entry(r)
+            document = json.loads(r[9]) if isinstance(r[9], str) else r[9]
+            problems = _genomic_results.validate_document(document)
+            if not problems and document.get("digest_sha256") != entry["digest_sha256"]:
+                problems = ["digest_differs_from_stored_column"]
+            entry["integrity_verified"] = not problems
+            entry["integrity_problems"] = problems
+            entry["document"] = document if not problems else None
+            out.append(entry)
+        return out
+
     # ═════════════════════════════════════════════════════════════════════════
     # CNV / STRUCTURAL-VARIANT CALL SETS (migration 0010)
     #
@@ -12046,6 +12163,175 @@ class DataAccess:
             "vcf_id": vcf_id,
         }
 
+    # ── Migration 0026: analysis-layer result documents (`geper-genomic-result/1`) ──────────────────────────────────────────
+    #
+    # ONE IMMUTABLE ROW PER (organisation, sequencing run, analysis layer); a re-analysis inserts a row that SUPERSEDES the
+    # live one. Written by the pipeline worker's System principal only, right after record_pipeline_result created the run;
+    # read by clinicians (GENOME_READ_ROLES), never by a patient. See docs/engines/CLINICAL_GENOMIC_RESULT_STORAGE.md.
+
+    GENOMIC_RESULT_MAX_DOCUMENTS = len(_genomic_results.ANALYSIS_TYPES)
+
+    @auditable(
+        action="genomic_results_recorded",
+        resource_type="sequencing_run",
+        resource_id_param="sequencing_run_id",
+        resource_id_transform=str,
+        details_builder=lambda params, result: {
+            "analysis_types": [r["analysis_type"] for r in result["documents"]] if result else None,
+            "document_ids": [str(r["id"]) for r in result["documents"]] if result else None,
+            "superseded_ids": [str(r["supersedes_id"]) for r in result["documents"] if r["supersedes_id"]]
+            if result
+            else None,
+            "sample_binding": result["sample_binding"] if result else None,
+        },
+    )
+    @transactional
+    def record_genomic_result_documents(
+        self, session: Session, sequencing_run_id: uuid.UUID, documents: Sequence[Mapping[str, Any]]
+    ) -> dict[str, Any]:
+        """
+        Store a batch of analysis-layer result documents for ONE sequencing run of this organisation -- ALL OR NOTHING.
+
+        Gate: the System role only (the pipeline worker's principal), like record_pipeline_result.
+
+        Every document must pass clinical/genomic_results.validate_document (envelope, vocabularies, and the digest recomputed
+        over the canonical JSON). Then the BINDING to the clinical run:
+          * the run exists in THIS organisation (a foreign or unknown run is the same NotFoundError);
+          * every document of the batch names the same pipeline `sample_id` and the same pipeline `run_id` (one run, one sample);
+          * the documents' `sample_id` must be the run's platform sample UUID (D-02: the VCF's sample column IS that UUID;
+            "platform_sample_id" binding) or one of the VCF sample names the run's interpretation(s) recorded
+            (`run_document.vcf_samples`, written by the engine; "vcf_header" binding). Anything else is refused. The audit row
+            says which binding held;
+          * documents already stored for the run must name the same pipeline sample (a run never changes sample);
+          * each layer appears at most once in the batch.
+        For each layer, the document becomes the run's live document; if one is live already it is SUPERSEDED by the new row,
+        unless the two have the same digest, which is refused as a duplicate (DuplicateGenomicResultError). Any refusal stores
+        nothing of the batch (GenomicResultDocumentError; the transaction rolls back) and the attempt is audited as an error.
+
+        Returns {"documents": [{"id", "analysis_type", "supersedes_id", "digest_sha256"}, ...], "sample_binding": ...}.
+        """
+        self._require_role(session, "System")
+        if isinstance(documents, Mapping) or not isinstance(documents, Sequence) or isinstance(documents, (str, bytes)):
+            raise GenomicResultDocumentError("documents must be a list of documents", ["documents_not_a_list"])
+        docs = list(documents)
+        if not docs:
+            raise GenomicResultDocumentError("no documents to store", ["no_documents"])
+        if len(docs) > self.GENOMIC_RESULT_MAX_DOCUMENTS:
+            raise GenomicResultDocumentError("more documents than analysis layers", ["too_many_documents"])
+
+        reasons: list[str] = []
+        for index, doc in enumerate(docs):
+            reasons.extend(f"documents[{index}]:{r}" for r in _genomic_results.validate_document(doc))
+        if reasons:
+            raise GenomicResultDocumentError("a genomic result document failed validation; nothing was stored", reasons)
+        layers = [d["analysis_type"] for d in docs]
+        if len(set(layers)) != len(layers):
+            reasons.append("analysis_type_repeated_in_batch")
+        if len({d["sample_id"] for d in docs}) != 1:
+            reasons.append("documents_disagree_on_sample_id")
+        if len({d["run_id"] for d in docs}) != 1:
+            reasons.append("documents_disagree_on_run_id")
+        if reasons:
+            raise GenomicResultDocumentError("the documents do not describe one run of one sample; nothing was stored", reasons)
+        pipeline_sample_id = docs[0]["sample_id"]
+
+        run = self._query_one(
+            "SELECT id, sample_id FROM sequencing_runs WHERE org_id = %s AND id = %s", (session.org_id, sequencing_run_id)
+        )
+        if run is None:
+            raise NotFoundError(f"Sequencing run {sequencing_run_id} not found")
+        # One writer per run at a time: the live-document reads below and the inserts are serialised with any concurrent batch.
+        self._query_one(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"genomic_results:{session.org_id}:{sequencing_run_id}",)
+        )
+
+        vcf_samples: set[str] = set()
+        for (listed,) in self._query(
+            "SELECT i.run_document->'vcf_samples' FROM vcfs v "
+            "JOIN interpretations i ON i.org_id = v.org_id AND i.vcf_id = v.id "
+            "WHERE v.org_id = %s AND v.sequencing_run_id = %s",
+            (session.org_id, sequencing_run_id),
+        ):
+            listed = json.loads(listed) if isinstance(listed, str) else listed
+            if isinstance(listed, list):
+                vcf_samples.update(s for s in listed if isinstance(s, str))
+        if pipeline_sample_id == str(run[1]):
+            sample_binding = "platform_sample_id"
+        elif pipeline_sample_id in vcf_samples:
+            sample_binding = "vcf_header"
+        else:
+            raise GenomicResultDocumentError(
+                "the documents' sample is neither this run's sample nor a sample of this run's VCF; nothing was stored",
+                ["sample_id_not_bound_to_run"],
+            )
+
+        live = {
+            row[1]: row
+            for row in self._query(
+                "SELECT g.id, g.analysis_type, g.digest_sha256, g.pipeline_sample_id FROM genomic_result_documents g "
+                "WHERE g.org_id = %s AND g.sequencing_run_id = %s AND NOT EXISTS ("
+                "  SELECT 1 FROM genomic_result_documents n WHERE n.org_id = g.org_id AND n.supersedes_id = g.id)",
+                (session.org_id, sequencing_run_id),
+            )
+        }
+        if any(row[3] != pipeline_sample_id for row in live.values()):
+            raise GenomicResultDocumentError(
+                "documents already stored for this run name another sample; nothing was stored",
+                ["sample_id_differs_from_stored_documents"],
+            )
+        duplicates = [d["analysis_type"] for d in docs if d["analysis_type"] in live and live[d["analysis_type"]][2] == d["digest_sha256"]]
+        if duplicates:
+            raise DuplicateGenomicResultError(
+                "a document is already the live document of its layer for this run; nothing was stored",
+                [f"duplicate_of_stored_document:{t}" for t in sorted(duplicates)],
+            )
+
+        now = self._clock.now()
+        stored: list[dict[str, Any]] = []
+        for doc in docs:
+            columns = _genomic_results.envelope(doc)
+            row_id = uuid.uuid4()
+            supersedes_id = live[doc["analysis_type"]][0] if doc["analysis_type"] in live else None
+            try:
+                self._execute(
+                    "INSERT INTO genomic_result_documents (org_id, id, sequencing_run_id, analysis_type, schema_version, "
+                    "pipeline_sample_id, pipeline_run_id, section_state, validation_state, digest_sha256, document, "
+                    "supersedes_id, created_at, created_by) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    (
+                        session.org_id,
+                        row_id,
+                        sequencing_run_id,
+                        columns["analysis_type"],
+                        columns["schema_version"],
+                        columns["pipeline_sample_id"],
+                        columns["pipeline_run_id"],
+                        columns["section_state"],
+                        columns["validation_state"],
+                        columns["digest_sha256"],
+                        json.dumps(doc),
+                        supersedes_id,
+                        now,
+                        session.user_id,
+                    ),
+                )
+            except Exception as e:
+                if getattr(e, "sqlstate", None) in ("23505", "23514", "23503"):
+                    raise GenomicResultDocumentError(
+                        "the database refused a genomic result document; nothing was stored",
+                        [f"database_refused:{e.sqlstate}:{doc['analysis_type']}"],  # type: ignore[attr-defined]
+                    ) from e
+                raise
+            stored.append(
+                {
+                    "id": row_id,
+                    "analysis_type": doc["analysis_type"],
+                    "supersedes_id": supersedes_id,
+                    "digest_sha256": doc["digest_sha256"],
+                }
+            )
+        return {"documents": stored, "sample_binding": sample_binding}
+
     @auditable(
         action="retention_policy_set",
         resource_type="retention_policy",
@@ -15398,7 +15684,7 @@ class DataAccess:
             (session.org_id, report_id),
         )
 
-    def _compute_report_content_hash(self, session: Session, report_id: uuid.UUID) -> str:
+    def _compute_report_content_hash(self, session: Session, report_id: uuid.UUID, cutoff: Any = None) -> str:
         """
         Deterministic SHA-256 over exactly what an Approver reviewed: the
         interpretation's run_document AND the full set of reviewer_claims
@@ -15512,7 +15798,47 @@ class DataAccess:
         id) is a genuine total order: id alone can never tie.
         """
         run_document, claim_rows = self._load_report_hash_inputs(session, report_id)
+        layers = self._load_report_genomic_layers(session, report_id, cutoff)
+        if layers:
+            return self._report_hash_digest(run_document, claim_rows, _claim_timestamp_utc, genomic_layers=layers)
         return self._report_hash_digest(run_document, claim_rows, _claim_timestamp_utc)
+
+    # The analysis-layer documents (migration 0026) that were LIVE for the report's sequencing run at `cutoff`: created by then and
+    # not superseded by a document created by then. Reached through report -> interpretation -> vcf -> sequencing run, the same
+    # chain the patient surfaces use. Shared with clinical/maintenance.py so both recompute the seal from the same rows.
+    REPORT_GENOMIC_LAYERS_SQL = (
+        "SELECT g.analysis_type, g.document FROM reports r "
+        "JOIN interpretations i ON i.org_id = r.org_id AND i.id = r.interpretation_id "
+        "JOIN vcfs v ON v.org_id = i.org_id AND v.id = i.vcf_id "
+        "JOIN genomic_result_documents g ON g.org_id = v.org_id AND g.sequencing_run_id = v.sequencing_run_id "
+        "WHERE r.org_id = %s AND r.id = %s AND g.created_at <= %s "
+        "  AND NOT EXISTS (SELECT 1 FROM genomic_result_documents n "
+        "                   WHERE n.org_id = g.org_id AND n.supersedes_id = g.id AND n.created_at <= %s) "
+        "ORDER BY g.analysis_type, g.id"
+    )
+
+    @staticmethod
+    def _genomic_layer_entries(rows: Iterable[Any]) -> list[dict[str, str]]:
+        """The hashed form of the live layer documents: the layer and the digest RECOMPUTED from the stored document (never the
+        `digest_sha256` column, so an altered row cannot vouch for itself). Empty when the run has no layer documents."""
+        entries = []
+        for analysis_type, document in rows:
+            if isinstance(document, (str, bytes)):
+                document = json.loads(document)
+            entries.append({"analysis_type": analysis_type, "digest_sha256": _genomic_results.document_digest(document)})
+        return sorted(entries, key=lambda e: e["analysis_type"])
+
+    def _load_report_genomic_layers(self, session: Session, report_id: uuid.UUID, cutoff: Any) -> list[dict[str, str]]:
+        if cutoff is None:
+            return []
+        # The legacy `clinical_app` role holds nothing on this table (migration 0026): it cannot see layer documents, and a
+        # permission error would abort the approval transaction. The bound roles that store and display layers (clinical_web,
+        # clinical_worker) can read it; a deployment that approves as the legacy role never has layer documents stored.
+        readable = self._query_one("SELECT has_table_privilege(current_user, 'public.genomic_result_documents', 'SELECT')", ())
+        if not readable or not readable[0]:
+            return []
+        rows = self._query(self.REPORT_GENOMIC_LAYERS_SQL, (session.org_id, report_id, cutoff, cutoff))
+        return self._genomic_layer_entries((r[0], r[1]) for r in rows)
 
     def _load_report_hash_inputs(self, session: Session, report_id: uuid.UUID) -> tuple[Any, list]:
         """The CURRENT run_document and CURRENT reviewer_claims rows that the approval hash covers (read-only)."""
@@ -15536,7 +15862,12 @@ class DataAccess:
         return run_document, claim_rows
 
     @staticmethod
-    def _report_hash_digest(run_document: Any, claim_rows: Iterable[Any], render_timestamp: Any) -> str:
+    def _report_hash_digest(
+        run_document: Any,
+        claim_rows: Iterable[Any],
+        render_timestamp: Any,
+        genomic_layers: Optional[Sequence[Mapping[str, str]]] = None,
+    ) -> str:
         """
         SHA-256 over the canonical JSON of the run document and the claims. `render_timestamp` turns a claim's
         `timestamptz` into the text that enters the hash. The CANONICAL renderer is `_claim_timestamp_utc`; the
@@ -15560,7 +15891,11 @@ class DataAccess:
                 }
             )
 
-        payload = {"run_document": run_document, "reviewer_claims": claims}
+        payload: dict[str, Any] = {"run_document": run_document, "reviewer_claims": claims}
+        if genomic_layers:
+            # Only when the run HAS layer documents, so every hash made before layer documents existed (and every report whose run
+            # has none) is byte-for-byte what it always was.
+            payload["genomic_layers"] = [dict(entry) for entry in genomic_layers]
         serialized = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
         return hashlib.sha256(serialized).hexdigest()
 
@@ -15582,7 +15917,7 @@ class DataAccess:
         Raises NotFoundError / ValueError exactly as `verify_report_integrity` always has.
         """
         report = self._query_one(
-            "SELECT content_hash FROM reports WHERE id = %s AND org_id = %s",
+            "SELECT content_hash, approved_at FROM reports WHERE id = %s AND org_id = %s",
             (report_id, session.org_id),
         )
         if report is None:
@@ -15593,14 +15928,21 @@ class DataAccess:
             raise ValueError(f"Report {report_id} has not been approved and has no content_hash to verify against.")
 
         run_document, claim_rows = self._load_report_hash_inputs(session, report_id)
-        if self._report_hash_digest(run_document, claim_rows, _claim_timestamp_utc) == stored_hash:
+        layers = self._load_report_genomic_layers(session, report_id, report[1])
+        if layers:
+            digest = self._report_hash_digest(run_document, claim_rows, _claim_timestamp_utc, genomic_layers=layers)
+        else:
+            digest = self._report_hash_digest(run_document, claim_rows, _claim_timestamp_utc)
+        if digest == stored_hash:
             return "match", None
-        zone = self._legacy_zone_reproducing(run_document, claim_rows, stored_hash)
+        zone = self._legacy_zone_reproducing(run_document, claim_rows, stored_hash, layers)
         if zone is not None:
             return "match_legacy_zone", zone
         return "no_match", None
 
-    def _legacy_zone_reproducing(self, run_document: Any, claim_rows: list, stored_hash: str) -> Optional[str]:
+    def _legacy_zone_reproducing(
+        self, run_document: Any, claim_rows: list, stored_hash: str, genomic_layers: Optional[Sequence[Mapping[str, str]]] = None
+    ) -> Optional[str]:
         """The first IANA zone (alphabetical, so deterministic) in which the PREVIOUS algorithm reproduces `stored_hash`,
         or None. Zones that render every claim timestamp identically are tried once."""
         try:
@@ -15621,7 +15963,7 @@ class DataAccess:
             tried.add(rendering)
             if (
                 self._report_hash_digest(
-                    run_document, claim_rows, lambda ts, zone=zone: ts.astimezone(zone).isoformat()
+                    run_document, claim_rows, lambda ts, zone=zone: ts.astimezone(zone).isoformat(), genomic_layers=genomic_layers
                 )
                 == stored_hash
             ):
@@ -15727,9 +16069,9 @@ class DataAccess:
 
         self._require_report_consent_and_order_active(session, report_id)  # RPT-03
 
-        content_hash = self._compute_report_content_hash(session, report_id)
-
         now = self._clock.now()
+        content_hash = self._compute_report_content_hash(session, report_id, now)
+
         self._execute(
             "UPDATE reports SET state = %s, approver_id = %s, approved_at = %s, content_hash = %s "
             "WHERE id = %s AND org_id = %s",
@@ -17455,6 +17797,12 @@ class DataAccess:
         }
         if identity:
             payload["identity"] = identity
+        # The analysis-layer documents the approval seal covers (live at approved_at): printed in the full PDF, so the PDF and the
+        # seal describe the same set. The stored report seal was verified above, which includes these documents.
+        layer_rows = self._query(self.REPORT_GENOMIC_LAYERS_SQL, (session.org_id, report_id, approved_at, approved_at))
+        layer_documents = [json.loads(r[1]) if isinstance(r[1], (str, bytes)) else r[1] for r in layer_rows]
+        if layer_documents:
+            payload["genomic_layers"] = layer_documents
         rendered = final_report.render_final_report(payload)
 
         # D-07: OBJECT FIRST, ROW SECOND. Each file is written to the immutable store with a lock and then READ BACK BY VERSION ID

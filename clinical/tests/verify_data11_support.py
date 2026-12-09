@@ -161,6 +161,29 @@ _OVERRIDES: dict[str, dict[str, Any]] = {
         "created_by_user": lambda: uuid.uuid4(),
         "expires_at": lambda: datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=48),
     },
+    # MIGRATION 0026: a stored genomic result's columns must agree with its document (the `grd_document_envelope` CHECK). One self-consistent,
+    # not-tested layer; the digest is a well-formed placeholder (the database checks its shape and that the document carries it, not the hash).
+    "genomic_result_documents": {
+        "analysis_type": "rna",
+        "schema_version": "geper-genomic-result/1",
+        "pipeline_sample_id": "S1",
+        "pipeline_run_id": "R1",
+        "section_state": "not_tested",
+        "validation_state": "not_validated",
+        "digest_sha256": "a" * 64,
+        "document": json.dumps(
+            {
+                "schema_version": "geper-genomic-result/1",
+                "analysis_type": "rna",
+                "sample_id": "S1",
+                "run_id": "R1",
+                "performed": False,
+                "section_state": "not_tested",
+                "validation_status": {"validation_state": "not_validated"},
+                "digest_sha256": "a" * 64,
+            }
+        ),
+    },
     "call_set_events": {"actor_role": "Lab technician"},
     "report_legal_hold_events": {"event": "released"},
     "call_sets": {

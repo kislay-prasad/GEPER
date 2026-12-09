@@ -922,6 +922,11 @@ class TestThePatientSurfaceIsSixRoutesAndAcceptsNoPatientIdentifier:
             # behavioural halves in `test_genome_map_endpoints.py`.
             "/clinic/patients/{patient_id}/genome/map",
             "/clinic/patients/{patient_id}/genome/map/{name}",
+            # Migration 0026: the two read-only analysis-layer result routes, on the same property (staff session, role gate
+            # first, organisation from Session.org_id, audited as genome_read); behavioural halves in
+            # `test_genomic_result_storage.py::TestClinicianRoutes`.
+            "/clinic/patients/{patient_id}/genome/results",
+            "/clinic/patients/{patient_id}/genome/results/{analysis_type}",
             # Milestone 1. THE SIXTH, on the SAME property and nothing else: `GET /clinic/patients/{patient_id}` is a
             # READ-ONLY STAFF route behind `clinical.endpoints._get_session` (the loop below PROVES it). `read_patient`
             # gates on role first (Orderer, Interpreter, Approver), binds `org_id` from `Session.org_id` and never from

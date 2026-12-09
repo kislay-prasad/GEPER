@@ -594,6 +594,10 @@ class TestTheRouteCensus:
             # data-layer gate and audit. Still no patient route.
             ("/clinic/patients/{patient_id}/genome/map", ("GET",)),
             ("/clinic/patients/{patient_id}/genome/map/{name}", ("GET",)),
+            # Migration 0026: the stored analysis-layer result documents. Two more read-only staff GETs on the same
+            # module, same dependency, role gate first (GENOME_READ_ROLES), audited as genome_read. No patient route.
+            ("/clinic/patients/{patient_id}/genome/results", ("GET",)),
+            ("/clinic/patients/{patient_id}/genome/results/{analysis_type}", ("GET",)),
             # Stage 2 (test catalogue and order stage). The card the w157 and
             # w162 notes above describe -- "who may define a test panel" -- was
             # ruled: the Administrator manages a per-organisation catalogue
@@ -769,7 +773,8 @@ class TestTheRouteCensus:
         # RPT-13 (+1): the audit-only read of a retracted report's original artefact.
         # 107 with HOSPITAL ONBOARDING (migration 0024, WP4): four token routes and nine Administrator routes (EXPECTED above names each).
         # 109 with ONB-53 (option C): `GET` and `PUT /admin/organisation/retention-policy`.
-        assert len(census) == 109, census
+        # 111 with MIGRATION 0026: `GET /clinic/patients/{patient_id}/genome/results` and `.../results/{analysis_type}`.
+        assert len(census) == 111, census
         assert all(path and path.startswith("/") for path, _ in census), census
         assert all(methods for _, methods in census), census
 

@@ -146,6 +146,8 @@ def _value(ty: str) -> Any:
         return json.dumps({})
     if ty == "bytea":
         return uuid.uuid4().bytes * 2
+    if ty == "text[]":
+        return "{}"  # MIGRATION 0028: guardian_consent_policy_versions.accepted_methods (an empty list: fail closed)
     raise AssertionError(f"verify_data11_support cannot synthesise a value of type {ty}: extend _value()")
 
 
@@ -186,6 +188,15 @@ _OVERRIDES: dict[str, dict[str, Any]] = {
     },
     # MIGRATION 0027: a request is due AFTER it is submitted and within 90 days; the catalogue-derived seeding gives every timestamp column the same literal
     "data_principal_requests": {"due_by": "2026-09-01T12:00:00+00"},
+    # MIGRATIONS 0028-0030 (INDIA COMPLIANCE ENGINEERING): rows whose CHECKs relate several columns, or fix a value's shape
+    "guardian_authorisation_events": {"event": "withdrawn"},
+    "data_principal_request_period_versions": {"due_days": 30},
+    "guardian_consent_policy_versions": {"mode": "enforce", "age_of_majority": 18},
+    "breach_evidence": {"sha256": "a" * 64},
+    "breach_reports": {"regime": "cert_in", "content": json.dumps({"incident_type": "t"}), "content_sha256": "a" * 64},
+    "breach_report_events": {"event": "approved"},
+    "breach_affected_persons": {"basis": "confirmed"},
+    "breach_notice_deliveries": {"outcome": "delivered"},
     "call_set_events": {"actor_role": "Lab technician"},
     "report_legal_hold_events": {"event": "released"},
     "call_sets": {

@@ -675,11 +675,12 @@ class TestReadinessCannotReportHealthyForTheWrongGeneration:
                 cur.execute("RESET ROLE")
             connection.rollback()
 
-        assert app_via_catalog == 48, (
+        assert app_via_catalog == 59, (
             app_via_catalog
         )  # (46 with MIGRATION 0026's `genomic_result_documents`) 34 + the six tables migrations 0014-0016, 0018 and 0019 grant to clinical_app + 0020's report_legal_hold_events (= 41) + MIGRATION 0024's four tables
         # (`staff_invitations`, `platform_operators`, `platform_operator_backup_codes`, `platform_sessions`): the catalogue census counts every table, whatever the role may touch
         # + MIGRATION 0027's two tables (`data_principal_requests`, `data_principal_request_events`) (= 47)
+        # + MIGRATIONS 0028-0030 (INDIA COMPLIANCE ENGINEERING): four guardian-consent tables, the request-period versions and six breach-ledger tables (= 59)
         # DATA-11 cutover, MEASURED 2026-11-28: this is the change the docstring above anticipated. The request role holds NO privilege
         # on `sessions`, `patient_sessions` or `totp_backup_codes` (by design), so information_schema hides exactly those three from it and
         # the pg_catalog rule is now LOAD-BEARING: migration 0022's own post-condition used information_schema and made /readyz report

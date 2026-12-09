@@ -1042,12 +1042,24 @@ ORGANISATIONS_OPERATOR_ONLY = frozenset(
 )
 
 
+INDIA_ENGINEERING_TABLES = frozenset(
+    {
+        "guardian_consent_policy_versions", "guardians", "guardian_authorisations", "guardian_authorisation_events",
+        "data_principal_request_period_versions",
+        "breach_incidents", "breach_evidence", "breach_reports", "breach_report_events", "breach_affected_persons", "breach_notice_deliveries",
+    }
+)  # fmt: skip
+
+
 class TestEveryOrganisationScopedTable:
     def test_the_census_is_the_forty_tables_and_the_data_is_not_trivial(self, conn, world):
         tables = org_scoped_tables(conn)
         # MIGRATION 0024 (hospital onboarding): 40 -> 41 organisation-scoped tables; the new one is `staff_invitations` (the test name keeps its history)
         # MIGRATION 0026 (genomic result documents) and 0027 (DPDP Data Principal requests): 41 -> 44; the new ones are `genomic_result_documents`, `data_principal_requests` and `data_principal_request_events`
-        assert len(tables) == 44 and {"staff_invitations", "genomic_result_documents", "data_principal_requests", "data_principal_request_events"} <= set(tables), tables
+        # MIGRATIONS 0028-0030 (India compliance engineering): 44 -> 55; guardian consent (4: guardian_consent_policy_versions, guardians, guardian_authorisations,
+        # guardian_authorisation_events), request periods (1: data_principal_request_period_versions) and the breach ledger (6: breach_incidents, breach_evidence,
+        # breach_reports, breach_report_events, breach_affected_persons, breach_notice_deliveries)
+        assert len(tables) == 55 and {"staff_invitations", "genomic_result_documents", "data_principal_requests", "data_principal_request_events", *INDIA_ENGINEERING_TABLES} <= set(tables), tables
         with_b = [
             t
             for t in tables
@@ -1086,7 +1098,8 @@ class TestEveryOrganisationScopedTable:
             assert seen_b == 0, f"{role} bound to A sees B's rows of {table}"
         # 44 tables - the 3 credential tables closed to both roles (- `staff_invitations` for the worker, which holds no privilege on it: 0024)
         # (`genomic_result_documents`, MIGRATION 0026, and the two DPDP request tables, MIGRATION 0027, are read by both roles)
-        assert readable == (41 if role == "web" else 40)
+        # + the 11 India-engineering tables of MIGRATIONS 0028-0030, read by both roles
+        assert readable == (52 if role == "web" else 51)
 
     @pytest.mark.parametrize("role", ["web", "worker"])
     def test_bound_to_a_no_table_accepts_an_update_a_delete_or_an_insert_for_b(
@@ -1839,6 +1852,8 @@ class TestTheNewRolesHoldWhatTheLegacyRoleHeld:
                 continue  # MIGRATION 0026: a NEW table (not in the snapshot): both roles read it; only the worker inserts, column by column
             if relname in ("data_principal_requests", "data_principal_request_events") and attname is None and privilege in ("SELECT", "INSERT"):
                 continue  # MIGRATION 0026: two NEW tables (not in the snapshot): the request and background roles read and insert, and may never UPDATE or DELETE
+            if relname in INDIA_ENGINEERING_TABLES and attname is None and privilege in ("SELECT", "INSERT"):
+                continue  # MIGRATIONS 0028-0030: eleven NEW append-only tables: read and insert, never UPDATE or DELETE
             if relname == "patient_logins" and attname is not None and attname != "auth_verified_at" and privilege == "UPDATE":
                 continue  # V1 finding: the column-level replacement for the table-wide UPDATE (the mark is excluded: it IS an extra if present)
             extra.add((relname, attname, privilege))

@@ -56,6 +56,8 @@ _PATIENT_OF = {
     "JOIN samples s ON s.org_id = r.org_id AND s.sample_id = r.sample_id JOIN orders o ON o.org_id = s.org_id AND o.order_id = s.order_id "
     "WHERE p.org_id = %(o)s AND p.id = %(i)s",
     "data_principal_request": "SELECT patient_id FROM data_principal_requests WHERE org_id = %(o)s AND request_id = %(i)s",
+    "guardian": "SELECT patient_id FROM guardians WHERE org_id = %(o)s AND guardian_id = %(i)s",
+    "guardian_authorisation": "SELECT patient_id FROM guardian_authorisations WHERE org_id = %(o)s AND authorisation_id = %(i)s",
     "patient_login": "SELECT patient_id FROM patient_logins WHERE org_id = %(o)s AND patient_login_id = %(i)s",
 }
 # Resource types naming ONE staff account.
@@ -63,8 +65,10 @@ _STAFF = {"user", "role_assignment", "staff_invitation"}
 # Resource types that are not about a person at all (configuration, catalogue, service state): they widen nothing.
 _NO_PERSON = {
     "organisation", "retention_policy", "test", "database", "caller_approval", "session", "totp", "role", "none", "submission",
-    "fastq_set", "notification", "retraction_notification", "retraction", "legal_hold", "patient_session",
+    "fastq_set", "notification", "retraction_notification", "retraction", "legal_hold", "patient_session", "guardian_policy", "breach_incident", "breach_report",
 }  # fmt: skip
+# breach_incident / breach_report: the incident ledger. Its notice worklist lists patient IDENTIFIERS (no name, no contact, no clinical data) to a
+# Legal and Privacy account that is itself recording who was affected; it is not a read of a patient's record.
 # Resource types whose read, with no specific id, returns MANY people (a list, a worklist, a trail of identifiers).
 _BULK_PATIENT = {
     "patient", "order", "sample", "consent", "report", "interpretation", "interpretations", "exception", "data_principal_request",

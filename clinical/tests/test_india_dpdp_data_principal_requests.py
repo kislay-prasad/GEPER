@@ -74,12 +74,16 @@ def _audit(conn, org_id, action):
 
 
 class TestThePatientRecordsARequest:
-    def test_a_request_is_recorded_for_the_sessions_own_patient_with_a_90_day_due_date(self, dao, world):
+    def test_a_request_is_recorded_for_the_sessions_own_patient_and_a_grievance_is_due_within_the_90_day_ceiling(self, dao, world):
+        # CHANGED by migration 0029: 90 days (Rule 14(3)) is the CEILING FOR GRIEVANCES and the default for them; it is no longer applied to
+        # every kind. The other kinds take their own period (clinical/tests/test_india_request_deadlines.py).
         org = world["a"]
-        created = dao.submit_my_data_principal_request(_patient(dao, org), "correction", "My date of birth is wrong.")
+        created = dao.submit_my_data_principal_request(_patient(dao, org), "grievance", "The report was late.")
         assert created["patient_id"] == org["first_patient"]
         assert created["channel"] == "portal" and created["status"] == "submitted"
         assert created["due_by"] - created["submitted_at"] == dt.timedelta(days=DATA_PRINCIPAL_REQUEST_DUE_DAYS)
+        correction = dao.submit_my_data_principal_request(_patient(dao, org), "correction", "My date of birth is wrong.")
+        assert correction["due_by"] - correction["submitted_at"] < dt.timedelta(days=DATA_PRINCIPAL_REQUEST_DUE_DAYS)
 
     @pytest.mark.parametrize("kind,details", [("deletion", "x"), ("grievance", ""), ("grievance", "   "), ("grievance", "x" * 4001)])
     def test_an_unknown_kind_or_an_empty_or_oversized_description_is_refused(self, dao, world, kind, details):
@@ -202,10 +206,10 @@ class TestTheDatabaseHoldsTheLine:
                 cur.execute("SELECT has_table_privilege(%s, %s, %s)", (role, table, privilege))
                 assert cur.fetchone()[0] is False, f"{role} holds {privilege} on {table}"
 
-    def test_a_due_date_beyond_90_days_is_refused_by_the_database(self, conn, world):
+    def test_a_grievance_due_date_beyond_90_days_is_refused_by_the_database(self, conn, world):
         org = world["a"]
         conn.rollback()
-        with conn.cursor() as cur, pytest.raises(Exception, match="due_within_90_days"):
+        with conn.cursor() as cur, pytest.raises(Exception, match="due_window"):
             cur.execute(
                 "INSERT INTO data_principal_requests (org_id, patient_id, kind, channel, details, submitted_at, due_by) "
                 "VALUES (%s, %s, 'grievance', 'portal', 'x', now(), now() + interval '91 days')",

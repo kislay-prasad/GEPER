@@ -286,6 +286,28 @@ AUTHENTICATED_STAFF_ROUTES = (
     ("GET", "/review/data-principal-requests", None),
     ("POST", "/review/data-principal-requests", {"patient_id": _UNKNOWN_UUID, "kind": "grievance", "details": "w139"}),
     ("POST", f"/review/data-principal-requests/{_UNKNOWN_UUID}/events", {"event": "acknowledged", "note": "w139"}),
+    # INDIA COMPLIANCE ENGINEERING (migrations 0028-0030): guardian consent, request periods and the breach ledger. Each is behind `_get_session`.
+    ("GET", "/clinic/guardian-consent-policy", None),
+    ("PUT", "/clinic/guardian-consent-policy", {"mode": "record_only", "age_of_majority": 18, "verification_required": False, "accepted_methods": [], "require_separate_verifier": False, "authorisation_valid_days": None, "legal_basis_note": "w139"}),
+    ("POST", f"/clinic/patients/{_UNKNOWN_UUID}/guardians", {"full_name": "w139", "relationship": "mother"}),
+    ("POST", f"/clinic/patients/{_UNKNOWN_UUID}/guardian-authorisations", {"guardian_id": _UNKNOWN_UUID, "scope": "w139", "method": "w139"}),
+    ("GET", f"/clinic/patients/{_UNKNOWN_UUID}/guardian-authorisations", None),
+    ("POST", f"/clinic/guardian-authorisations/{_UNKNOWN_UUID}/verification", {"outcome": "verified", "verification_ref": "w139", "note": "w139"}),
+    ("POST", f"/clinic/guardian-authorisations/{_UNKNOWN_UUID}/withdrawal", {"reason": "w139"}),
+    ("GET", "/clinic/guardian-reconsent-due", None),
+    ("GET", "/review/data-principal-request-periods", None),
+    ("PUT", "/review/data-principal-request-periods", {"kind": "access", "due_days": 30, "basis_note": "w139"}),
+    ("GET", "/review/breach-incidents", None),
+    ("POST", "/review/breach-incidents", {"title": "w139", "summary": "w139", "incident_type": "w139", "aware_at": "2020-01-01T00:00:00+00:00"}),
+    ("GET", f"/review/breach-incidents/{_UNKNOWN_UUID}", None),
+    ("POST", f"/review/breach-incidents/{_UNKNOWN_UUID}/evidence", {"description": "w139", "sha256": "0" * 64, "location_ref": "w139"}),
+    ("POST", f"/review/breach-incidents/{_UNKNOWN_UUID}/affected", {"patients": [{"patient_id": _UNKNOWN_UUID, "basis": "confirmed"}]}),
+    ("GET", f"/review/breach-incidents/{_UNKNOWN_UUID}/notice-worklist", None),
+    ("POST", f"/review/breach-incidents/{_UNKNOWN_UUID}/notice-deliveries", {"patient_id": _UNKNOWN_UUID, "outcome": "delivered", "channel": "w139"}),
+    ("POST", f"/review/breach-incidents/{_UNKNOWN_UUID}/reports", {"regime": "cert_in", "content": {"incident_type": "w139", "description": "w139", "contact": "w139"}}),
+    ("POST", f"/review/breach-reports/{_UNKNOWN_UUID}/decision", {"decision": "approved", "note": "w139"}),
+    ("POST", f"/review/breach-reports/{_UNKNOWN_UUID}/submission", {"happened_at": "2020-01-01T00:00:00+00:00", "note": "w139"}),
+    ("POST", f"/review/breach-reports/{_UNKNOWN_UUID}/acknowledgement", {"happened_at": "2020-01-01T00:00:00+00:00", "reference": "w139", "note": "w139"}),
     ("GET", "/review/retraction-reviews", None),
     ("GET", f"/review/retractions/{_UNKNOWN_UUID}/review-history", None),
     ("POST", f"/review/retractions/{_UNKNOWN_UUID}/review-assignment", {"assignee_id": _UNKNOWN_UUID}),
@@ -1795,7 +1817,8 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 89 (HOSPITAL ONBOARDING, migration 0024, WP4): the nine invitation / directory / activity / profile / identity probes above.
         # 91 (ONB-53, option C): `GET` and `PUT /admin/organisation/retention-policy`.
         # 97: 93 with MIGRATION 0026 (the two analysis-layer result routes) plus the report render gate and the three DPDP list, record and event routes (MIGRATION 0027).
-        assert len(AUTHENTICATED_STAFF_ROUTES) == 97, "a staff route left the list without being probed"
+        # 118: 97 + 21 STAFF routes of INDIA COMPLIANCE ENGINEERING (the 22nd, GET /portal/me/request-timelines, is a patient route).
+        assert len(AUTHENTICATED_STAFF_ROUTES) == 118, "a staff route left the list without being probed"
         assert any(path.startswith("/auth/logout") for _, path, _ in AUTHENTICATED_STAFF_ROUTES), (
             "the logout route left the list -- it is the entire reason this class exists"
         )
@@ -1829,7 +1852,8 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 712 with HOSPITAL ONBOARDING's nine staff probes (89 x 8; extended, never loosened).
         # 728 with ONB-53 (option C): the two retention-policy probes (91 x 8).
         # 776 (97 x 8): the analysis-layer result routes, the report-render gate probe and the three Data Principal request routes.
-        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 776, observed
+        # 944 (118 x 8): the 21 staff routes of INDIA COMPLIANCE ENGINEERING (guardian consent, request periods, breach ledger).
+        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 944, observed
         assert len(set(observed.values())) == 1, {k: (s, b[:120]) for k, (s, b) in observed.items()}
         assert set(observed.values()) == {THE_REFUSAL}, observed
 

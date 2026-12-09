@@ -34,3 +34,6 @@ and counsel's answer on what verification is sufficient and which Fourth Schedul
 ## 4. Interim control for pilots
 Clinics record the guardian's consent in their own signed paper or electronic form and attach it to the record; GEPER does not claim to
 verify it. A pilot with minors should not start before counsel signs the wording (doc 21 template M).
+
+
+> **Update (migration 0028, doc 29):** the gap verified above is now implemented as configurable, fail-closed guardian-consent records and gates. No verification method is chosen or endorsed by the code; the organisation and counsel set it.

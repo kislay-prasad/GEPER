@@ -934,6 +934,11 @@ class TestThePatientSurfaceIsSixRoutesAndAcceptsNoPatientIdentifier:
             # not exist. (`GET /clinic/patients/{patient_id}/consents` shares the path already exempted above.)
             # Behavioural halves: `test_staff_read_endpoints.py::TestOrganisationIsolation` and `::TestTheRoleMatrix`.
             "/clinic/patients/{patient_id}",
+            # INDIA COMPLIANCE ENGINEERING (migration 0028): guardian consent. Three STAFF routes behind `clinical.endpoints._get_session` (the loop below
+            # PROVES it): record a guardian, and record / list the guardian authorisations of one patient. The organisation is bound from `Session.org_id`;
+            # a patient of another organisation is answered as not found; each is audited. Behavioural halves: `test_india_guardian_consent.py`.
+            "/clinic/patients/{patient_id}/guardians",
+            "/clinic/patients/{patient_id}/guardian-authorisations",
             # AUTH-14. THE SEVENTH AND EIGHTH, on the SAME property and nothing else: `POST /admin/patient-logins/{id}/password`
             # and `.../unlock` are STAFF routes behind `clinical.endpoints._get_session` (the loop below PROVES it). They name a
             # CREDENTIAL, as `.../disabled` above does, resolve it inside `Session.org_id`, and answer another organisation's
@@ -1005,6 +1010,8 @@ class TestThePatientSurfaceIsSixRoutesAndAcceptsNoPatientIdentifier:
             "/portal/me/data-summary",
             # INDIA-READINESS / DPDP ss.12-14 (migration 0027): the patient's OWN requests (GET lists, POST records). No identifier.
             "/portal/me/requests",
+            # INDIA COMPLIANCE ENGINEERING: the published response period for each kind of request. Read-only, no identifier in any channel.
+            "/portal/me/request-timelines",
         }, served
 
     def test_no_administrative_operation_is_reachable_from_a_NON_administrative_module(self):

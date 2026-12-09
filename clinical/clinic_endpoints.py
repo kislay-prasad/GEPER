@@ -233,13 +233,22 @@ WHAT IS NOT HERE, AND WHY — each is a card, not an oversight.
 
 from __future__ import annotations
 
-from typing import Optional
+from datetime import datetime
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict
 
 from clinical.admin_endpoints import _forbidden, _not_found, _target
-from clinical.data_access import AuthorizationError, DataAccess, NotFoundError, Session
+from clinical.data_access import (
+    AuthorizationError,
+    DataAccess,
+    GuardianConsentError,
+    GuardianConsentRequired,
+    NotFoundError,
+    Session,
+)
 from clinical.endpoints import _get_data_access, _get_session
 
 # PREFIXED, so that every clinician-facing act is visibly so in the route
@@ -451,6 +460,8 @@ def record_consent(
         raise _forbidden()
     except NotFoundError:
         raise _not_found()
+    except GuardianConsentRequired as exc:  # DPDP s.9: a minor's consent needs a valid guardian authorisation first (answered after the role gate)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     except (
         ValueError
     ) as exc:  # AUTH-09 follow-up: an over-long / NUL scope is the caller's, answered after the role gate
@@ -991,3 +1002,167 @@ def get_consent(
     if row is None:
         raise _not_found()
     return _consent_view(row)
+
+
+# ─── INDIA-READINESS / DPDP s.9, Rules 10-12: consent for a child through a guardian (migration 0028) ─────────────────────────
+# The policy that decides what counts (accepted verification methods, whether verification is required, the age of majority, the mode) is
+# DATA set by an Administrator with the organisation's counsel: these routes record and read; they do not decide what the law requires.
+
+
+class GuardianPolicyBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: str
+    age_of_majority: int
+    verification_required: bool
+    accepted_methods: list[str]
+    require_separate_verifier: bool
+    authorisation_valid_days: Optional[int] = None
+    legal_basis_note: str = ""
+
+
+class GuardianBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    full_name: str
+    relationship: str
+    contact: Optional[str] = None
+    identity_evidence_ref: Optional[str] = None
+
+
+class GuardianAuthorisationBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    guardian_id: str
+    scope: str
+    method: str
+    valid_until: Optional[datetime] = None
+
+
+class GuardianVerificationBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    outcome: str
+    verification_ref: Optional[str] = None
+    note: str
+
+
+class GuardianWithdrawalBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str
+
+
+def _guardian_refusal(exc: Exception) -> HTTPException:
+    if isinstance(exc, AuthorizationError):
+        return _forbidden()
+    if isinstance(exc, NotFoundError):
+        return _not_found()
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+
+@router.get("/guardian-consent-policy", summary="The organisation's current guardian-consent policy (the defaults until one is set)")
+def read_guardian_consent_policy(
+    session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
+) -> Any:
+    try:
+        return jsonable_encoder(dao.get_guardian_consent_policy(session))
+    except AuthorizationError:
+        raise _forbidden()
+
+
+@router.put("/guardian-consent-policy", summary="Set the guardian-consent policy: a new version, Administrator only")
+def set_guardian_consent_policy(
+    body: GuardianPolicyBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
+) -> Any:
+    try:
+        return jsonable_encoder(
+            dao.set_guardian_consent_policy(
+                session,
+                body.mode,
+                body.age_of_majority,
+                body.verification_required,
+                body.accepted_methods,
+                body.require_separate_verifier,
+                body.authorisation_valid_days,
+                body.legal_basis_note,
+            )
+        )
+    except (AuthorizationError, GuardianConsentError) as exc:
+        raise _guardian_refusal(exc)
+
+
+@router.post("/patients/{patient_id}/guardians", status_code=status.HTTP_201_CREATED, summary="Record a patient's guardian (Orderer)")
+def record_guardian(
+    patient_id: str, body: GuardianBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
+) -> Any:
+    try:
+        return jsonable_encoder(
+            dao.record_guardian(session, _target(patient_id), body.full_name, body.relationship, body.contact, body.identity_evidence_ref)
+        )
+    except (AuthorizationError, NotFoundError, GuardianConsentError, ValueError) as exc:
+        raise _guardian_refusal(exc)
+
+
+@router.post(
+    "/patients/{patient_id}/guardian-authorisations",
+    status_code=status.HTTP_201_CREATED,
+    summary="Record a guardian's authorisation of consent for a scope: pending until verified (Orderer)",
+)
+def record_guardian_authorisation(
+    patient_id: str,
+    body: GuardianAuthorisationBody,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> Any:
+    try:
+        return jsonable_encoder(
+            dao.record_guardian_authorisation(
+                session, _target(patient_id), _target(body.guardian_id), body.scope, body.method, body.valid_until
+            )
+        )
+    except (AuthorizationError, NotFoundError, GuardianConsentError, ValueError) as exc:
+        raise _guardian_refusal(exc)
+
+
+@router.get("/patients/{patient_id}/guardian-authorisations", summary="A patient's guardians, authorisations, history and the consents each backs")
+def list_guardian_authorisations(
+    patient_id: str, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
+) -> Any:
+    try:
+        return jsonable_encoder(dao.list_guardian_authorisations(session, _target(patient_id)))
+    except (AuthorizationError, NotFoundError) as exc:
+        raise _guardian_refusal(exc)
+
+
+@router.post("/guardian-authorisations/{authorisation_id}/verification", summary="Verify or reject an authorisation, once (Administrator, Legal and Privacy)")
+def verify_guardian_authorisation(
+    authorisation_id: str,
+    body: GuardianVerificationBody,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> Any:
+    try:
+        return jsonable_encoder(
+            dao.verify_guardian_authorisation(session, _target(authorisation_id), body.outcome, body.verification_ref, body.note)
+        )
+    except (AuthorizationError, NotFoundError, GuardianConsentError) as exc:
+        raise _guardian_refusal(exc)
+
+
+@router.post("/guardian-authorisations/{authorisation_id}/withdrawal", summary="Withdraw an authorisation and the consents resting on it")
+def withdraw_guardian_authorisation(
+    authorisation_id: str,
+    body: GuardianWithdrawalBody,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> Any:
+    try:
+        return jsonable_encoder(dao.withdraw_guardian_authorisation(session, _target(authorisation_id), body.reason))
+    except (AuthorizationError, NotFoundError, GuardianConsentError) as exc:
+        raise _guardian_refusal(exc)
+
+
+@router.get("/guardian-reconsent-due", summary="Guardian-given consents whose patient has since reached the age of majority")
+def list_consents_needing_reconsent(
+    session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
+) -> Any:
+    try:
+        return jsonable_encoder(dao.list_consents_needing_reconsent(session))
+    except AuthorizationError:
+        raise _forbidden()

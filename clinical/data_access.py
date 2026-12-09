@@ -17791,6 +17791,12 @@ class DataAccess:
         }
         if identity:
             payload["identity"] = identity
+        # The analysis-layer documents the approval seal covers (live at approved_at): printed in the full PDF, so the PDF and the
+        # seal describe the same set. The stored report seal was verified above, which includes these documents.
+        layer_rows = self._query(self.REPORT_GENOMIC_LAYERS_SQL, (session.org_id, report_id, approved_at, approved_at))
+        layer_documents = [json.loads(r[1]) if isinstance(r[1], (str, bytes)) else r[1] for r in layer_rows]
+        if layer_documents:
+            payload["genomic_layers"] = layer_documents
         rendered = final_report.render_final_report(payload)
 
         # D-07: OBJECT FIRST, ROW SECOND. Each file is written to the immutable store with a lock and then READ BACK BY VERSION ID

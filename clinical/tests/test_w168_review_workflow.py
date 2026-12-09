@@ -674,7 +674,7 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
         "/review/reports/{report_id}/render-gate": ("GET",),
         # INDIA-READINESS / DPDP (migration 0027): a staff member closes or acknowledges a Data Principal request.
         "/review/data-principal-requests/{request_id}/events": ("POST",),
-        # INDIA-READINESS (migration 0030): the breach incident ledger and the regulator-report workflow. Nothing here transmits anything: a
+        # INDIA-READINESS (migration 0031): the breach incident ledger and the regulator-report workflow. Nothing here transmits anything: a
         # person prepares a report, a different person decides it, and a person records that it was submitted elsewhere and later acknowledged.
         "/review/breach-incidents/{incident_id}": ("GET",),
         "/review/breach-incidents/{incident_id}/evidence": ("POST",),

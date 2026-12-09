@@ -134,7 +134,7 @@ def _columns_now(conn):
 class TestFreshApplyEqualsSchemaSql:
     def test_every_migration_has_its_checksum_stamped_in_schema_sql_and_a_rollback_from_0014(self):
         migrations = migrate.discover()
-        assert [m.version for m in migrations] == list(range(1, 31))  # 0028-0030: INDIA COMPLIANCE ENGINEERING (guardian consent, request periods, breach ledger); 0025: ONB-41 + ONB-51 (24 -> 25); 0026: genomic result documents (26); 0027: DPDP Data Principal requests (27)
+        assert [m.version for m in migrations] == list(range(1, 31))  # 0029-0031: INDIA COMPLIANCE ENGINEERING (guardian consent, request periods, breach ledger); 0025: ONB-41 + ONB-51 (24 -> 25); 0026: genomic result documents (26); 0027: DPDP Data Principal requests (27)
         schema = re.sub(
             r"\s+", " ", (ROOT / "clinical" / "schema.sql").read_text(encoding="utf-8")
         )  # the stamp block is column-aligned

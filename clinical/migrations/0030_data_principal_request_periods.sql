@@ -1,4 +1,4 @@
--- clinical/migrations/0029_data_principal_request_periods.sql
+-- clinical/migrations/0030_data_principal_request_periods.sql
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- INDIA READINESS, DPDP gap closure: a response period PER KIND of Data-Principal request, set by the organisation and published to the
 -- patient (docs/india_readiness/20_LEGAL_TIMELINE_AND_DEADLINES.md section 3; DPDP Rules 2025, Rule 14).
@@ -12,7 +12,7 @@
 -- statutory periods and are not presented as such; the organisation sets its own with Legal. A flat outer limit of 365 days applies to the
 -- kinds with no statutory ceiling, as a sanity bound that the organisation is not prevented from tightening, only from exceeding by accident.
 --
--- ROLLBACK: clinical/migrations_rollback/0029_data_principal_request_periods.rollback.sql.
+-- ROLLBACK: clinical/migrations_rollback/0030_data_principal_request_periods.rollback.sql.
 --
 -- MIGRATION-ASSERT: to_regclass('data_principal_request_period_versions') IS NOT NULL
 -- MIGRATION-ASSERT: NOT has_table_privilege('clinical_web', 'data_principal_request_period_versions', 'UPDATE') AND NOT has_table_privilege('clinical_web', 'data_principal_request_period_versions', 'DELETE')

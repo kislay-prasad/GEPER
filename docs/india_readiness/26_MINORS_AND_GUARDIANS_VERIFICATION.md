@@ -36,4 +36,4 @@ Clinics record the guardian's consent in their own signed paper or electronic fo
 verify it. A pilot with minors should not start before counsel signs the wording (doc 21 template M).
 
 
-> **Update (migration 0028, doc 29):** the gap verified above is now implemented as configurable, fail-closed guardian-consent records and gates. No verification method is chosen or endorsed by the code; the organisation and counsel set it.
+> **Update (migration 0029, doc 29):** the gap verified above is now implemented as configurable, fail-closed guardian-consent records and gates. No verification method is chosen or endorsed by the code; the organisation and counsel set it.

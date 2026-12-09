@@ -1,5 +1,5 @@
 # ruff: noqa: F811
-"""INDIA-READINESS / DPDP Rules 2025: the response period is set PER KIND of Data Principal request (migration 0029).
+"""INDIA-READINESS / DPDP Rules 2025: the response period is set PER KIND of Data Principal request (migration 0030).
 
 The only numeric period found in the Rules is Rule 14(3): a grievance is answered within a reasonable period NOT EXCEEDING NINETY DAYS.
 It is a ceiling for grievances, not a period for every request. So here:

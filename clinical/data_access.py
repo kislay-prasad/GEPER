@@ -411,7 +411,7 @@ DATA_PRINCIPAL_REQUEST_KINDS = ("grievance", "access", "correction", "erasure", 
 DATA_PRINCIPAL_REQUEST_EVENTS = ("acknowledged", "resolved", "rejected")
 # DPDP Rules 2025, Rule 14(3): a GRIEVANCE is answered "within a reasonable period ... not exceeding ninety days". That is the only numeric
 # period the Rules were found to give (docs/india_readiness/20). It is a CEILING for grievances, enforced by the database, not a default for
-# every kind of request. Migration 0029: the period actually promised, per kind, is set by the organisation (with a recorded basis) and shown to
+# every kind of request. Migration 0030: the period actually promised, per kind, is set by the organisation (with a recorded basis) and shown to
 # the patient. The defaults below are ENGINEERING defaults used until an organisation sets its own: only the grievance figure is a legal figure
 # (and only as a ceiling); 30 days for the other kinds is NOT a statutory period and must not be described as one.
 DATA_PRINCIPAL_REQUEST_DUE_DAYS = 90  # the grievance ceiling (Rule 14(3)); kept under its original name for existing callers
@@ -432,7 +432,7 @@ DATA_PRINCIPAL_REQUEST_TEXT_MAX = 4000
 DATA_PRINCIPAL_REQUEST_OPEN_CAP = 20
 
 
-# ── INDIA-READINESS / DPDP s.9, Rules 10-12: consent for a child through a guardian (migration 0028) ──
+# ── INDIA-READINESS / DPDP s.9, Rules 10-12: consent for a child through a guardian (migration 0029) ──
 # THE LAW IS NOT DECIDED HERE. Which verification methods satisfy Rule 10, whether the Fourth Schedule exemption applies to a given
 # organisation, and the validity period of a guardian's authorisation are decisions for the organisation with Indian counsel. They are DATA
 # (`guardian_consent_policy_versions`), and the defaults fail CLOSED: a minor's consent is refused until a guardian authorisation exists, is
@@ -2121,7 +2121,7 @@ ORG_SCOPED_TABLES = (
     # statement there is, and there are none.
     "report_retractions",
     "retraction_notifications",
-    # INDIA READINESS / migrations 0028-0030. All eleven carry org_id (so none may be exempted) and every statement against them binds it:
+    # INDIA READINESS / migrations 0029-0031. All eleven carry org_id (so none may be exempted) and every statement against them binds it:
     # the guardian consent records, the per-organisation request periods, and the breach incident ledger.
     "guardian_consent_policy_versions",
     "guardians",
@@ -18839,7 +18839,7 @@ class DataAccess:
             for kind in DATA_PRINCIPAL_REQUEST_KINDS
         ]
 
-    # ── INDIA-READINESS / breach operations: incident ledger and report workflow (migration 0030) ──
+    # ── INDIA-READINESS / breach operations: incident ledger and report workflow (migration 0031) ──
     # Nothing here transmits anything. A person prepares a report, a DIFFERENT person approves it, and a person RECORDS that it was submitted
     # elsewhere and, later, acknowledged. The clocks are those of scripts/compliance/breach_clock.py (a test pins the two together).
 
@@ -19384,7 +19384,7 @@ class DataAccess:
             )
         return out
 
-    # ── INDIA-READINESS / DPDP s.9, Rules 10-12: guardian authorisation for a child (migration 0028) ──
+    # ── INDIA-READINESS / DPDP s.9, Rules 10-12: guardian authorisation for a child (migration 0029) ──
     # The legal questions this raises (which verification methods are sufficient; whether the Fourth Schedule exemption applies) are NOT
     # answered here: they are the organisation's policy, recorded as data (`guardian_consent_policy_versions`), failing closed by default.
 

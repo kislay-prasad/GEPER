@@ -10,9 +10,9 @@ Pull requests (all drafts): #68 (audit coverage and breach impact), #70 (guardia
 |---|---|---|
 | 1 | Audit coverage | Every one of the 53 GET routes writes an audit row or is on an 8-entry exempt list, each with a reason. A census test fails on any silent route. 11 reads that were deliberately unaudited are now audited. |
 | 2 | Breach-impact identification | `python -m scripts.compliance.breach_impact` identifies patients (confirmed and possible) and staff from audit rows, lists refused attempts, and **fails loudly** on any row it cannot map. |
-| 3 | Guardian consent | Migration 0028, DAO, 8 routes, gates on consent, portal requests and portal enrolment. |
-| 4 | Request deadlines | Migration 0029; per-kind periods; 90 days binds grievances only; timelines published to the patient. |
-| 5 | Operational breach reporting | Migration 0030; 11 routes; prepare, separate approver, record submission and acknowledgement, affected-person notice delivery. Nothing is transmitted. |
+| 3 | Guardian consent | Migration 0029, DAO, 8 routes, gates on consent, portal requests and portal enrolment. |
+| 4 | Request deadlines | Migration 0030; per-kind periods; 90 days binds grievances only; timelines published to the patient. |
+| 5 | Operational breach reporting | Migration 0031; 11 routes; prepare, separate approver, record submission and acknowledgement, affected-person notice delivery. Nothing is transmitted. |
 | 6 | Production security readiness | Verified locally: anonymous-caller census over every route, cookie flags, access control and ledger privileges, encrypted backup and restore round trip. Not verifiable here: see section 8 and `docs/india_readiness/28_SECURITY_READINESS.md`. |
 | 7 | Testing | Section 9. |
 
@@ -20,13 +20,13 @@ Pull requests (all drafts): #68 (audit coverage and breach impact), #70 (guardia
 
 Migrations (each with a rollback file, embedded in `clinical/schema.sql` with its checksum):
 
-* `0028_guardian_consent.sql`: 4 tables, `consents.authorised_by`.
-* `0029_data_principal_request_periods.sql`: 1 table; the single 90-day CHECK is replaced by a window (grievance at most 90 days, other kinds at most 365).
-* `0030_breach_reporting_workflow.sql`: 6 tables.
+* `0029_guardian_consent.sql`: 4 tables, `consents.authorised_by`.
+* `0030_data_principal_request_periods.sql`: 1 table; the single 90-day CHECK is replaced by a window (grievance at most 90 days, other kinds at most 365).
+* `0031_breach_reporting_workflow.sql`: 6 tables.
 
 Code: `clinical/data_access.py`, `clinic_endpoints.py`, `portal_endpoints.py`, `review_endpoints.py`, `endpoints.py`; `scripts/compliance/breach_impact.py`.
 Tests: 7 new files (`test_india_audit_coverage`, `_breach_impact`, `_guardian_consent`, `_request_deadlines`, `_breach_workflow`, `_api_security`, `_backup_restore`) and updated pins in 14 existing test files plus the data11 seeder (section 9).
-Docs: `docs/india_readiness/28_SECURITY_READINESS.md`, `29_ENGINEERING_IMPLEMENTATION.md`, cross-reference notes in docs 20, 22, 26 and README, the DBA runbook rows for 0028-0030.
+Docs: `docs/india_readiness/28_SECURITY_READINESS.md`, `29_ENGINEERING_IMPLEMENTATION.md`, cross-reference notes in docs 20, 22, 26 and README, the DBA runbook rows for 0029-0031.
 
 ## 3. API endpoints covered
 
@@ -77,7 +77,7 @@ CI, read from the GitHub check runs (not from local runs). The pull requests cha
 
 The one skipped test is `test_w171_compose_and_secrets.py:755`, a documented local-only test that needs files owned by uid 0 and cannot run on the unprivileged CI runner. It is skipped by the repository's own rule, not by this work. The CI results for the head that includes this edit are on the PR's checks page; they are not recorded here because a document cannot contain the result of the run it triggers.
 
-How the clinical job got to green, so the history is not hidden: the first full run of #68 failed two tests (`test_get_exceptions_cross_org_read_blocked`, `test_a_denials_only_wrapper_cannot_be_given_a_success_declaration`), fixed at the cause in cdc7d79. The first full run of the guardian work failed 18 tests and errored 244 setups, all caused by this work: the pre-cutover `clinical_app` role used by older test modules held no grants on the new tables, migration 0028's post-condition read a privilege-filtered catalogue view, an over-long or NUL reason on a guardian route returned 500, and several pinned censuses had not been updated. These were fixed at the cause in 0577200; no test was skipped, weakened or deleted. One pre-existing flaky test was also corrected on this PR: `test_staff_read_endpoints.py::...::test_nothing_identifying_reaches_the_audit_log` searched a dump of every audit row, random UUIDs included, for the digits `1985` and `1990`, and failed by chance when a UUID spelled them (seen once on #69's CI; a re-run passed). Row identifiers are now replaced by a fixed token before the search; every other character of every row is still searched. Two existing tests were renamed and updated for the per-type request period (`test_india_dpdp_data_principal_requests.py`), with comments saying why; their assertions were adjusted to the new rule, not removed.
+How the clinical job got to green, so the history is not hidden: the first full run of #68 failed two tests (`test_get_exceptions_cross_org_read_blocked`, `test_a_denials_only_wrapper_cannot_be_given_a_success_declaration`), fixed at the cause in cdc7d79. The first full run of the guardian work failed 18 tests and errored 244 setups, all caused by this work: the pre-cutover `clinical_app` role used by older test modules held no grants on the new tables, migration 0029's post-condition read a privilege-filtered catalogue view, an over-long or NUL reason on a guardian route returned 500, and several pinned censuses had not been updated. These were fixed at the cause in 0577200; no test was skipped, weakened or deleted. One pre-existing flaky test was also corrected on this PR: `test_staff_read_endpoints.py::...::test_nothing_identifying_reaches_the_audit_log` searched a dump of every audit row, random UUIDs included, for the digits `1985` and `1990`, and failed by chance when a UUID spelled them (seen once on #69's CI; a re-run passed). Row identifiers are now replaced by a fixed token before the search; every other character of every row is still searched. Two existing tests were renamed and updated for the per-type request period (`test_india_dpdp_data_principal_requests.py`), with comments saying why; their assertions were adjusted to the new rule, not removed.
 
 **Gitleaks: resolved by correcting history on the originating branch, with the owner's approval; nothing was allow-listed and Gitleaks was never disabled.** The two findings (`6a1d81217279754fdd1deb22621cc1e2a41d4ab3:clinical/tests/test_audit_anchor_config.py:private-key:160` and `...:clinical/tests/test_audit_anchor_publish_verify.py:generic-api-key:380`) were in commit 6a1d812 on `claude/qa-bug-003-audit-log-anchoring` (PR #69), which the CI job found because it scans every ref. Classified by structure, both were synthetic (a search for the PEM header text, and a key identifier `"key-1"`); the branch generates its test keys at run time and holds no PEM body. No credential needed rotating. On the owner's approval the branch was rewritten from e71aaee to c6fcc53 (the later fix folded into the original commit), with a lease pinned to e71aaee and an identical final tree (`dd75fce415805c7c49d4d462f3057a6922d7a240`). A fresh clone with every branch and every PR reference no longer contains 6a1d812, and gitleaks v8.30.1 reports no leaks on it; the CI secret scan passes on #69 and on #71.
 

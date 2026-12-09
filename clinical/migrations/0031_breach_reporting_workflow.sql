@@ -1,4 +1,4 @@
--- clinical/migrations/0030_breach_reporting_workflow.sql
+-- clinical/migrations/0031_breach_reporting_workflow.sql
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- INDIA READINESS, breach operations: record an incident, prepare and approve the reports, and RECORD (never send) their submission and
 -- acknowledgement (docs/india_readiness/10_BREACH_RESPONSE_RUNBOOK.md; scripts/compliance/breach_clock.py, breach_notices.py).
@@ -9,7 +9,7 @@
 -- that it was submitted outside the system, and later that it was acknowledged. Every step carries who and when. Nothing is transmitted by
 -- this system, and nothing here decides that an event is a reportable incident.
 --
--- ROLLBACK: clinical/migrations_rollback/0030_breach_reporting_workflow.rollback.sql.
+-- ROLLBACK: clinical/migrations_rollback/0031_breach_reporting_workflow.rollback.sql.
 --
 -- MIGRATION-ASSERT: to_regclass('breach_incidents') IS NOT NULL AND to_regclass('breach_evidence') IS NOT NULL AND to_regclass('breach_reports') IS NOT NULL
 -- MIGRATION-ASSERT: to_regclass('breach_report_events') IS NOT NULL AND to_regclass('breach_affected_persons') IS NOT NULL AND to_regclass('breach_notice_deliveries') IS NOT NULL

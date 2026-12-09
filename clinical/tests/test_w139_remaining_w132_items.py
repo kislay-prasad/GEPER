@@ -286,7 +286,7 @@ AUTHENTICATED_STAFF_ROUTES = (
     ("GET", "/review/data-principal-requests", None),
     ("POST", "/review/data-principal-requests", {"patient_id": _UNKNOWN_UUID, "kind": "grievance", "details": "w139"}),
     ("POST", f"/review/data-principal-requests/{_UNKNOWN_UUID}/events", {"event": "acknowledged", "note": "w139"}),
-    # INDIA COMPLIANCE ENGINEERING (migrations 0028-0030): guardian consent, request periods and the breach ledger. Each is behind `_get_session`.
+    # INDIA COMPLIANCE ENGINEERING (migrations 0029-0031): guardian consent, request periods and the breach ledger. Each is behind `_get_session`.
     ("GET", "/clinic/guardian-consent-policy", None),
     ("PUT", "/clinic/guardian-consent-policy", {"mode": "record_only", "age_of_majority": 18, "verification_required": False, "accepted_methods": [], "require_separate_verifier": False, "authorisation_valid_days": None, "legal_basis_note": "w139"}),
     ("POST", f"/clinic/patients/{_UNKNOWN_UUID}/guardians", {"full_name": "w139", "relationship": "mother"}),

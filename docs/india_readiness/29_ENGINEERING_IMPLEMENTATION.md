@@ -1,8 +1,8 @@
 # 29. India compliance engineering: what the code now does
 
-Engineering record for migrations 0028-0030. It states what the software does, which parts are configuration that Legal must set, and what it does **not** decide. Nothing here is a legal conclusion; passing tests do not show compliance with the DPDP Act 2023, the DPDP Rules 2025 or the CERT-In Directions.
+Engineering record for migrations 0029-0031. It states what the software does, which parts are configuration that Legal must set, and what it does **not** decide. Nothing here is a legal conclusion; passing tests do not show compliance with the DPDP Act 2023, the DPDP Rules 2025 or the CERT-In Directions.
 
-## 1. Guardian consent (migration 0028)
+## 1. Guardian consent (migration 0029)
 
 | Piece | Behaviour |
 |---|---|
@@ -14,7 +14,7 @@ Engineering record for migrations 0028-0030. It states what the software does, w
 | Gates | `record_consent`, `submit_my_data_principal_request` (the portal) and `enrol_patient_login` refuse a minor without a valid, current, verified authorisation. The portal tells a minor's account that a parent or guardian acts through the hospital. |
 | Open legal question | DPDP Rules Fourth Schedule Part A item 1 appears to exempt clinical establishments from the child-consent provisions to the extent needed for health services. Whether and how far it applies is for counsel. The policy `mode` exists so that the answer can be configured: `record_only` records guardians and authorisations without blocking. |
 
-## 2. Request deadlines (migration 0029)
+## 2. Request deadlines (migration 0030)
 
 Rule 14(3) gives one numeric limit: a grievance is answered within a reasonable period **not exceeding ninety days**. No period was found for access, correction, erasure, withdrawal or nomination requests, so the earlier 90-day figure for every kind was wrong.
 
@@ -23,7 +23,7 @@ Rule 14(3) gives one numeric limit: a grievance is answered within a reasonable 
 * `GET /portal/me/request-timelines` publishes the period for each kind to the patient, and the legal maximum for a grievance. The internal basis note is never shown.
 * Two existing assertions encoded the old behaviour (`correction` due in 90 days; the constraint name `due_within_90_days`). They were changed to the new behaviour, and that is stated in the test.
 
-## 3. Breach reporting ledger (migration 0030)
+## 3. Breach reporting ledger (migration 0031)
 
 A ledger of what people did. **The system transmits nothing**: there is no route, job or integration that sends a report to CERT-In, the Board or a patient.
 

@@ -85,7 +85,7 @@ def _digest(connection, tables):
     # `auth_verified_at` and the four AUTH-15 `mfa_*` columns are nullable columns that migration 0022 (applied in the same upgrade) ADDS
     # to users: they add no data and change no existing value, but they do change `x::text`, so the row is compared as JSON without
     # the added columns.
-    # MIGRATION 0028 likewise adds the nullable `consents.authorised_by` (the backing guardian authorisation of a minor's consent); it is NULL on every existing row.
+    # MIGRATION 0029 likewise adds the nullable `consents.authorised_by` (the backing guardian authorisation of a minor's consent); it is NULL on every existing row.
     added = "ARRAY['auth_verified_at','mfa_enrolment_code_hash','mfa_enrolment_code_expires_at','mfa_recovery_requested_by','mfa_recovery_requested_at','authorised_by']"
     added_organisations = "ARRAY[" + ",".join(f"'{c}'" for c in ADDED_BY_0024_TO_ORGANISATIONS) + "]"
     out = {}

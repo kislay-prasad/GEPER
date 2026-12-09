@@ -653,7 +653,7 @@ class TestTheRouteCensus:
             ("/review/data-principal-requests", ("GET",)),
             ("/review/data-principal-requests", ("POST",)),
             ("/review/data-principal-requests/{request_id}/events", ("POST",)),
-            # INDIA COMPLIANCE ENGINEERING (migrations 0028-0030): guardian consent, per-kind request periods and the published timelines, the breach ledger.
+            # INDIA COMPLIANCE ENGINEERING (migrations 0029-0031): guardian consent, per-kind request periods and the published timelines, the breach ledger.
             ("/clinic/guardian-authorisations/{authorisation_id}/verification", ("POST",)),
             ("/clinic/guardian-authorisations/{authorisation_id}/withdrawal", ("POST",)),
             ("/clinic/guardian-consent-policy", ("GET",)),

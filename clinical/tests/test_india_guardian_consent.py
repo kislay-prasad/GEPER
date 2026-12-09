@@ -1,5 +1,5 @@
 # ruff: noqa: F811
-"""INDIA-READINESS engineering: CONSENT FOR A CHILD THROUGH A GUARDIAN (migration 0028; DPDP Act s.9, Rules 10-12).
+"""INDIA-READINESS engineering: CONSENT FOR A CHILD THROUGH A GUARDIAN (migration 0029; DPDP Act s.9, Rules 10-12).
 
 WHAT IS PROVEN HERE is the MECHANISM, and that it fails closed:
   * by default a minor's consent is refused (no method is accepted until the organisation lists one), an adult's is untouched;

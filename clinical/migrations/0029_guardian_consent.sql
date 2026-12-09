@@ -1,4 +1,4 @@
--- clinical/migrations/0028_guardian_consent.sql
+-- clinical/migrations/0029_guardian_consent.sql
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- INDIA READINESS, DPDP gap closure: consent for a CHILD (a patient under the age of majority) through a guardian
 -- (docs/india_readiness/26_MINORS_AND_GUARDIANS_VERIFICATION.md; DPDP Act s.9(1); DPDP Rules 2025 Rules 10-12, in force from 13 May 2027).
@@ -22,7 +22,7 @@
 -- ROLES. As 0027: `clinical_web` and `clinical_worker` read and insert, bound to their organisation by the tenant policy;
 -- `clinical_retention` reads; `clinical_auth` carries the `auth_all` policy and no grant.
 --
--- ROLLBACK: clinical/migrations_rollback/0028_guardian_consent.rollback.sql.
+-- ROLLBACK: clinical/migrations_rollback/0029_guardian_consent.rollback.sql.
 --
 -- MIGRATION-ASSERT: to_regclass('guardians') IS NOT NULL AND to_regclass('guardian_authorisations') IS NOT NULL
 -- MIGRATION-ASSERT: to_regclass('guardian_authorisation_events') IS NOT NULL AND to_regclass('guardian_consent_policy_versions') IS NOT NULL

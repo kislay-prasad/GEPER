@@ -1004,7 +1004,7 @@ def get_consent(
     return _consent_view(row)
 
 
-# ─── INDIA-READINESS / DPDP s.9, Rules 10-12: consent for a child through a guardian (migration 0028) ─────────────────────────
+# ─── INDIA-READINESS / DPDP s.9, Rules 10-12: consent for a child through a guardian (migration 0029) ─────────────────────────
 # The policy that decides what counts (accepted verification methods, whether verification is required, the age of majority, the mode) is
 # DATA set by an Administrator with the organisation's counsel: these routes record and read; they do not decide what the law requires.
 

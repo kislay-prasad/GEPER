@@ -28,7 +28,7 @@ ROLLBACK_0024 = (
 )
 
 
-# MIGRATIONS 0028-0030 (guardian consent, request periods, breach ledger) are newer than the cutover, so the snapshot the 0023 rollback restores
+# MIGRATIONS 0029-0031 (guardian consent, request periods, breach ledger) are newer than the cutover, so the snapshot the 0023 rollback restores
 # `clinical_app` from cannot contain them. The DAO paths these pre-cutover modules exercise now reach some of those objects (`record_consent`
 # consults the guardian policy and writes `consents.authorised_by`), and the readiness check reads their catalogue entries. The legacy role is
 # therefore given the same SELECT/INSERT the request roles hold on them -- no more -- so those modules keep running the DAO under a role of

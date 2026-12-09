@@ -1,5 +1,5 @@
 # ruff: noqa: F811
-"""INDIA-READINESS / breach operations (migration 0030): declare, prepare, approve, RECORD submission and acknowledgement.
+"""INDIA-READINESS / breach operations (migration 0031): declare, prepare, approve, RECORD submission and acknowledgement.
 
 Pinned here:
   * the clocks are those of scripts/compliance/breach_clock.py (CERT-In 6 hours; DPDP Board detailed 72 hours; DPDP Rule 7 flagged as not in

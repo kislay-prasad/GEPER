@@ -75,7 +75,7 @@ def _audit(conn, org_id, action):
 
 class TestThePatientRecordsARequest:
     def test_a_request_is_recorded_for_the_sessions_own_patient_and_a_grievance_is_due_within_the_90_day_ceiling(self, dao, world):
-        # CHANGED by migration 0029: 90 days (Rule 14(3)) is the CEILING FOR GRIEVANCES and the default for them; it is no longer applied to
+        # CHANGED by migration 0030: 90 days (Rule 14(3)) is the CEILING FOR GRIEVANCES and the default for them; it is no longer applied to
         # every kind. The other kinds take their own period (clinical/tests/test_india_request_deadlines.py).
         org = world["a"]
         created = dao.submit_my_data_principal_request(_patient(dao, org), "grievance", "The report was late.")

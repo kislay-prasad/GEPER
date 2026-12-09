@@ -934,7 +934,7 @@ class TestThePatientSurfaceIsSixRoutesAndAcceptsNoPatientIdentifier:
             # not exist. (`GET /clinic/patients/{patient_id}/consents` shares the path already exempted above.)
             # Behavioural halves: `test_staff_read_endpoints.py::TestOrganisationIsolation` and `::TestTheRoleMatrix`.
             "/clinic/patients/{patient_id}",
-            # INDIA COMPLIANCE ENGINEERING (migration 0028): guardian consent. Three STAFF routes behind `clinical.endpoints._get_session` (the loop below
+            # INDIA COMPLIANCE ENGINEERING (migration 0029): guardian consent. Three STAFF routes behind `clinical.endpoints._get_session` (the loop below
             # PROVES it): record a guardian, and record / list the guardian authorisations of one patient. The organisation is bound from `Session.org_id`;
             # a patient of another organisation is answered as not found; each is audited. Behavioural halves: `test_india_guardian_consent.py`.
             "/clinic/patients/{patient_id}/guardians",

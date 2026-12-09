@@ -15831,6 +15831,12 @@ class DataAccess:
     def _load_report_genomic_layers(self, session: Session, report_id: uuid.UUID, cutoff: Any) -> list[dict[str, str]]:
         if cutoff is None:
             return []
+        # The legacy `clinical_app` role holds nothing on this table (migration 0026): it cannot see layer documents, and a
+        # permission error would abort the approval transaction. The bound roles that store and display layers (clinical_web,
+        # clinical_worker) can read it; a deployment that approves as the legacy role never has layer documents stored.
+        readable = self._query_one("SELECT has_table_privilege(current_user, 'public.genomic_result_documents', 'SELECT')", ())
+        if not readable or not readable[0]:
+            return []
         rows = self._query(self.REPORT_GENOMIC_LAYERS_SQL, (session.org_id, report_id, cutoff, cutoff))
         return self._genomic_layer_entries((r[0], r[1]) for r in rows)
 

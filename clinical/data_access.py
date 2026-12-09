@@ -14393,7 +14393,6 @@ class DataAccess:
         requires_session=True,
         auditable=True,
         resource_id_param="order_id",
-        denied_on=(NotFoundError,),
         reason="read order exceptions; orders are org-scoped",
     )
     def get_exceptions_for_order(self, session: Session, order_id: uuid.UUID) -> list[ExceptionDTO]:
@@ -14403,9 +14402,6 @@ class DataAccess:
             ExceptionDTO,
             ExceptionEventDTO,
         )
-
-        if not self._query("SELECT 1 FROM orders WHERE org_id = %s AND order_id = %s", (session.org_id, order_id)):
-            raise NotFoundError("order not found")
 
         # Query all exceptions for this order, org-scoped
         exceptions = self._query(

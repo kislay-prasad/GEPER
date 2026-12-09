@@ -47,7 +47,7 @@ any caller that already consumes the older shape.
 
 import enum
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple, cast
+from typing import Any, Dict, List, Mapping, Optional, Tuple, cast
 
 from config import CONFIG
 from utils.clinvar_records import conflict_clause, context_clause, lookup_failure_detail
@@ -68,6 +68,8 @@ from pipeline.pvs1.models import (
     NULL_WHOLE_GENE_DELETION,
     QUALIFYING_NULL_TYPES,
 )
+from pipeline import case_evidence as case_evidence_rules
+from pipeline.case_evidence import CaseEvidenceEntry
 from pipeline.pvs1.utils import (
     PM4_IN_FRAME_INDEL,
     alphamissense_evidence_sentence,
@@ -833,6 +835,7 @@ class ACMGRuleEngine:
         phenotype_result: Optional[Dict[str, Any]] = None,
         functional_evidence_result: Optional[Dict[str, Any]] = None,
         mtdna_population_result: Optional[Dict[str, Any]] = None,
+        case_evidence: Optional[Mapping[str, CaseEvidenceEntry]] = None,
     ) -> Dict[str, Any]:
         criteria: Dict[str, CriterionResult] = {}
 
@@ -1006,6 +1009,11 @@ class ACMGRuleEngine:
             "requires case-level data on an alternate molecular cause; not integrated.",
             category=NotEvaluatedReason.NOT_INTEGRATED,
         )
+
+        # Laboratory-asserted case-level evidence (pipeline/case_evidence.py). Only the criteria the laboratory
+        # supplied an entry for change; with no case evidence (the default) every result above is unchanged.
+        for code, entry in sorted((case_evidence or {}).items()):
+            criteria[code] = self._case_level(code, entry, criteria.get(code), is_mtdna=is_mtdna)
 
         # Attach ClinVar as descriptive cross-reference (never used to
         # directly trigger a rule here -- ClinVar's own classification is
@@ -2015,6 +2023,17 @@ class ACMGRuleEngine:
                 },
             )
 
+        if checked is None and detail.category == PM4_IN_FRAME_INDEL:
+            # India readiness, ACMG audit finding 6: for an in-frame indel PM4's own definition is "in a
+            # NON-REPEAT region". With no repeat annotation the qualifying condition is unknown, so the criterion
+            # is not evaluated rather than awarded. A stop-loss has no repeat condition and still proceeds below.
+            return _not_evaluated(
+                "PM4",
+                f"the variant is an in-frame insertion/deletion{_at_codon(detail.codon_number)}, but no UniProt "
+                "repeat-region annotation was available, and PM4 applies to in-frame length changes only outside "
+                "repeat regions.",
+            )
+
         supporting = list(notes)
         confidence = "Moderate"
         if checked is None:
@@ -2863,19 +2882,13 @@ class ACMGRuleEngine:
                 )
 
         if not sources:
-            return CriterionResult(
+            # India readiness, ACMG audit finding 3: BP7's definition is "synonymous AND splicing prediction
+            # algorithms predict no impact". With no predictor answering, the second half is unknown, not
+            # satisfied, so the criterion is not evaluated rather than awarded on half its definition.
+            return _not_evaluated(
                 "BP7",
-                direction,
-                strength,
-                "triggered",
-                "Variant is synonymous at the protein level; no splice-prediction evidence (MMSplice, "
-                "SpliceFormer, or SpliceBERT) was available to check for a conflicting splice effect.",
-                supporting_evidence=["Synonymous at the protein level."],
-                conflicting_evidence=[
-                    "No splice predictor produced a result for this variant, so a splice effect cannot be ruled out."
-                ],
-                evidence_sources=["transcript_cds"],
-                confidence="Low",
+                "the variant is synonymous at the protein level, but no splice predictor (MMSplice, SpliceFormer "
+                "or SpliceBERT) produced a result, and BP7 requires splicing prediction of no impact.",
             )
 
         if mm_damaging or plugin_damaging:
@@ -2934,6 +2947,77 @@ class ACMGRuleEngine:
     # questions that only coincidentally read the same field. Do not
     # unify it.
     _VALIDITY_PREREQUISITE_FAILURES = ("Refuted", "Disputed", "No Known Disease Relationship")
+
+    @staticmethod
+    def _case_level(
+        code: str, entry: CaseEvidenceEntry, prior: Optional[CriterionResult], *, is_mtdna: bool = False
+    ) -> CriterionResult:
+        """
+        One case-level criterion from a laboratory entry (see `pipeline/case_evidence.py`). Three gates, in order:
+
+        1. mtDNA: case-level criteria for mitochondrial variants follow McCormick et al. 2020 (heteroplasmy, maternal
+           inheritance), which GEPER does not implement, so the entry is not applied.
+        2. PP1/BS4 prerequisite: when ClinGen curates the gene-disease relationship as refuted, disputed or none,
+           `_pp1`/`_bs4` already said "not_triggered"; segregation data cannot change that.
+        3. Independent review: an entry counts only when a second person, not the one who asserted it, reviewed it.
+
+        Then the criterion's own published definition is checked (`case_evidence.decide`). Unmet data gives
+        "not_triggered" with the reason; it is never forced to trigger.
+        """
+        direction, default_strength = _STRENGTH[code]
+        provenance = entry.provenance()
+        sources = ["Laboratory case evidence"]
+        if is_mtdna:
+            result = _not_evaluated(
+                code,
+                "laboratory case-level evidence was supplied, but case-level criteria for mitochondrial variants "
+                "follow the mtDNA specification (McCormick et al. 2020), which GEPER does not implement.",
+                category=NotEvaluatedReason.COMPARTMENT_INAPPLICABLE,
+            )
+            result.details = {"case_level_evidence": provenance}
+            return result
+        if code in ("PP1", "BS4") and prior is not None and prior.status == "not_triggered":
+            prior.details = {**(prior.details or {}), "case_level_evidence": provenance}
+            return prior
+        if not entry.independently_reviewed:
+            result = _not_evaluated(
+                code,
+                f"laboratory case-level evidence ({entry.evidence_reference}) was asserted by {entry.asserted_by} "
+                "but has not been independently reviewed by a second qualified person, so it is not counted.",
+            )
+            result.details = {"case_level_evidence": provenance, "independent_review_pending": True}
+            result.evidence_sources = sources
+            return result
+        status, computed_strength, rationale = case_evidence_rules.decide(code, entry)
+        if status != "triggered":
+            return CriterionResult(
+                code,
+                direction,
+                default_strength,
+                "not_triggered",
+                f"Laboratory case evidence ({entry.evidence_reference}) does not meet {code}: {rationale}",
+                conflicting_evidence=[rationale],
+                evidence_sources=sources,
+                confidence="Moderate",
+                details={"case_level_evidence": provenance},
+            )
+        strength = computed_strength or entry.strength or default_strength
+        if computed_strength is None and entry.strength is not None:
+            rationale += f" Strength {strength} applied per the laboratory's stated basis: {entry.strength_basis}."
+        return CriterionResult(
+            code,
+            direction,
+            strength,
+            "triggered",
+            f"Laboratory case evidence ({entry.evidence_reference}): {rationale}",
+            supporting_evidence=[
+                f"Asserted by {entry.asserted_by} ({entry.asserted_at}); independently reviewed by "
+                f"{entry.reviewed_by} ({entry.reviewed_at})."
+            ],
+            evidence_sources=sources,
+            confidence="Moderate",
+            details={"case_level_evidence": provenance},
+        )
 
     @staticmethod
     def _pp1(clingen_result: Optional[Dict[str, Any]]) -> CriterionResult:

@@ -264,6 +264,7 @@ class GeperPipeline:
         negative_result_report: bool = False,
         variant_caller_completed: Optional[bool] = None,
         caller_attestation: Optional[Dict[str, Any]] = None,
+        case_evidence: Optional[Any] = None,
     ):
         log_environment_versions()
 
@@ -434,6 +435,10 @@ class GeperPipeline:
         # unless a caller explicitly supplies phenotype terms (CLI:
         # --hpo-terms / --phenotype-file).
         self.phenotype_result = phenotype_result
+
+        # Laboratory-asserted case-level ACMG evidence (pipeline/case_evidence.py::CaseEvidenceSet; CLI:
+        # --case-evidence). None by default, so the nine case-level criteria stay "not_evaluated" exactly as before.
+        self.case_evidence = case_evidence
 
         if self.ai_only:
             logger.info(
@@ -1925,6 +1930,11 @@ class GeperPipeline:
             spliceformer_result=spliceformer_result,
             splicebert_result=splicebert_result,
             mtdna_population_result=(mtdna_result or {}).get("population"),
+            case_evidence=(
+                self.case_evidence.for_variant(variant.chrom, variant.pos, variant.ref, variant.alt)
+                if self.case_evidence is not None
+                else None
+            ),
         )
 
         context_dict = (

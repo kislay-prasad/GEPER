@@ -14,7 +14,32 @@ default strength is `moderate`; the scoring is the Tavtigian points table `_POIN
 |---|---|---|
 | **Implemented** (follows the criterion and its SVI specification closely) | **0** | none |
 | **Partial** (runs, but uses a proxy, a fixed default strength, a subset of the specification, or data that is often absent) | **17** | PVS1, PS1, PS3, PM1, PM2, PM4, PM5, PP3, PP4, BA1, BS1, BS3, BP1, BP3, BP4, BP6, BP7 |
-| **Unavailable** (can never trigger) | **11** | PS2, PS4, PM3, PM6, PP1, PP2, PP5, BS2, BP2, BP5, BS4 |
+| **Partial, laboratory-asserted** (evaluated only from case-level evidence a laboratory supplies and a second person reviews; otherwise not evaluated) | **9** | PS2, PM6, PM3, BP2, PP1, BS4, BS2, BP5, PS4 |
+| **Unavailable** (can never trigger) | **2** | PP2 (no gene constraint resource), PP5 (withheld by ClinGen SVI policy) |
+
+### Change in this revision: case-level evidence (`geper/pipeline/case_evidence.py`)
+
+The nine case-level criteria were "unavailable" because no public resource knows a patient's trio, pedigree or phase. They
+are now evaluated **only** from a laboratory's structured case-evidence file (`--case-evidence`, schema
+`geper.case_evidence/1`):
+
+* **Independent-review checkpoint.** An entry counts only if a person other than its author reviewed it
+  (`reviewed_by` ≠ `asserted_by`, with `reviewed_at`). Otherwise the criterion is `not_evaluated` with that reason.
+* **Definitions, not shortcuts.** PS2/PM6, PM3, BP2, BS4, BS2, BP5 and PS4 apply the Richards 2015 definitions; PP1
+  applies Jarvik & Browning 2016 Table 1 (single family ≤ 1/32 strong, ≤ 1/16 moderate, ≤ 1/8 supporting; several
+  families ≤ 1/16, ≤ 1/8, ≤ 1/4). Data short of a definition gives `not_triggered`, never a forced trigger.
+* **Strength modulation** (e.g. ClinGen SVI de novo or PM3 point schemes) is the laboratory's: it must state the strength
+  and its published basis, and both are printed. GEPER does not compute SVI point totals; the point tables were not
+  verified against the SVI source documents in this workstream.
+* **Guards kept.** Refuted/disputed ClinGen gene validity still blocks PP1/BS4; mtDNA variants do not take these nuclear
+  rules (McCormick 2020 not implemented).
+* Tests: `geper/tests/test_case_level_acmg_evidence.py` (positive, negative and review-gate cases for all nine).
+
+Also fixed in this revision (audit findings 3 and 6): **BP7** no longer triggers when no splice predictor answered, and
+**PM4** for an in-frame indel is `not_evaluated` when no repeat annotation is available (stop-loss is unaffected).
+
+**Independent review checkpoint (clinical):** a clinical geneticist must review the nine decision functions in
+`case_evidence.py` before any laboratory relies on them. Owner: CLIN.
 
 `ACMG_CRITERIA_COVERAGE.md` lists nine never-evaluated criteria. **That understated the gap by two:** PP1 and BS4 run code, but it
 uses no segregation data and has no path that returns `triggered` (✔). They are counted as unavailable here, and the coverage

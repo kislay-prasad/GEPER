@@ -22,6 +22,8 @@ import json
 
 import pytest
 
+import uuid
+
 from clinical.session_tokens import encode_token
 from clinical.tests.test_verify_data11_http_surface import (  # noqa: F401  (fixtures and helpers)
     SESSION_COOKIE,
@@ -29,10 +31,11 @@ from clinical.tests.test_verify_data11_http_surface import (  # noqa: F401  (fix
     client,
     power_user,
 )
-from clinical.tests.verify_data11_support import insert_session, world  # noqa: F401
+from clinical.tests.verify_data11_support import insert_session, new_token, token_hash, world  # noqa: F401
 
 pytestmark = pytest.mark.bound_tenancy
 
+PATIENT_COOKIE = "clinical_patient_session"
 METHOD = "desk_register_check"  # an invented LABEL
 GUARDIAN_NAME = "Guardian-Name-Must-Not-Reach-The-Audit-Log"
 GUARDIAN_CONTACT = "guardian-contact-must-not-reach-the-audit-log@example.org"
@@ -230,3 +233,52 @@ def test_the_organisation_follows_the_token_whichever_way_it_is_presented(client
     a_ids = {p["patient_id"] for p in a_patients.json().get("items", [])}
     b_ids = {p["patient_id"] for p in b_patients.json().get("items", [])}
     assert not (a_ids & b_ids)
+
+
+def _patient_session_cookie(conn, org, patient_id, staff_user):
+    """SETUP ONLY: a patient login and a live patient session written by the owner (the real login path is tested apart); the TOKEN is then presented
+    over HTTP to the application running as the production roles."""
+    login_id = uuid.uuid4()
+    now = dt.datetime.now(dt.timezone.utc)
+    conn.execute(
+        "INSERT INTO patient_logins (patient_login_id, patient_id, org_id, email, password_hash, password_changed_at, enrolled_by, created_at, updated_at) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (login_id, patient_id, org, f"p-{login_id.hex[:8]}@example.test", "x", now, staff_user, now, now),
+    )
+    raw = new_token()
+    conn.execute(
+        "INSERT INTO patient_sessions (patient_login_id, org_id, patient_id, created_at, expires_at, last_activity_at, token_hash) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        (login_id, org, patient_id, now, now + dt.timedelta(hours=8), now, token_hash(raw)),
+    )
+    return encode_token(raw)
+
+
+def test_the_request_timelines_are_published_to_the_patient_as_the_production_roles(client, world):
+    """QA audit BE-013/test gap: `GET /portal/me/request-timelines` through the real application as `clinical_web` / `clinical_auth` (bound tenancy).
+    The patient sees the period per kind and the 90-day legal maximum for a grievance, never the hospital's internal basis note; no cookie, a STAFF token
+    in the patient cookie and a made-up cookie are all refused with the same answer."""
+    staff = power_user(world, "a")
+    staff_cookie = {SESSION_COOKIE: encode_token(insert_session(world.conn, staff, world.a))}
+    client.cookies.clear()
+    made = client.post("/clinic/patients", cookies=staff_cookie, json={"name": "Timelines Patient", "dob": "1990-01-01", "sex": "F"})
+    assert made.status_code == 201, made.text
+    token = _patient_session_cookie(world.conn, world.a, uuid.UUID(made.json()["patient_id"]), staff)
+
+    client.cookies.clear()
+    ok = client.get("/portal/me/request-timelines", cookies={PATIENT_COOKIE: token})
+    assert ok.status_code == 200, ok.text
+    by_kind = {row["kind"]: row for row in ok.json()}
+    assert set(by_kind) >= {"grievance", "access", "correction", "erasure", "consent_withdrawal"}
+    # the scratch world seeds an arbitrary VALID period per organisation, so pin the legal ceiling and the bounds, not a default
+    assert 1 <= by_kind["grievance"]["respond_within_days"] <= 90 and by_kind["grievance"]["legal_maximum_days"] == 90
+    assert all(row["legal_maximum_days"] is None for kind, row in by_kind.items() if kind != "grievance")
+    assert "basis_note" not in ok.text
+
+    client.cookies.clear()
+    assert client.get("/portal/me/request-timelines").status_code in (401, 403)
+    client.cookies.clear()
+    as_staff = client.get("/portal/me/request-timelines", cookies={PATIENT_COOKIE: staff_cookie[SESSION_COOKIE]})
+    client.cookies.clear()
+    made_up = client.get("/portal/me/request-timelines", cookies={PATIENT_COOKIE: "not-a-token"})
+    assert as_staff.status_code == made_up.status_code == 401 and as_staff.text == made_up.text

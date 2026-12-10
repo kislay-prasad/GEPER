@@ -175,6 +175,11 @@ _DOCS_ENABLED = os.environ.get(_DOCS_ENV, "").strip().lower() in {"1", "true", "
 # proxy and nothing saying so (clinical/trusted_proxies.py). `/readyz` repeats the check.
 trusted_proxies.require_valid_configuration()
 
+# QA audit BE-005: a remote database DSN without sslmode=verify-full refuses to start (clinical/db_transport.py); `/readyz` repeats the check.
+from clinical import db_transport as _db_transport  # noqa: E402
+
+_db_transport.require_valid_configuration()
+
 # VF-11: the final-artefact store talks to Amazon S3 only; an ambient AWS_ENDPOINT_URL (or the test-only override) in a configured
 # production process is refused at start-up. `/readyz` repeats the check.
 from clinical import artifact_store as _artifact_store_startup  # noqa: E402
@@ -459,6 +464,13 @@ def readyz() -> JSONResponse:
     custody_problem = _key_custody.configuration_problem()
     if custody_problem:
         return _not_ready("totp_key_custody_misconfigured", custody_problem)
+
+    # QA audit BE-005: the same rule as at start-up, so a probe says so by name.
+    from clinical import db_transport as _db_transport_ready
+
+    transport_problem = _db_transport_ready.readiness_problem()
+    if transport_problem:
+        return _not_ready(*transport_problem)
 
     # DATA-11 cutover: the probe connects as the REQUEST role (the one that serves), and, in the bound architecture, also proves the
     # AUTHENTICATOR role's DSN is configured and answers -- a service that can read but cannot log anyone in is not ready.

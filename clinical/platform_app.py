@@ -48,6 +48,9 @@ _READYZ_MINIMAL_ENV = "CLINICAL_READYZ_MINIMAL"
 # A misconfiguration of the reverse-proxy trust list or of the TOTP key custody REFUSES TO START this service (as for the tenant app); `/readyz`
 # repeats both checks by name.
 trusted_proxies.require_valid_configuration()
+from clinical import db_transport as _db_transport  # noqa: E402  (QA audit BE-005)
+
+_db_transport.require_valid_configuration(variables=(tenancy.dsn_env_name("platform"),))
 _key_custody.require_valid_configuration()
 
 app = FastAPI(
@@ -186,6 +189,9 @@ def readyz() -> JSONResponse:
     dsn = tenancy.dsn_for("platform")
     if not dsn:
         return _not_ready("dsn_not_configured", f"{tenancy.dsn_env_name('platform')} is not set.")
+    transport_problem = _db_transport.readiness_problem(variables=(tenancy.dsn_env_name("platform"),))
+    if transport_problem:
+        return _not_ready(*transport_problem)
     outcome = _READINESS_CACHE.get(dsn, _readiness_cache_seconds(), lambda: _probe_database(dsn))
     if outcome is None:
         return JSONResponse(status_code=200, content={"status": "ready", "database": "ok", "schema": "ok"})

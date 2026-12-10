@@ -246,7 +246,13 @@ class S3ObjectStore:
     not return a version id. Takes NO endpoint override (see the module docstring): other providers are not claimed."""
 
     def __init__(
-        self, bucket: str, lock_mode: str, prefix: str = "", client: object = None, region: Optional[str] = None
+        self,
+        bucket: str,
+        lock_mode: str,
+        prefix: str = "",
+        client: object = None,
+        region: Optional[str] = None,
+        sse_kms_key_id: Optional[str] = None,
     ) -> None:
         if lock_mode not in LOCK_MODES:
             raise ValueError(f"lock_mode must be one of {LOCK_MODES}")
@@ -258,6 +264,31 @@ class S3ObjectStore:
         self.store_id = f"s3:{bucket}" + (f"/{self.prefix}" if self.prefix else "")
         self._client = client
         self._region = region
+        # QA audit BE-001: when set, every object is written with SSE-KMS under THIS key (an explicit customer-managed key, not the bucket default).
+        self.sse_kms_key_id = (sse_kms_key_id or "").strip() or None
+
+    def _encryption_arguments(self) -> dict:
+        if not self.sse_kms_key_id:
+            return {}
+        return {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": self.sse_kms_key_id}
+
+    def bucket_encryption_problem(self) -> Optional[str]:
+        """Why the bucket's DEFAULT encryption is not SSE-KMS (None when it is, and under the configured key if one is set). One read-only AWS call
+        (`GetBucketEncryption`); used by a preflight or an operator check, not on every request. The error text never carries the bucket policy."""
+        try:
+            rules = self._s3().get_bucket_encryption(Bucket=self.bucket)["ServerSideEncryptionConfiguration"]["Rules"]
+        except Exception as exc:  # noqa: BLE001
+            code = _aws_error_code(exc)
+            if code == "ServerSideEncryptionConfigurationNotFoundError":
+                return "the bucket has no default encryption configured"
+            return f"the bucket's encryption could not be read ({code or type(exc).__name__})"
+        defaults = [r.get("ApplyServerSideEncryptionByDefault") or {} for r in rules]
+        kms = [d for d in defaults if d.get("SSEAlgorithm") == "aws:kms"]
+        if not kms:
+            return "the bucket's default encryption is not SSE-KMS"
+        if self.sse_kms_key_id and not any(self.sse_kms_key_id in str(d.get("KMSMasterKeyID", "")) or str(d.get("KMSMasterKeyID", "")) in self.sse_kms_key_id for d in kms):
+            return "the bucket's default encryption uses a different KMS key from the configured one"
+        return None
 
     def _s3(self):
         if self._client is None:
@@ -302,6 +333,7 @@ class S3ObjectStore:
             ChecksumSHA256=base64.b64encode(bytes.fromhex(sha256)).decode("ascii"),
             ObjectLockMode=self.lock_mode,
             ObjectLockRetainUntilDate=retain_until,
+            **self._encryption_arguments(),
         )
         version_id = response.get("VersionId")
         if not version_id or version_id == "null":
@@ -364,6 +396,7 @@ STORE_ENV = "CLINICAL_ARTIFACT_STORE"  # "s3"
 BUCKET_ENV = "CLINICAL_ARTIFACT_S3_BUCKET"
 PREFIX_ENV = "CLINICAL_ARTIFACT_S3_PREFIX"
 REGION_ENV = "CLINICAL_ARTIFACT_S3_REGION"
+SSE_KMS_KEY_ENV = "CLINICAL_ARTIFACT_S3_SSE_KMS_KEY_ID"  # optional; unset: objects use the bucket's default encryption, whatever the operator set
 LOCK_MODE_ENV = "CLINICAL_ARTIFACT_LOCK_MODE"  # no default: governance versus compliance is undecided
 STAGING_DAYS_ENV = "CLINICAL_ARTIFACT_STAGING_RETENTION_DAYS"  # no default: the period is the founder's to set
 
@@ -485,6 +518,7 @@ def settings_from_environment(env: Optional[Mapping[str, str]] = None) -> Option
         lock_mode=mode,
         prefix=(env.get(PREFIX_ENV) or "").strip(),
         region=region,
+        sse_kms_key_id=env.get(SSE_KMS_KEY_ENV),
         client=emulator_client(test_endpoint, region or "us-east-1") if test_endpoint else None,
     )
     if test_endpoint:
@@ -493,7 +527,7 @@ def settings_from_environment(env: Optional[Mapping[str, str]] = None) -> Option
     return ArtifactSettings(store=store, staging_retention_days=days)
 
 
-_CACHE_KEYS = (STORE_ENV, BUCKET_ENV, PREFIX_ENV, REGION_ENV, LOCK_MODE_ENV, STAGING_DAYS_ENV, TEST_ENDPOINT_ENV, *AMBIENT_ENDPOINT_ENVS)
+_CACHE_KEYS = (STORE_ENV, BUCKET_ENV, PREFIX_ENV, REGION_ENV, SSE_KMS_KEY_ENV, LOCK_MODE_ENV, STAGING_DAYS_ENV, TEST_ENDPOINT_ENV, *AMBIENT_ENDPOINT_ENVS)
 _settings_cache: Dict[Tuple[object, ...], Optional[ArtifactSettings]] = {}
 _settings_cache_lock = threading.Lock()
 

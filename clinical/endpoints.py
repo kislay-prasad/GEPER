@@ -41,8 +41,9 @@ from clinical.data_access import (
     NotFoundError,
     Session,
 )
+from clinical.route_classes import BoundedBodyRoute
 
-router = APIRouter(prefix="/exceptions", tags=["exceptions"])
+router = APIRouter(prefix="/exceptions", tags=["exceptions"], route_class=BoundedBodyRoute)
 
 # A SECOND ROUTER IN THIS MODULE, AND IT CARRIES NO PREFIX. `router` above is
 # prefixed `/exceptions`, so a route outside that tree cannot live on it. The
@@ -52,7 +53,7 @@ router = APIRouter(prefix="/exceptions", tags=["exceptions"])
 # `auth_endpoints.py` is pinned by a structural guard NOT to import either
 # session dependency, precisely so that a login route can never grow into one
 # that accepts a session.
-session_router = APIRouter(tags=["authentication"])
+session_router = APIRouter(tags=["authentication"], route_class=BoundedBodyRoute)
 
 
 class ExceptionListItem(BaseModel):

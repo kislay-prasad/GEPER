@@ -75,6 +75,7 @@ from clinical.portal_endpoints import (
     _get_patient_session,
     _get_patient_session_password_change_allowed,
 )
+from clinical.route_classes import BoundedBodyRoute
 
 # The two self-service routes and the portal route share ONE throttle class with login and a window of their own. Keyed on the
 # account (see `_rate_limit_*`), so `CLINICAL_PASSWORD_MAX_TRACKED_ACCOUNTS` bounds the table, not a source-address count.
@@ -84,8 +85,8 @@ _PASSWORD_THROTTLE = _InProcessLoginThrottle(
     max_tracked_sources=_int_env("CLINICAL_PASSWORD_MAX_TRACKED_ACCOUNTS", 4096),
 )
 
-router = APIRouter(tags=["credentials"])
-admin_router = APIRouter(prefix="/admin", tags=["administration"])
+router = APIRouter(tags=["credentials"], route_class=BoundedBodyRoute)
+admin_router = APIRouter(prefix="/admin", tags=["administration"], route_class=BoundedBodyRoute)
 
 
 def _throttle(key: str) -> None:

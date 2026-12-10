@@ -3038,6 +3038,56 @@ def _is_transactional(func: Any) -> bool:
     return getattr(func, "__code__", None) is _TRANSACTIONAL_CODE
 
 
+# QA audit BE-007. A request that serves a person (modes `web` and `auth`) must not be able to hold a connection, a lock or an open transaction without limit: with
+# one connection per request and a small gate in front of them (clinical/endpoints.py), one slow statement or one abandoned transaction would turn into 503s for
+# everyone. The limits are set TRANSACTION-LOCAL (`set_config(..., true)`), so they hold behind a transaction-pooling proxy and never leak between requests.
+# The numbers are ENGINEERING DEFAULTS, not clinical or legal figures; an operator sets them with the variables below (a malformed value refuses to start).
+# The `worker` and `provision` modes, the retention principal, the migrator and the maintenance tools are NOT limited here: they legitimately run long.
+REQUEST_TIMEOUT_MODES = ("web", "auth")
+REQUEST_TIMEOUT_SETTINGS = (
+    ("statement_timeout", "CLINICAL_STATEMENT_TIMEOUT_MS", 30_000),
+    ("lock_timeout", "CLINICAL_LOCK_TIMEOUT_MS", 5_000),
+    ("idle_in_transaction_session_timeout", "CLINICAL_IDLE_IN_TRANSACTION_TIMEOUT_MS", 60_000),
+)
+_MAX_REQUEST_TIMEOUT_MS = 3_600_000  # an hour: a ceiling for a configured value, so "unlimited" cannot be configured by accident
+
+
+def request_timeouts_from_environment(environ: Optional[Mapping[str, str]] = None) -> dict[str, int]:
+    """The PostgreSQL timeouts (milliseconds) applied to each web/auth transaction. Unset or blank: the default. A value that is SET but is not a whole number in
+    1..3,600,000 raises `ConfigurationError` naming the variable, as every limit in this service does."""
+    env = os.environ if environ is None else environ
+    out: dict[str, int] = {}
+    for setting, variable, default in REQUEST_TIMEOUT_SETTINGS:
+        raw = str(env.get(variable, "")).strip()
+        if not raw:
+            out[setting] = default
+            continue
+        try:
+            value = int(raw)
+        except ValueError:
+            raise ConfigurationError(f"{variable}={raw!r} is not a whole number of milliseconds.") from None
+        if not 1 <= value <= _MAX_REQUEST_TIMEOUT_MS:
+            raise ConfigurationError(f"{variable}={value} must be between 1 and {_MAX_REQUEST_TIMEOUT_MS} milliseconds.")
+        out[setting] = value
+    return out
+
+
+def _apply_request_timeouts(self) -> None:
+    """Set this transaction's statement, lock and idle-in-transaction limits (web and auth modes only; see above)."""
+    timeouts = getattr(self, "_request_timeouts", None)
+    if not timeouts:
+        return
+    connection = self._DataAccess__connection
+    if not hasattr(connection, "cursor"):  # a test double that never reaches a database
+        return
+    cursor = connection.cursor()
+    try:
+        for setting, value in timeouts.items():
+            cursor.execute("SELECT set_config(%s, %s, true)", (setting, str(value)))
+    finally:
+        cursor.close()
+
+
 def transactional(func):
     """
     Decorator that wraps a DataAccess method in explicit transaction management.
@@ -3051,6 +3101,7 @@ def transactional(func):
             return func(self, *args, **kwargs)
         self._in_transaction = True
         try:
+            _apply_request_timeouts(self)
             _bind_org_context(self, args, kwargs)
             result = func(self, *args, **kwargs)
             self._DataAccess__connection.commit()
@@ -3131,6 +3182,7 @@ class DataAccess:
         if tenant_mode not in MODES:
             raise ValueError(f"unknown tenant_mode {tenant_mode!r}")
         self._tenant_mode = tenant_mode
+        self._request_timeouts = request_timeouts_from_environment() if tenant_mode in REQUEST_TIMEOUT_MODES else None
         # D-07: the immutable object store the FINAL signed artefacts live in, and the staging retention period their objects are
         # first written with. Both come from explicit deployment settings with NO default (the lock mode and the period are
         # undecided); when neither is supplied nor configured, finalising and releasing REFUSE (fail closed). Resolved lazily so a

@@ -359,12 +359,12 @@ from clinical.data_access import (
     scrub_audit_details,
 )
 from clinical.endpoints import _get_data_access, _get_session, _request_scoped_data_access
-from clinical.route_classes import NoEchoRoute
+from clinical.route_classes import BoundedBodyRoute, NoEchoRoute
 
 # PREFIXED, so that every administrative path is visibly administrative in
 # the route census and in any access log, and so that a reverse proxy or a
 # future network policy can speak about the whole surface in one rule.
-router = APIRouter(prefix="/admin", tags=["administration"])
+router = APIRouter(prefix="/admin", tags=["administration"], route_class=BoundedBodyRoute)
 
 
 # ─── THE TWO REFUSALS THIS FILE OWNS ─────────────────────────────────────────

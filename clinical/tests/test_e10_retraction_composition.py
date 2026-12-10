@@ -112,6 +112,9 @@ RETRACTION_COMPOSITION_EXEMPT = {
     # second person can take on a draft breach notification to the regulator, held in `breach_report_events`. It reads no clinical report,
     # `reports.state` or release event, hands nothing to a consumer, and a clinical retraction has no meaning for it.
     "decide_breach_report",
+    # `decide_qc_correction` (migration 0035, QA-BUG-010) matches the word 'approved', but it is the second person's decision on a request to
+    # correct a FAILED QC verdict of a SAMPLE. It reads no report, `reports.state` or release event and hands nothing to a consumer.
+    "decide_qc_correction",
     # PULLED INTO SCOPE BY THE w123 WIDENING, listed here rather than left to
     # be discovered, because an exemption nobody wrote down is the same thing
     # as a matcher that never matched.

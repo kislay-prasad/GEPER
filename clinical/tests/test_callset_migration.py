@@ -228,6 +228,7 @@ class TestOwnershipAndPrivileges:
                     "platform_session_end",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
                     "platform_session_touch",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
                     "platform_set_organisation_status",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
+                    "platform_set_organisation_timezone",  # 0037: operator-only (pinned in test_onb_db_privileges.py)
                     "platform_update_organisation",  # 0024 (hospital onboarding, WP1): operator-plane / invitation function; its EXECUTE grants are pinned in test_onb_db_privileges.py
                     "provisioning_may_insert",  # 0023 (V1 finding R-7): admits a provisioning INSERT only for an organisation with no users / assignments yet
                     "purge_operator_binding",  # 0024 (hospital onboarding, WP1): an internal helper no role executes

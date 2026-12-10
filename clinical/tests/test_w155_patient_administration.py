@@ -1412,7 +1412,9 @@ class TestTheUngatedThreeAreStoppedAndNotWired:
         `/admin` would encode the reading the ruling rejects."""
         callers = TestNoPublicPatientSelfRegistration._production_callers
         for name in ("create_patient", "record_consent", "withdraw_consent"):
-            assert [path for path, _ in callers(name)] == ["clinical/clinic_endpoints.py"], (name, callers(name))
+            # QA-BUG-002: `create_patient` has two call sites, both in the clinic router (registration, and registration after a duplicate decision)
+            expected = ["clinical/clinic_endpoints.py"] * (2 if name == "create_patient" else 1)
+            assert [path for path, _ in callers(name)] == expected, (name, callers(name))
 
     def test_the_administrative_surface_has_no_patient_or_consent_write_route(self):
         """

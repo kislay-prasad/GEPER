@@ -72,6 +72,7 @@ BUSINESS_UNIQUE = frozenset(
         ("retraction_notifications", "uk_retraction_notification_consumer"),
         ("retraction_review_events", "uk_retraction_review_completed_once"),
         ("retraction_review_events", "uk_retraction_review_opened_once"),
+        ("sample_qc_correction_decisions", "sample_qc_correction_decisions_one_per_request"),  # QA-BUG-010: a request is decided once; the 409 net answers a race
         ("sessions", "sessions_token_hash"),
         ("staff_invitations", "staff_invitations_one_pending_per_email"),
         ("staff_invitations", "staff_invitations_token_hash_unique"),

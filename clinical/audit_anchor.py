@@ -42,6 +42,7 @@ from . import audit_anchor_signing as signing
 
 ANCHOR_SCHEMA = "geper-audit-anchor/1"
 ROW_TAG = "geper-audit-row/1"
+ROW_TAG_V2 = "geper-audit-row/2"  # migration 0034: a row that carries a user_agent hashes with it; a row without one stays /1, byte for byte
 BATCH_TAG = "geper-audit-batch/1"
 ZERO_DIGEST = "0" * 64
 KEY_PREFIX = "audit-anchors"
@@ -68,7 +69,7 @@ WARNING = frozenset({"unanchored_tail", "store_emulated", "governance_mode", "su
 
 SELECT_ROWS_SQL = (
     'SELECT log_id::text AS id_text, org_id::text, user_id::text, "timestamp", actor_role, action, resource_type, resource_id, outcome, '
-    "details::text, ip_address::text FROM public.audit_log WHERE log_id > %s AND log_id <= %s ORDER BY public.audit_log.log_id"
+    "details::text, ip_address::text, user_agent FROM public.audit_log WHERE log_id > %s AND log_id <= %s ORDER BY public.audit_log.log_id"
 )
 
 
@@ -102,23 +103,24 @@ def canonical_row(
     outcome: Optional[str],
     details_text: Optional[str],
     ip_text: Optional[str],
+    user_agent: Optional[str] = None,
 ) -> str:
-    return "\n".join(
-        (
-            ROW_TAG,
-            canon_field(log_id),
-            canon_field(org_id),
-            canon_field(user_id),
-            canon_field(format_timestamp(timestamp)),
-            canon_field(actor_role),
-            canon_field(action),
-            canon_field(resource_type),
-            canon_field(resource_id),
-            canon_field(outcome),
-            canon_field(details_text),
-            canon_field(ip_text),
-        )
+    fields = (
+        canon_field(log_id),
+        canon_field(org_id),
+        canon_field(user_id),
+        canon_field(format_timestamp(timestamp)),
+        canon_field(actor_role),
+        canon_field(action),
+        canon_field(resource_type),
+        canon_field(resource_id),
+        canon_field(outcome),
+        canon_field(details_text),
+        canon_field(ip_text),
     )
+    if user_agent is not None:
+        return "\n".join((ROW_TAG_V2, *fields, canon_field(user_agent)))
+    return "\n".join((ROW_TAG, *fields))
 
 
 def row_digest(row: Sequence[Any]) -> str:

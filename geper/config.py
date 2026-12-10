@@ -110,6 +110,7 @@ def _load_yaml_config_overrides() -> None:
         "output_dir": "GEPER_OUTPUT_DIR",
         "cache_dir": "GEPER_CACHE_DIR",
         "checkpoint_interval": "GEPER_CHECKPOINT_INTERVAL",
+        "vcf_chunk_size": "GEPER_VCF_CHUNK_SIZE",
         "ai_only": "GEPER_AI_ONLY",
         "enable_profiling": "GEPER_ENABLE_PROFILING",
         "blast.disk_cache": "GEPER_BLAST_DISK_CACHE",
@@ -2526,6 +2527,9 @@ class GeperConfig:
     # to disk mid-run. Small enough to survive a Colab disconnect without
     # losing much work, large enough not to dominate runtime with I/O.
     CHECKPOINT_INTERVAL: int = int(os.environ.get("GEPER_CHECKPOINT_INTERVAL", "25"))
+    #: QA-OBS-007: how many VCF records the pipeline holds at once. The VCF is streamed in chunks of this size (input memory is bounded by it,
+    #: not by the file). It is also the unit of the Ensembl / BLAST / MMSplice batch prefetch. A value below 1 is treated as 1.
+    VCF_CHUNK_SIZE: int = int(os.environ.get("GEPER_VCF_CHUNK_SIZE", "500"))
 
     # AI-only mode: skip BLAST entirely (no NCBI submission, no local
     # blastn subprocess, no disk-cache lookups) and rely solely on the

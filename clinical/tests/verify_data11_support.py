@@ -146,6 +146,8 @@ def _value(ty: str) -> Any:
         return json.dumps({})
     if ty == "bytea":
         return uuid.uuid4().bytes * 2
+    if ty == "uuid[]":
+        return "{" + str(uuid.uuid4()) + "}"  # MIGRATION 0036: patient_duplicate_decisions.matched_patient_ids (at least one matched patient)
     if ty == "text[]":
         return "{}"  # MIGRATION 0029: guardian_consent_policy_versions.accepted_methods (an empty list: fail closed)
     raise AssertionError(f"verify_data11_support cannot synthesise a value of type {ty}: extend _value()")
@@ -198,6 +200,11 @@ _OVERRIDES: dict[str, dict[str, Any]] = {
     "breach_affected_persons": {"basis": "confirmed"},
     "breach_notice_deliveries": {"outcome": "delivered"},
     "call_set_events": {"actor_role": "Lab technician"},
+    # MIGRATION 0035 (QA-BUG-010): a QC correction request is pinned to failed -> passed, and a decision is one of two words
+    "sample_qc_correction_requests": {"original_qc_status": "failed", "proposed_qc_status": "passed"},
+    "sample_qc_correction_decisions": {"decision": "approved"},
+    # MIGRATION 0036 (QA-BUG-002): a duplicate decision names at least one matched patient (an array column the generic seeding cannot synthesise)
+    "patient_duplicate_decisions": {"decision": "registered_anyway", "matched_patient_ids": lambda: "{" + str(uuid.uuid4()) + "}"},
     "report_legal_hold_events": {"event": "released"},
     "call_sets": {
         "source_vcf": b"x",

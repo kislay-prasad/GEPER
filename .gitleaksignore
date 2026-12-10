@@ -63,3 +63,10 @@ docs/review/evidence/onb59/publisher_metadata/facebook_esm2.json:generic-api-key
 #    The register line itself lives only on the PR #62 branch and must be allow-listed on that branch, not here (this file may only name files
 #    that exist on this branch; geper/tests/test_b2_secret_scan_allowlist.py).
 .gitleaksignore:generic-api-key:61
+
+# 9. A SYNTHETIC NEGATIVE EXAMPLE IN A TEST (PR #81, 2026-12-10): commit 60ff58c added geper/tests/test_gitleaks_schema_stamp_allowlist.py, whose
+#    "matches nothing else" check lists made-up strings that the narrow schema-stamp allow-list in .gitleaks.toml must NOT match, one of them shaped
+#    like an AWS access key id (an obvious placeholder, not an issued key). The generic rule matched it at line 45. HEAD no longer contains the literal
+#    (the test builds it from two halves), but the finding stays in the history (no rewrite), hence this short path:rule:line entry.
+#    Reviewer confirmation pending, like every entry in this file.
+geper/tests/test_gitleaks_schema_stamp_allowlist.py:aws-access-token:45

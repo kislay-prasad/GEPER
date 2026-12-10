@@ -7519,8 +7519,8 @@ ALTER TABLE breach_incidents
 ALTER TABLE breach_incidents
     ADD CONSTRAINT breach_incidents_reporter_fk FOREIGN KEY (org_id, reporter_user_id) REFERENCES users (org_id, user_id);
 
--- ── from 0034_idempotency_keys.sql ──
--- clinical/migrations/0034_idempotency_keys.sql
+-- ── from 0034_idempotent_writes.sql ──
+-- clinical/migrations/0034_idempotent_writes.sql
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- BE-019: AN `Idempotency-Key` FOR WRITES THAT A CLIENT MAY RETRY. A client that times out and retries a POST can create the thing twice.
 -- With the header, a repeat of the SAME request returns the FIRST result and does nothing more; the same key with a DIFFERENT request is
@@ -7528,8 +7528,8 @@ ALTER TABLE breach_incidents
 --
 -- WHAT IS STORED: a SHA-256 of the key (never the key), a SHA-256 of the request, the route, the state, and, once finished, the status code
 -- and the JSON response of a SUCCESSFUL call. Only routes whose responses carry no clinical content use it (see docs/india_readiness/38).
--- Rows are deleted after a time to live (application setting, default 24 hours).
--- TENANT ISOLATION: row-level security as on every other organisation table; the web and worker roles see their bound organisation only.
+-- Rows are deleted once they are older than a time to live (an application setting, 24 hours unless changed).
+-- TENANT ISOLATION: row-level security as on every other organisation table; the web and worker roles see only the organisation they are bound to.
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 -- MIGRATION-ASSERT: to_regclass('idempotency_keys') IS NOT NULL
@@ -7649,4 +7649,4 @@ INSERT INTO schema_migrations (version, name, checksum) VALUES
     (31, 'breach_reporting_workflow', 'a99b7b2cc4c4696dae965f95836030823155e4e1affdb3b347e7dbdfb0840cb3'),
     (32, 'shared_rate_limits', 'f41396841ebd230347c472b3cd552682f69b68fcb4daa3e0ad820b1eb4e1b3f3'),
     (33, 'breach_incident_fields', '94528c0254237fc703e25f181084062d2701e7db40241c3f8e4bde4da4fe6702'),
-    (34, 'idempotency_keys', 'b33abdd4ca77d47fa2a77af8c085cb784b1ba1dcc0ee80f7c0a767f67947f0d0');
+    (34, 'idempotent_writes', 'dace3f15668e0296bb9264e5dba0ef00f688b8db3e65a648d1292d6a53dc2338');

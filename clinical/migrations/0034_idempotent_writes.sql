@@ -1,4 +1,4 @@
--- clinical/migrations/0034_idempotency_keys.sql
+-- clinical/migrations/0034_idempotent_writes.sql
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- BE-019: AN `Idempotency-Key` FOR WRITES THAT A CLIENT MAY RETRY. A client that times out and retries a POST can create the thing twice.
 -- With the header, a repeat of the SAME request returns the FIRST result and does nothing more; the same key with a DIFFERENT request is
@@ -6,8 +6,8 @@
 --
 -- WHAT IS STORED: a SHA-256 of the key (never the key), a SHA-256 of the request, the route, the state, and, once finished, the status code
 -- and the JSON response of a SUCCESSFUL call. Only routes whose responses carry no clinical content use it (see docs/india_readiness/38).
--- Rows are deleted after a time to live (application setting, default 24 hours).
--- TENANT ISOLATION: row-level security as on every other organisation table; the web and worker roles see their bound organisation only.
+-- Rows are deleted once they are older than a time to live (an application setting, 24 hours unless changed).
+-- TENANT ISOLATION: row-level security as on every other organisation table; the web and worker roles see only the organisation they are bound to.
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 -- MIGRATION-ASSERT: to_regclass('idempotency_keys') IS NOT NULL

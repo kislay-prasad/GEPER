@@ -1868,6 +1868,21 @@ def default_secret_cipher(raw: Optional[str] = None) -> Optional[SecretCipher]:
     authentication failure. Absent is a deployment that has not turned MFA on;
     malformed is a deployment that thinks it has.
     """
+    # QA audit BE-002: an optional key-management provider (clinical/kms.py). Unset: nothing below changes. Set: new values are envelope-encrypted under it,
+    # and values written before it (Fernet, from the two shares) still decrypt through `legacy`. A malformed provider configuration REFUSES, never "no key".
+    from clinical import kms as _kms
+
+    try:
+        _provider = _kms.provider_from_environment()
+        _cache_seconds = _kms.data_key_cache_seconds_from_environment() if _provider is not None else 0.0
+    except _kms.KmsError as exc:
+        raise ConfigurationError(f"The key-management configuration is not usable: {exc}") from None
+
+    def _through_kms(legacy_cipher: Optional[SecretCipher]) -> Optional[SecretCipher]:
+        if _provider is None:
+            return legacy_cipher
+        return _kms.EnvelopeSecretCipher(_provider, "totp-secret", legacy=legacy_cipher, data_key_cache_seconds=_cache_seconds)
+
     if raw is None:
         # D-09 (founder decision: two distinct custodians for key access). In the production configuration the key is accepted ONLY as two
         # shares in two separately mounted files (`clinical/key_custody.py`); the old single-key variable is accepted ONLY while the
@@ -1885,7 +1900,7 @@ def default_secret_cipher(raw: Optional[str] = None) -> Optional[SecretCipher]:
                 raise ConfigurationError(
                     f"Both the key shares and {TOTP_SECRET_KEYS_ENV} are set; set exactly one (the shares are the only accepted form)."
                 )
-            return FernetSecretCipher(shared.split(","))
+            return _through_kms(FernetSecretCipher(shared.split(",")))
         if legacy and not key_custody.LEGACY_SINGLE_KEY_ACCEPTED:
             raise ConfigurationError(
                 f"{TOTP_SECRET_KEYS_ENV} is no longer accepted: the key must be supplied as two shares from two custodians "
@@ -1895,8 +1910,8 @@ def default_secret_cipher(raw: Optional[str] = None) -> Optional[SecretCipher]:
     else:
         value = raw.strip()
     if not value:
-        return None
-    return FernetSecretCipher(value.split(","))
+        return _through_kms(None)
+    return _through_kms(FernetSecretCipher(value.split(",")))
 
 
 @dataclass(frozen=True)

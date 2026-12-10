@@ -12,7 +12,7 @@
 -- Nothing here decides that an incident is reportable, and no category list here is a statement of what CERT-In requires.
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
--- MIGRATION-ASSERT: (SELECT count(*) FROM information_schema.columns WHERE table_name = 'breach_incidents' AND column_name IN ('incident_category', 'affected_systems', 'detected_at', 'reporter_user_id')) = 4
+-- MIGRATION-ASSERT: (SELECT count(*) FROM pg_attribute WHERE attrelid = to_regclass('breach_incidents') AND attname IN ('incident_category', 'affected_systems', 'detected_at', 'reporter_user_id') AND NOT attisdropped) = 4
 -- MIGRATION-ASSERT: NOT EXISTS (SELECT 1 FROM information_schema.role_table_grants WHERE table_name = 'breach_incidents' AND grantee IN ('clinical_web', 'clinical_worker', 'clinical_retention', 'clinical_auth', 'clinical_platform') AND privilege_type IN ('UPDATE', 'DELETE', 'TRUNCATE'))
 
 ALTER TABLE breach_incidents

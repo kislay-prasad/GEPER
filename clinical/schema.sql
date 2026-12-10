@@ -7507,7 +7507,7 @@ GRANT EXECUTE ON FUNCTION public.rate_limit_hit(TEXT, TEXT, INTEGER, INTEGER) TO
 -- Nothing here decides that an incident is reportable, and no category list here is a statement of what CERT-In requires.
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
--- MIGRATION-ASSERT: (SELECT count(*) FROM information_schema.columns WHERE table_name = 'breach_incidents' AND column_name IN ('incident_category', 'affected_systems', 'detected_at', 'reporter_user_id')) = 4
+-- MIGRATION-ASSERT: (SELECT count(*) FROM pg_attribute WHERE attrelid = to_regclass('breach_incidents') AND attname IN ('incident_category', 'affected_systems', 'detected_at', 'reporter_user_id') AND NOT attisdropped) = 4
 -- MIGRATION-ASSERT: NOT EXISTS (SELECT 1 FROM information_schema.role_table_grants WHERE table_name = 'breach_incidents' AND grantee IN ('clinical_web', 'clinical_worker', 'clinical_retention', 'clinical_auth', 'clinical_platform') AND privilege_type IN ('UPDATE', 'DELETE', 'TRUNCATE'))
 
 ALTER TABLE breach_incidents
@@ -7605,4 +7605,4 @@ INSERT INTO schema_migrations (version, name, checksum) VALUES
     (30, 'data_principal_request_periods', 'd9b73bcc44d160d524c0b10a5ecfd12fe006c5e92c10f3258fbab10c2a6f08f2'),
     (31, 'breach_reporting_workflow', 'a99b7b2cc4c4696dae965f95836030823155e4e1affdb3b347e7dbdfb0840cb3'),
     (32, 'shared_rate_limits', 'f41396841ebd230347c472b3cd552682f69b68fcb4daa3e0ad820b1eb4e1b3f3'),
-    (33, 'breach_incident_fields', '42886faa756ec964b0f070e1d835ab337b494a379733bdd262e10cd543658ac9');
+    (33, 'breach_incident_fields', '94528c0254237fc703e25f181084062d2701e7db40241c3f8e4bde4da4fe6702');

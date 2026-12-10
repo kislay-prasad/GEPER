@@ -268,9 +268,11 @@ def _clinical_database_is_reachable() -> None:
     # FIRST, before any connection: every database fixture in this package
     # drops the schema of the database the DSN names. A DSN alone is not
     # consent to that -- see clinical/tests/db_guard.py.
-    from clinical.tests.db_guard import exit_unless_disposable
+    from clinical.tests.db_guard import claim_database, exit_unless_disposable
 
     exit_unless_disposable(dsn)
+    # ... and one run per database: a second run would DROP SCHEMA under this one (db_guard.claim_database).
+    claim_database(dsn)
 
     try:
         import psycopg

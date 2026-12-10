@@ -8,7 +8,7 @@
 --      The key is a SHA-256 of the throttled identity (source address, or account), computed by the application: no address is stored
 --      in clear. (A hash of an IPv4 address is still guessable by enumeration: this is pseudonymised, not anonymous. Rows live for at
 --      most two windows, then are deleted.) The table holds no organisation, no patient and no credential.
---   2. `rate_limit_hit(scope, key_hash, window_seconds, max_attempts)`: ONE atomic statement. It takes the window from the DATABASE clock
+--   2. `rate_limit_hit(scope, key_hash, window_seconds, max_attempts)`: an atomic admit (insert-if-absent, then one conditional UPDATE). It takes the window from the DATABASE clock
 --      (so workers with different clocks agree), admits the attempt only while the window's count is below the limit, and returns
 --      0 (admitted) or the seconds until the window ends (refused). A refused attempt is NOT counted, so hammering a refused key does
 --      not extend its lock-out. Exactly `max_attempts` of any number of concurrent callers are admitted: the row lock decides.
@@ -34,7 +34,7 @@ CREATE TABLE rate_limit_windows (
     scope        TEXT        NOT NULL CHECK (scope ~ '^[a-z_]{1,40}$'),
     key_hash     TEXT        NOT NULL CHECK (key_hash ~ '^[0-9a-f]{64}$'),
     window_start TIMESTAMPTZ NOT NULL,
-    attempts     INTEGER     NOT NULL CHECK (attempts > 0),
+    attempts     INTEGER     NOT NULL CHECK (attempts >= 0),
     PRIMARY KEY (scope, key_hash, window_start)
 );
 CREATE INDEX rate_limit_windows_by_start ON public.rate_limit_windows (scope, window_start);
@@ -55,14 +55,18 @@ BEGIN
     IF p_max_attempts IS NULL OR p_max_attempts < 1 OR p_max_attempts > 1000000 THEN
         RAISE EXCEPTION 'rate_limit_hit: max_attempts out of range' USING ERRCODE = '22023';
     END IF;
-    v_start := to_timestamp(floor(extract(epoch FROM v_now) / p_window_seconds) * p_window_seconds);
+    v_start := to_timestamp(floor(date_part('epoch', v_now) / p_window_seconds) * p_window_seconds);
 
-    -- Atomic admit: the conflicting row is locked, the WHERE is evaluated on its latest committed value, and no row comes back once
-    -- the window is full. Concurrent callers therefore cannot both take the last slot.
-    INSERT INTO public.rate_limit_windows AS w (scope, key_hash, window_start, attempts)
-    VALUES (p_scope, p_key_hash, v_start, 1)
-    ON CONFLICT (scope, key_hash, window_start)
-    DO UPDATE SET attempts = w.attempts + 1 WHERE w.attempts < p_max_attempts
+    -- Atomic admit. The row for this (scope, key, window) is made to exist, then ONE UPDATE adds the attempt only while the count is below the limit: the
+    -- UPDATE locks the row and re-reads its latest committed value, so concurrent callers cannot all take the last slot, and no row comes back once the window
+    -- is full. (A row created at 0 and never admitted is possible only for a limit of 0, which the range check above refuses.)
+    INSERT INTO public.rate_limit_windows (scope, key_hash, window_start, attempts)
+    VALUES (p_scope, p_key_hash, v_start, 0)
+    ON CONFLICT (scope, key_hash, window_start) DO NOTHING;
+
+    UPDATE public.rate_limit_windows AS w
+       SET attempts = w.attempts + 1
+     WHERE w.scope = p_scope AND w.key_hash = p_key_hash AND w.window_start = v_start AND w.attempts < p_max_attempts
     RETURNING w.attempts INTO v_admitted;
 
     IF v_admitted IS NOT NULL THEN

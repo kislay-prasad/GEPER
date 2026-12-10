@@ -78,7 +78,7 @@ ADDED_BY_0024_TO_ORGANISATIONS = (
     "authorised_contact_name", "authorised_contact_email", "authorised_contact_phone", "external_reference", "deployment_label",
     "deployment_notes", "registration_channel", "created_by_operator", "updated_at", "updated_by_kind", "updated_by", "status_changed_at",
     "status_changed_by_operator", "status_reason", "reactivation_requested_by", "reactivation_requested_at", "reactivation_reason",
-    # MIGRATION 0035 (India DOB timezone) adds the nullable `timezone`: NULL on every existing row, so it changes `x::text` and no existing value
+    # MIGRATION 0037 (India DOB timezone) adds the nullable `timezone`: NULL on every existing row, so it changes `x::text` and no existing value
     "timezone",
 )
 

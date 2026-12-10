@@ -336,7 +336,7 @@ class TestOverHttp:
 
 class TestTheMigration:
     def test_the_rollback_exists_and_refuses_while_history_exists(self, world, dao, conn, failed):
-        rollback = (MIGRATIONS / "migrations_rollback" / "0033_sample_qc_failure_is_final.rollback.sql").read_text()
+        rollback = (MIGRATIONS / "migrations_rollback" / "0035_sample_qc_failure_is_final.rollback.sql").read_text()
         dao.request_qc_correction(world["a"]["labtech"], failed, "history")
         with pytest.raises(psycopg.errors.Error):
             with conn.cursor() as cur:

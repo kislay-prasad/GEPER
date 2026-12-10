@@ -16,7 +16,7 @@ WHAT IS RECORDED, AND WHAT IS NOT.
   * nothing else: no cookies, no tokens, no request body, no query string, no other header.
 PRIVACY. An IP address and a client string are personal data. They live only in the append-only audit log (which is already the record of
 who did what); they are covered by the audit-retention decision, which is still open and is NOT decided here (docs/AUDIT_LOG_INTEGRITY.md).
-Both are part of the row's tamper-evidence digest when present (`geper-audit-row/2`, migration 0032), so they cannot be edited afterwards
+Both are part of the row's tamper-evidence digest when present (`geper-audit-row/2`, migration 0034), so they cannot be edited afterwards
 without detection.
 
 HOW IT TRAVELS. A global FastAPI dependency (`clinical/client_context_dependency.py::capture_client_context`, kept apart so this module, which the data layer imports, stays free of any web framework; an async one so that it runs in the request's own context and the

@@ -1,4 +1,4 @@
--- clinical/migrations/0035_organisation_timezone.sql
+-- clinical/migrations/0037_organisation_timezone.sql
 --
 -- India DOB timezone (docs/review/OPEN_PRODUCT_ISSUE_DOB_TIMEZONE_INDIA.md): `create_patient` refused a date of birth later than TODAY ON THE UTC CLOCK, so
 -- a baby born in India (UTC+5:30) between 00:00 and 05:30 IST could not be registered with its correct local date. This migration adds the setting the
@@ -12,7 +12,7 @@
 -- The migration does NOT change any behaviour by itself: the application keeps the UTC rule unless CLINICAL_DOB_USE_ORG_TIMEZONE is switched on, and
 -- when it is, an organisation with no timezone but country 'IN' is treated as 'Asia/Kolkata' and every other organisation without one stays on UTC.
 --
--- ROLLBACK: clinical/migrations_rollback/0035_organisation_timezone.rollback.sql (refuses while any organisation has a timezone set).
+-- ROLLBACK: clinical/migrations_rollback/0037_organisation_timezone.rollback.sql (refuses while any organisation has a timezone set).
 --
 -- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'organisations' AND column_name = 'timezone')
 -- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'organisations_timezone_shape')

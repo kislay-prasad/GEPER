@@ -616,7 +616,7 @@ class TestSubmit:
             "not eligible until validated"
         )
         # fresh checks apply to the new call set: a QC failure on its sample blocks validation
-        tamper(  # owner-level edit: a failed QC verdict is final for ordinary paths (migration 0033), so that guard is lifted for the statement
+        tamper(  # owner-level edit: a failed QC verdict is final for ordinary paths (migration 0035), so that guard is lifted for the statement
             su,
             "UPDATE samples SET qc_status = 'failed' WHERE sample_id = %s",
             (world.run.sample,),
@@ -625,7 +625,7 @@ class TestSubmit:
         )
         with pytest.raises(CallSetConflictError, match="QC"):
             dao.validate_call_set(world.interp2, fresh)
-        tamper(  # owner-level edit: a failed QC verdict is final for ordinary paths (migration 0033), so that guard is lifted for the statement
+        tamper(  # owner-level edit: a failed QC verdict is final for ordinary paths (migration 0035), so that guard is lifted for the statement
             su,
             "UPDATE samples SET qc_status = 'passed' WHERE sample_id = %s",
             (world.run.sample,),

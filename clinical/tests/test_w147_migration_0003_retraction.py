@@ -675,7 +675,7 @@ class TestReadinessCannotReportHealthyForTheWrongGeneration:
                 cur.execute("RESET ROLE")
             connection.rollback()
 
-        assert app_via_catalog == 65, (  # +3 tables of MIGRATIONS 0033 and 0034 (QA-BUG-010, QA-BUG-002)
+        assert app_via_catalog == 65, (  # +3 tables of MIGRATIONS 0035 and 0036 (QA-BUG-010, QA-BUG-002)
             app_via_catalog
         )  # (46 with MIGRATION 0026's `genomic_result_documents`) 34 + the six tables migrations 0014-0016, 0018 and 0019 grant to clinical_app + 0020's report_legal_hold_events (= 41) + MIGRATION 0024's four tables
         # (`staff_invitations`, `platform_operators`, `platform_operator_backup_codes`, `platform_sessions`): the catalogue census counts every table, whatever the role may touch

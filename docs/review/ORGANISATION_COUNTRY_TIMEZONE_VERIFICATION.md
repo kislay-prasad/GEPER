@@ -16,7 +16,7 @@ If the `timezone` or `country` column is missing (older schema), UTC is used.
 ## Important data fact
 
 `organisations.country` is a nullable `CHAR(2)`. It is empty for existing organisations unless an operator set it
-through the profile patch. Migration 0035 adds `organisations.timezone` and does **not** touch `country`.
+through the profile patch. Migration 0037 adds `organisations.timezone` and does **not** touch `country`.
 So an existing Indian organisation that never had `country` set behaves as UTC until an operator acts.
 
 ## Read-only verification query (run by the DBA against production)

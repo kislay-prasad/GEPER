@@ -42,7 +42,7 @@ from . import audit_anchor_signing as signing
 
 ANCHOR_SCHEMA = "geper-audit-anchor/1"
 ROW_TAG = "geper-audit-row/1"
-ROW_TAG_V2 = "geper-audit-row/2"  # migration 0032: a row that carries a user_agent hashes with it; a row without one stays /1, byte for byte
+ROW_TAG_V2 = "geper-audit-row/2"  # migration 0034: a row that carries a user_agent hashes with it; a row without one stays /1, byte for byte
 BATCH_TAG = "geper-audit-batch/1"
 ZERO_DIGEST = "0" * 64
 KEY_PREFIX = "audit-anchors"

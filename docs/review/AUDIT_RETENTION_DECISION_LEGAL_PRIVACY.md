@@ -9,10 +9,10 @@ Related: ruling D7 (`audit_log` is exempt from retention and is never purged), L
 
 Two recent changes widened what is kept for ever under D7:
 
-1. `audit_log.ip_address` and `audit_log.user_agent` (migration 0032) record the client context of each audited action.
+1. `audit_log.ip_address` and `audit_log.user_agent` (migration 0034) record the client context of each audited action.
    Both can be personal data.
-2. Three decision tables record who decided what: QC correction requests and decisions (migration 0033) and
-   patient duplicate decisions (migration 0034).
+2. Three decision tables record who decided what: QC correction requests and decisions (migration 0035) and
+   patient duplicate decisions (migration 0036).
 
 No code purges any of these. A test (`test_qa_retention_for_client_context_and_decision_records.py`) pins that
 there is no purge implementation, no role with UPDATE or DELETE on them, and no period constant in the code.

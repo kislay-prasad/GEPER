@@ -1,4 +1,4 @@
--- clinical/migrations/0034_patient_duplicate_decisions.sql
+-- clinical/migrations/0036_patient_duplicate_decisions.sql
 --
 -- QA-BUG-002: registering the same person twice (same name, date of birth and sex) silently made two patient rows, and a result or consent could
 -- then sit on the wrong one. After this migration the application DETECTS a possible duplicate inside the caller's own organisation and requires
@@ -13,7 +13,7 @@
 -- plus date of birth plus sex; no MRN or other identifier is introduced. The supporting index is on (org_id, dob, sex), which is how candidates are
 -- found; the name comparison happens on that short list.
 --
--- ROLLBACK: clinical/migrations_rollback/0034_patient_duplicate_decisions.rollback.sql (refuses while any decision exists).
+-- ROLLBACK: clinical/migrations_rollback/0036_patient_duplicate_decisions.rollback.sql (refuses while any decision exists).
 --
 -- MIGRATION-ASSERT: to_regclass('patient_duplicate_decisions') IS NOT NULL
 -- MIGRATION-ASSERT: to_regclass('patients_org_dob_sex') IS NOT NULL

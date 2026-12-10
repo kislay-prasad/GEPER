@@ -304,7 +304,7 @@ class TestTheMigration:
         dao.create_patient(
             a["orderer"], "Asha Rao", DOB, "F", duplicate_decision={"action": "register_anyway", "reason": "twin"}
         )
-        rollback = (MIGRATIONS / "migrations_rollback" / "0034_patient_duplicate_decisions.rollback.sql").read_text()
+        rollback = (MIGRATIONS / "migrations_rollback" / "0036_patient_duplicate_decisions.rollback.sql").read_text()
         with pytest.raises(psycopg.errors.Error):
             with conn.cursor() as cur:
                 cur.execute(rollback)

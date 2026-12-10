@@ -196,7 +196,7 @@ class TestNoTenantFunction:
         ).fetchall()
         platform = [r for r in rows if r[0].startswith("platform_")]
         others = [r for r in rows if not r[0].startswith("platform_")]
-        # 32 since 0035 (platform_set_organisation_timezone); 31 since 0025: the 22 of WP1b plus the 8 ONB-41 credential-verifier functions plus the ONB-51 read
+        # 32 since 0037 (platform_set_organisation_timezone); 31 since 0025: the 22 of WP1b plus the 8 ONB-41 credential-verifier functions plus the ONB-51 read
         assert len(platform) == 32 and len(others) >= 40, (len(platform), len(others))
         for _name, ident, _args in platform:
             assert conn.execute(

@@ -193,7 +193,7 @@ class TestTheDigestCoversTheNewColumn:
         v1 = anchor.canonical_row("7", None, None, self.TS, "r", "a", "t", "i", "o", "{}", "10.0.0.1")
         assert v1.split("\n")[0] == "geper-audit-row/1"
         assert v1 == anchor.canonical_row("7", None, None, self.TS, "r", "a", "t", "i", "o", "{}", "10.0.0.1", None)
-        assert len(v1.split("\n")) == 12  # tag + the eleven fields, as before 0032
+        assert len(v1.split("\n")) == 12  # tag + the eleven fields, as before 0034
 
     def test_a_row_with_a_user_agent_hashes_as_version_2_and_differs(self):
         a = anchor.canonical_row("7", None, None, self.TS, "r", "a", "t", "i", "o", "{}", "10.0.0.1", "ua/1")

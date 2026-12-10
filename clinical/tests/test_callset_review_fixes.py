@@ -107,7 +107,7 @@ def purgeable(su, dao, world):
 
 
 def _qc(su, w, run, status):
-    # Owner-level edit. A FAILED verdict is final for every ordinary path (migration 0033, QA-BUG-010), so restoring 'passed' lifts that guard
+    # Owner-level edit. A FAILED verdict is final for every ordinary path (migration 0035, QA-BUG-010), so restoring 'passed' lifts that guard
     # for the statement, as `tamper` does for every owner-level edit; the guard itself is covered by test_qa_bug_010_failed_qc_is_final.py.
     tamper(
         su,

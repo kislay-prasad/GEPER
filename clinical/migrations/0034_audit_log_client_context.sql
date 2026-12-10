@@ -1,4 +1,4 @@
--- clinical/migrations/0032_audit_log_client_context.sql
+-- clinical/migrations/0034_audit_log_client_context.sql
 --
 -- QA-OBS-004: record the client (address + software) on audit rows. `audit_log.ip_address` already exists and is part of the tamper-evidence
 -- digest; this migration adds the `user_agent` column next to it and makes it part of the digest TOO, so neither can be rewritten unnoticed.
@@ -10,7 +10,7 @@
 --   * the audit verifier role may read the new column (it hashes every field it is asked to verify); no other role gains anything, and the
 --     append-only triggers already refuse UPDATE/DELETE/TRUNCATE for everyone, so the column cannot be edited after the fact.
 --
--- ROLLBACK: clinical/migrations_rollback/0032_audit_log_client_context.rollback.sql (REFUSES while any row carries a user_agent: dropping the
+-- ROLLBACK: clinical/migrations_rollback/0034_audit_log_client_context.rollback.sql (REFUSES while any row carries a user_agent: dropping the
 -- column would change the digest of a sealed row and destroy evidence).
 --
 -- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.audit_log'::regclass AND a.attname = 'user_agent' AND a.atttypid = 'text'::regtype AND NOT a.attnotnull AND NOT a.attisdropped)

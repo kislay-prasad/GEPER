@@ -1,5 +1,5 @@
 """
-India DOB timezone (docs/review/OPEN_PRODUCT_ISSUE_DOB_TIMEZONE_INDIA.md), migration 0035.
+India DOB timezone (docs/review/OPEN_PRODUCT_ISSUE_DOB_TIMEZONE_INDIA.md), migration 0037.
 
 Before: the date-of-birth "not in the future" check used the UTC date, so a baby born in India between 00:00 and 05:30 IST was refused. Now an
 organisation may have an IANA `timezone` (set only by the platform operator, validated, audited); with CLINICAL_DOB_USE_ORG_TIMEZONE on, "today" is that
@@ -251,7 +251,7 @@ class TestPlatformAccessValidation:
 class TestTheMigration:
     def test_the_rollback_refuses_while_a_zone_is_configured(self, world, conn):
         _set(conn, world["a"]["org_id"], "Asia/Kolkata", "IN")
-        rollback = (MIGRATIONS / "migrations_rollback" / "0035_organisation_timezone.rollback.sql").read_text()
+        rollback = (MIGRATIONS / "migrations_rollback" / "0037_organisation_timezone.rollback.sql").read_text()
         with pytest.raises(psycopg.errors.Error):
             with conn.cursor() as cur:
                 cur.execute(rollback)

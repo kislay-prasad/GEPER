@@ -7402,8 +7402,8 @@ CREATE POLICY tenant_bound_retention ON breach_report_events FOR ALL TO clinical
 CREATE POLICY tenant_bound_retention ON breach_affected_persons FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
 CREATE POLICY tenant_bound_retention ON breach_notice_deliveries FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
 
--- ── from 0032_audit_log_client_context.sql ──
--- clinical/migrations/0032_audit_log_client_context.sql
+-- ── from 0034_audit_log_client_context.sql ──
+-- clinical/migrations/0034_audit_log_client_context.sql
 --
 -- QA-OBS-004: record the client (address + software) on audit rows. `audit_log.ip_address` already exists and is part of the tamper-evidence
 -- digest; this migration adds the `user_agent` column next to it and makes it part of the digest TOO, so neither can be rewritten unnoticed.
@@ -7415,7 +7415,7 @@ CREATE POLICY tenant_bound_retention ON breach_notice_deliveries FOR ALL TO clin
 --   * the audit verifier role may read the new column (it hashes every field it is asked to verify); no other role gains anything, and the
 --     append-only triggers already refuse UPDATE/DELETE/TRUNCATE for everyone, so the column cannot be edited after the fact.
 --
--- ROLLBACK: clinical/migrations_rollback/0032_audit_log_client_context.rollback.sql (REFUSES while any row carries a user_agent: dropping the
+-- ROLLBACK: clinical/migrations_rollback/0034_audit_log_client_context.rollback.sql (REFUSES while any row carries a user_agent: dropping the
 -- column would change the digest of a sealed row and destroy evidence).
 --
 -- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.audit_log'::regclass AND a.attname = 'user_agent' AND a.atttypid = 'text'::regtype AND NOT a.attnotnull AND NOT a.attisdropped)
@@ -7447,8 +7447,8 @@ $$;
 
 GRANT SELECT (user_agent) ON public.audit_log TO clinical_audit_verifier;
 
--- ── from 0033_sample_qc_failure_is_final.sql ──
--- clinical/migrations/0033_sample_qc_failure_is_final.sql
+-- ── from 0035_sample_qc_failure_is_final.sql ──
+-- clinical/migrations/0035_sample_qc_failure_is_final.sql
 --
 -- QA-BUG-010: a FAILED QC verdict used to be reversible with one ordinary call (`record_qc` simply overwrote the row), so a specimen that failed could
 -- be sequenced after a quiet re-click, with the failure left in no record. After this migration:
@@ -7465,7 +7465,7 @@ GRANT SELECT (user_agent) ON public.audit_log TO clinical_audit_verifier;
 -- The original failed verdict stays in the request's `original_*` columns for ever; the audit log carries the three events separately
 -- (`qc_correction_requested`, `qc_correction_decided`, and the `qc_recorded` row of the first verdict).
 --
--- ROLLBACK: clinical/migrations_rollback/0033_sample_qc_failure_is_final.rollback.sql (DESTRUCTIVE for the two correction tables: export them first).
+-- ROLLBACK: clinical/migrations_rollback/0035_sample_qc_failure_is_final.rollback.sql (DESTRUCTIVE for the two correction tables: export them first).
 --
 -- MIGRATION-ASSERT: to_regclass('sample_qc_correction_requests') IS NOT NULL AND to_regclass('sample_qc_correction_decisions') IS NOT NULL
 -- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.samples'::regclass AND tgname = 'trg_samples_failed_qc_is_final' AND NOT tgisinternal)
@@ -7566,8 +7566,8 @@ CREATE POLICY auth_all ON sample_qc_correction_decisions FOR ALL TO clinical_aut
 CREATE POLICY tenant_bound_retention ON sample_qc_correction_requests FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
 CREATE POLICY tenant_bound_retention ON sample_qc_correction_decisions FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
 
--- ── from 0034_patient_duplicate_decisions.sql ──
--- clinical/migrations/0034_patient_duplicate_decisions.sql
+-- ── from 0036_patient_duplicate_decisions.sql ──
+-- clinical/migrations/0036_patient_duplicate_decisions.sql
 --
 -- QA-BUG-002: registering the same person twice (same name, date of birth and sex) silently made two patient rows, and a result or consent could
 -- then sit on the wrong one. After this migration the application DETECTS a possible duplicate inside the caller's own organisation and requires
@@ -7582,7 +7582,7 @@ CREATE POLICY tenant_bound_retention ON sample_qc_correction_decisions FOR ALL T
 -- plus date of birth plus sex; no MRN or other identifier is introduced. The supporting index is on (org_id, dob, sex), which is how candidates are
 -- found; the name comparison happens on that short list.
 --
--- ROLLBACK: clinical/migrations_rollback/0034_patient_duplicate_decisions.rollback.sql (refuses while any decision exists).
+-- ROLLBACK: clinical/migrations_rollback/0036_patient_duplicate_decisions.rollback.sql (refuses while any decision exists).
 --
 -- MIGRATION-ASSERT: to_regclass('patient_duplicate_decisions') IS NOT NULL
 -- MIGRATION-ASSERT: to_regclass('patients_org_dob_sex') IS NOT NULL
@@ -7618,8 +7618,8 @@ CREATE POLICY tenant_bound ON patient_duplicate_decisions FOR ALL TO clinical_we
 CREATE POLICY auth_all ON patient_duplicate_decisions FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
 CREATE POLICY tenant_bound_retention ON patient_duplicate_decisions FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
 
--- ── from 0035_organisation_timezone.sql ──
--- clinical/migrations/0035_organisation_timezone.sql
+-- ── from 0037_organisation_timezone.sql ──
+-- clinical/migrations/0037_organisation_timezone.sql
 --
 -- India DOB timezone (docs/review/OPEN_PRODUCT_ISSUE_DOB_TIMEZONE_INDIA.md): `create_patient` refused a date of birth later than TODAY ON THE UTC CLOCK, so
 -- a baby born in India (UTC+5:30) between 00:00 and 05:30 IST could not be registered with its correct local date. This migration adds the setting the
@@ -7633,7 +7633,7 @@ CREATE POLICY tenant_bound_retention ON patient_duplicate_decisions FOR ALL TO c
 -- The migration does NOT change any behaviour by itself: the application keeps the UTC rule unless CLINICAL_DOB_USE_ORG_TIMEZONE is switched on, and
 -- when it is, an organisation with no timezone but country 'IN' is treated as 'Asia/Kolkata' and every other organisation without one stays on UTC.
 --
--- ROLLBACK: clinical/migrations_rollback/0035_organisation_timezone.rollback.sql (refuses while any organisation has a timezone set).
+-- ROLLBACK: clinical/migrations_rollback/0037_organisation_timezone.rollback.sql (refuses while any organisation has a timezone set).
 --
 -- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'organisations' AND column_name = 'timezone')
 -- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'organisations_timezone_shape')

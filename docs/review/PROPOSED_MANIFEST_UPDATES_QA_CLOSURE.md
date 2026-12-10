@@ -31,19 +31,19 @@ Recompute each with `sha256sum` at the time of regeneration.
 ## 3. Entries that would be removed or added
 
 * Remove: `geper/tests/c3_ci_deselected_ids.txt` (the 18 C3 deselections were removed; the file was deleted).
-* Add (new in this branch, untracked): migrations 0032 to 0035 and rollbacks, new tests, and these review docs.
+* Add (new in this branch, untracked): migrations 0034 to 0037 and rollbacks, new tests, and these review docs.
 
 Untracked/added paths currently in the worktree:
 
 * `clinical/client_context_dependency.py`
-* `clinical/migrations/0032_audit_log_client_context.sql`
-* `clinical/migrations/0033_sample_qc_failure_is_final.sql`
-* `clinical/migrations/0034_patient_duplicate_decisions.sql`
-* `clinical/migrations/0035_organisation_timezone.sql`
-* `clinical/migrations_rollback/0032_audit_log_client_context.rollback.sql`
-* `clinical/migrations_rollback/0033_sample_qc_failure_is_final.rollback.sql`
-* `clinical/migrations_rollback/0034_patient_duplicate_decisions.rollback.sql`
-* `clinical/migrations_rollback/0035_organisation_timezone.rollback.sql`
+* `clinical/migrations/0034_audit_log_client_context.sql`
+* `clinical/migrations/0035_sample_qc_failure_is_final.sql`
+* `clinical/migrations/0036_patient_duplicate_decisions.sql`
+* `clinical/migrations/0037_organisation_timezone.sql`
+* `clinical/migrations_rollback/0034_audit_log_client_context.rollback.sql`
+* `clinical/migrations_rollback/0035_sample_qc_failure_is_final.rollback.sql`
+* `clinical/migrations_rollback/0036_patient_duplicate_decisions.rollback.sql`
+* `clinical/migrations_rollback/0037_organisation_timezone.rollback.sql`
 * `clinical/request_context.py`
 * `clinical/tests/test_india_dob_organisation_timezone.py`
 * `clinical/tests/test_qa_bug_002_duplicate_patient_decision.py`

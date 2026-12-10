@@ -2251,7 +2251,7 @@ ORG_SCOPED_TABLES = (
     # issues against them binds `org_id = %s` (the portal reads also bind the patient from the session).
     "data_principal_requests",
     "data_principal_request_events",
-    # Migrations 0033 / 0034 (QA-BUG-010, QA-BUG-002): append-only decision ledgers with composite keys; every statement binds `org_id = %s`.
+    # Migrations 0035 / 0036 (QA-BUG-010, QA-BUG-002): append-only decision ledgers with composite keys; every statement binds `org_id = %s`.
     "sample_qc_correction_requests",
     "sample_qc_correction_decisions",
     "patient_duplicate_decisions",
@@ -3322,8 +3322,8 @@ class DataAccess:
         ip_address: Optional[str] = None,
     ) -> None:
         """Write an audit entry with the Phase 2 schema."""
-        # QA-OBS-004: the `user_agent` column (migration 0032) is named ONLY when there is a client string to record. A write outside a request
-        # (a worker, the CLIs, a database still at the pre-0032 state during a staged upgrade or rollback) is the unchanged statement.
+        # QA-OBS-004: the `user_agent` column (migration 0034) is named ONLY when there is a client string to record. A write outside a request
+        # (a worker, the CLIs, a database still at the pre-0034 state during a staged upgrade or rollback) is the unchanged statement.
         user_agent = request_context.current_user_agent()
         self._execute(
             'INSERT INTO audit_log (org_id, user_id, "timestamp", actor_role, action, resource_type, resource_id, outcome, details, ip_address'
@@ -7528,7 +7528,7 @@ class DataAccess:
         now = self._clock.now()
         if not dob_use_org_timezone():
             return now.date()
-        # A database that predates migrations 0024/0035 has no `country`/`timezone` column; selecting a missing column would abort the whole
+        # A database that predates migrations 0024/0037 has no `country`/`timezone` column; selecting a missing column would abort the whole
         # transaction, so look in the catalogue first and fall back to UTC (the pre-existing rule) when either is absent.
         present = self._query_one(
             "SELECT count(*) FROM pg_attribute WHERE attrelid = 'public.organisations'::regclass "

@@ -1,13 +1,13 @@
--- clinical/migrations_rollback/0032_audit_log_client_context.rollback.sql
+-- clinical/migrations_rollback/0034_audit_log_client_context.rollback.sql
 --
--- Reverses 0032 ONLY while no audit row carries a user_agent. A row that does was sealed with the `geper-audit-row/2` digest; dropping the
+-- Reverses 0036 ONLY while no audit row carries a user_agent. A row that does was sealed with the `geper-audit-row/2` digest; dropping the
 -- column would change what it hashes to, so a sealed batch would no longer verify and the evidence would be silently destroyed. In that case
 -- the rollback refuses and changes nothing: the column stays (it is nullable and harmless); remove the application's writes instead.
 
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM public.audit_log WHERE user_agent IS NOT NULL) THEN
-        RAISE EXCEPTION 'rollback of 0032 refused: audit rows carrying a user_agent exist and are part of their sealed digests; nothing was changed';
+        RAISE EXCEPTION 'rollback of 0036 refused: audit rows carrying a user_agent exist and are part of their sealed digests; nothing was changed';
     END IF;
 END $$;
 

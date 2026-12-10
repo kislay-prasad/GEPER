@@ -1,4 +1,4 @@
--- clinical/migrations/0033_sample_qc_failure_is_final.sql
+-- clinical/migrations/0035_sample_qc_failure_is_final.sql
 --
 -- QA-BUG-010: a FAILED QC verdict used to be reversible with one ordinary call (`record_qc` simply overwrote the row), so a specimen that failed could
 -- be sequenced after a quiet re-click, with the failure left in no record. After this migration:
@@ -15,7 +15,7 @@
 -- The original failed verdict stays in the request's `original_*` columns for ever; the audit log carries the three events separately
 -- (`qc_correction_requested`, `qc_correction_decided`, and the `qc_recorded` row of the first verdict).
 --
--- ROLLBACK: clinical/migrations_rollback/0033_sample_qc_failure_is_final.rollback.sql (DESTRUCTIVE for the two correction tables: export them first).
+-- ROLLBACK: clinical/migrations_rollback/0035_sample_qc_failure_is_final.rollback.sql (DESTRUCTIVE for the two correction tables: export them first).
 --
 -- MIGRATION-ASSERT: to_regclass('sample_qc_correction_requests') IS NOT NULL AND to_regclass('sample_qc_correction_decisions') IS NOT NULL
 -- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.samples'::regclass AND tgname = 'trg_samples_failed_qc_is_final' AND NOT tgisinternal)

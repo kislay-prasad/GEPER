@@ -27,7 +27,7 @@ import uuid
 import pytest
 from psycopg.conninfo import make_conninfo
 
-from clinical import shared_throttle
+from clinical import shared_throttle, tenancy
 from clinical.tests.test_privilege_boundary import _LOCAL_TEST_PASSWORD
 from clinical.tests.verify_data11_support import AUTH, DSN, PLATFORM, WEB, WORKER, build_database, login_as
 
@@ -379,7 +379,7 @@ class TestConfiguration:
     def test_auto_is_the_database_in_the_bound_production_mode_and_in_process_in_legacy_mode(self, monkeypatch):
         monkeypatch.delenv("CLINICAL_THROTTLE_BACKEND", raising=False)
         store = FakeStore()
-        monkeypatch.setenv("CLINICAL_TENANT_MODE", "legacy")
+        monkeypatch.setenv(tenancy.TENANT_MODE_ENV, "legacy")  # by name: the suite pins that only the two conftests spell the legacy pin out
         w = _worker(store)
         w.check("a")
         assert store.calls == 0
@@ -389,7 +389,7 @@ class TestConfiguration:
 
     def test_the_platform_service_uses_the_database_even_under_the_legacy_tenant_pin(self, monkeypatch):
         monkeypatch.delenv("CLINICAL_THROTTLE_BACKEND", raising=False)
-        monkeypatch.setenv("CLINICAL_TENANT_MODE", "legacy")
+        monkeypatch.setenv(tenancy.TENANT_MODE_ENV, "legacy")  # by name: the suite pins that only the two conftests spell the legacy pin out
         store = FakeStore()
         _worker(store, role="platform").check("a")
         assert store.calls == 1

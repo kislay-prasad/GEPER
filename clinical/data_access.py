@@ -10078,6 +10078,9 @@ class DataAccess:
         if tuple(parsed.samples) != (sample_name,):
             raise CallSetInputError("The file must contain exactly one sample column, named as the sample of this run.")
         document = parsed.to_document()
+        caller_in_header = parsed.caller_in_header
+        # BE-012: release the decoded text and the parsed records now; only the document is needed from here (peak memory is set by the record cap)
+        del parsed, text
         payload = json.dumps(document)
         if len(payload) > self.CALLSET_DB_MAX_DOCUMENT_BYTES:
             # The derived document is ~5-11x the source (measured), so a file inside the byte and record limits can
@@ -10180,7 +10183,7 @@ class DataAccess:
                 declared,
                 name,
                 version,
-                parsed.caller_in_header,
+                caller_in_header,
                 sample_name,
                 filename,
                 source_bytes,

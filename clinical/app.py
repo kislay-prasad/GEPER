@@ -187,6 +187,10 @@ _artifact_store_startup.require_no_endpoint_override()
 from clinical import key_custody as _key_custody_startup  # noqa: E402
 
 _key_custody_startup.require_valid_configuration()
+# QA audit BE-002: an optional key-management provider (clinical/kms.py). Unset is valid; a malformed value refuses to start.
+from clinical import kms as _kms_startup  # noqa: E402
+
+_kms_startup.require_valid_configuration()
 
 app = FastAPI(
     title="GEPER Clinical API",
@@ -454,11 +458,11 @@ def readyz() -> JSONResponse:
 
     # D-09: the TOTP key must be configured as TWO shares from two custodians, combining to a valid key (the old single key is not
     # accepted in production). Pure configuration check: it reads the two files and touches nothing else. Names the check, never a value.
-    from clinical import key_custody as _key_custody
+    from clinical import kms as _kms
 
-    custody_problem = _key_custody.configuration_problem()
-    if custody_problem:
-        return _not_ready("totp_key_custody_misconfigured", custody_problem)
+    key_problem = _kms.key_readiness_problem()  # KMS off: the share design as before; KMS on: the provider must be usable and the shares are optional
+    if key_problem:
+        return _not_ready(*key_problem)
 
     # DATA-11 cutover: the probe connects as the REQUEST role (the one that serves), and, in the bound architecture, also proves the
     # AUTHENTICATOR role's DSN is configured and answers -- a service that can read but cannot log anyone in is not ready.

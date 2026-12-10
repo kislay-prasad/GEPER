@@ -63,3 +63,10 @@ docs/review/evidence/onb59/publisher_metadata/facebook_esm2.json:generic-api-key
 #    The register line itself lives only on the PR #62 branch and must be allow-listed on that branch, not here (this file may only name files
 #    that exist on this branch; geper/tests/test_b2_secret_scan_allowlist.py).
 .gitleaksignore:generic-api-key:61
+
+# BE-019 (PR #86): the migration-checksum stamp row `(34, 'idempotency_keys', '<sha256>')` that commit 7de05d3 added to clinical/schema.sql. The
+#    generic rule matched the word "key" in the migration's first name beside a hex value. The value is the SHA-256 of a migration file, not a
+#    credential. The migration was renamed (0034_idempotent_writes) in 10203c5 and the row no longer matches; the first version stays in the
+#    history (no rewrite, no force-push), hence this one path:rule:line entry (the fingerprint was 7de05d39d338...:clinical/schema.sql:generic-api-key:7652).
+#    Approved by the repository owner in the session on 2026-12-10 (option A). Reviewer confirmation of the entry itself pending.
+clinical/schema.sql:generic-api-key:7652

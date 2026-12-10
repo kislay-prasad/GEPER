@@ -185,6 +185,7 @@ services:
   # proxy's explicit address (CLINICAL_FORWARDED_ALLOW_IPS) and only then.
   clinical-api:
     <<: [*clinical-image, *clinical-hardening, *clinical-logging]
+    stop_grace_period: 30s  # QA audit BE-016: longer than uvicorn's --timeout-graceful-shutdown (25 s); Docker's default is 10 s
     mem_limit: ${CLINICAL_API_MEM_LIMIT:-1g}
     memswap_limit: ${CLINICAL_API_MEM_LIMIT:-1g}
     cpus: ${CLINICAL_API_CPUS:-1.0}
@@ -315,6 +316,7 @@ services:
   clinical-platform:
     <<: [*clinical-image, *clinical-hardening, *clinical-logging]
     profiles: ["platform"]
+    stop_grace_period: 30s  # QA audit BE-016 (see clinical-api)
     command:
       - python
       - -m
@@ -327,6 +329,8 @@ services:
       - --workers
       - "1"
       - --no-server-header
+      - --timeout-graceful-shutdown
+      - "25"
       - --log-config
       - /app/clinical/log_config.json
     # The image's own check probes port 8000 (the tenant API); this service listens on 8001 and reports readiness from ITS OWN database role.

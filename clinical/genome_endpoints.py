@@ -85,11 +85,12 @@ from clinical.genome_analysis import (
     summarise_run_document,
 )
 from clinical.portal_endpoints import _get_patient_session
+from clinical.route_classes import BoundedBodyRoute
 
 PATIENT_GENOME_ENV = "CLINICAL_ENABLE_PATIENT_GENOME"
 
-portal_genome_router = APIRouter(prefix="/portal/me/genome", tags=["portal"])
-clinic_genome_router = APIRouter(prefix="/clinic/patients", tags=["clinic"])
+portal_genome_router = APIRouter(prefix="/portal/me/genome", tags=["portal"], route_class=BoundedBodyRoute)
+clinic_genome_router = APIRouter(prefix="/clinic/patients", tags=["clinic"], route_class=BoundedBodyRoute)
 
 _GENOME_NOT_FOUND = "Not found."
 

@@ -8,13 +8,19 @@ The handlers themselves stay plain functions.
 
 from __future__ import annotations
 
+
 from fastapi import Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from fastapi.routing import APIRoute
 
+from clinical.body_reader import (  # noqa: F401  (re-exported: the body-limit route class lives in body_reader.py, see its docstring)
+    DEFAULT_REQUEST_BODY_LIMIT_BYTES,
+    REQUEST_BODY_LIMIT_ENV,
+    BoundedBodyRoute,
+    request_body_limit_bytes,
+)
 
-class NoEchoRoute(APIRoute):
+class NoEchoRoute(BoundedBodyRoute):
     """
     A route class whose 422 for a MALFORMED REQUEST carries where and what kind of error (`loc`, `msg`, `type`) and NEVER `input`.
 

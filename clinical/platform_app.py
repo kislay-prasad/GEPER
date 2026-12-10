@@ -27,6 +27,7 @@ import time
 from typing import Callable, Dict, Optional, Tuple
 
 from fastapi import FastAPI
+import psycopg.errors
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -34,6 +35,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from clinical import key_custody as _key_custody
 from clinical import tenancy, trusted_proxies
+from clinical.conflict_handler import unique_violation_response
 from clinical.platform_endpoints import router as platform_router
 
 _LOG = logging.getLogger("clinical.platform.readyz")
@@ -88,6 +90,12 @@ async def _unexpected_failure(request, exc) -> JSONResponse:  # noqa: ARG001
     """One shape for an unexpected failure, and nothing more: no exception text, type, SQL or constraint name reaches the client (the exception is
     still re-raised by Starlette, so the server log keeps the traceback)."""
     return JSONResponse(status_code=500, content={"detail": "Internal Server Error"})
+
+
+@app.exception_handler(psycopg.errors.UniqueViolation)
+async def _unique_conflict(request, exc) -> JSONResponse:  # noqa: ARG001
+    """BE-021: a unique index the database enforces is a conflict (409, one fixed body, constraint name logged for the operator only), never a 500."""
+    return unique_violation_response(exc, no_store=True)
 
 
 @app.exception_handler(RecursionError)

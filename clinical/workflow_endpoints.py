@@ -229,7 +229,13 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, ConfigDict
 
 from clinical.admin_endpoints import _forbidden, _not_found, _target
-from clinical.data_access import AuthorizationError, DataAccess, NotFoundError, Session
+from clinical.data_access import (
+    AuthorizationError,
+    DataAccess,
+    NotFoundError,
+    QcCorrectionError,
+    Session,
+)
 from clinical.endpoints import _get_data_access, _get_session
 
 # PREFIXED, so that every bench operation is visibly laboratory-operational in
@@ -431,9 +437,122 @@ def record_qc(
         raise _forbidden()
     except NotFoundError:
         raise _not_found()
+    except QcCorrectionError as exc:
+        # QA-BUG-010: a FAILED verdict is final; changing it needs the two-person correction route.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ─── QA-BUG-010: reasoned, separately audited correction of a FAILED QC verdict ──────────────────────
+#
+# A failed verdict is final (`record_qc` refuses to change it; the database refuses too). The only way to
+# change it is a request by a Lab technician and a decision by a DIFFERENT Approver who is also not the person
+# who recorded the failure. The original verdict is never overwritten in the request row. Plain `str` fields
+# for the reason described with `QcRequest`: validation follows the role gate.
+
+
+class QcCorrectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str
+
+
+class QcCorrectionRequested(BaseModel):
+    request_id: str
+
+
+class QcCorrectionDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: str
+    reason: str
+
+
+@router.post(
+    "/samples/{sample_id}/qc-corrections",
+    status_code=status.HTTP_201_CREATED,
+    response_model=QcCorrectionRequested,
+    summary="Ask for a FAILED QC verdict to be corrected (Lab technician); a different Approver must decide",
+    responses={
+        400: {"model": ErrorResponse, "description": "Missing or oversized reason"},
+        401: {"model": ErrorResponse, "description": "Not authenticated"},
+        403: {"model": ErrorResponse, "description": "Not permitted"},
+        404: {"model": ErrorResponse, "description": "Not found"},
+        409: {"model": ErrorResponse, "description": "The sample is not failed, or a request is already open"},
+    },
+)
+def request_qc_correction(
+    sample_id: str,
+    body: QcCorrectionRequest,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> QcCorrectionRequested:
+    target = _target(sample_id)
+    try:
+        request_id = dao.request_qc_correction(session, target, body.reason)
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except QcCorrectionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    return QcCorrectionRequested(request_id=str(request_id))
+
+
+@router.post(
+    "/qc-corrections/{request_id}/decision",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Approve or reject a QC correction request (Approver, not the requester or the original recorder)",
+    responses={
+        400: {"model": ErrorResponse, "description": "Unknown decision or missing reason"},
+        401: {"model": ErrorResponse, "description": "Not authenticated"},
+        403: {"model": ErrorResponse, "description": "Not permitted, or the deciding person is the requester/recorder"},
+        404: {"model": ErrorResponse, "description": "Not found"},
+        409: {"model": ErrorResponse, "description": "Already decided, or the sample is no longer failed"},
+    },
+)
+def decide_qc_correction(
+    request_id: str,
+    body: QcCorrectionDecision,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> Response:
+    target = _target(request_id)
+    try:
+        dao.decide_qc_correction(session, target, body.decision, body.reason)
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except QcCorrectionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/samples/{sample_id}/qc-corrections",
+    summary="The correction history of one sample of the caller's organisation (staff)",
+)
+def list_qc_corrections(
+    sample_id: str,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> list[dict]:
+    target = _target(sample_id)
+    try:
+        rows = dao.list_qc_corrections(session, target)
+    except AuthorizationError:
+        raise _forbidden()
+    return [
+        {k: (str(v) if k == "request_id" else (v.isoformat() if hasattr(v, "isoformat") else v)) for k, v in r.items()}
+        for r in rows
+    ]
 
 
 # ─── Milestone 1: the staff READ surface for samples ────────────────────────────────────────────────

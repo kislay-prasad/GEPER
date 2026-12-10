@@ -449,35 +449,16 @@ jobs:
         # APIs) out of this run. Measured: without it 5,948 tests are collected (nothing deselected); with it 5,916 (32 deselected).
         # geper/tests/test_ci_command_keeps_optin_tests_out.py pins this.
         #
-        # C3 PROTECTED TESTS: 18 EXPLICIT --deselect OPTIONS, ONE PER TEST ID (founder decision 2026-11-29; docs/review/C3_PROTECTED_TESTS_CI_EXCLUSIONS.md,
-        # B1_RPT10_DECISION_PACKAGE.md section 9, C3_REPLACEMENT_HARNESS.md section 8). The protected harness signs a sites-only VCF; the RPT-10
-        # gate (geper/review/signoff.py, unchanged) refuses it BY DESIGN (SignoffError: sample_identity_missing; the 18th id also fails without
-        # torch). The 18 tests are PRESERVED byte-identical in the repository and run locally; they are excluded from THIS job only, by
-        # id, and every one has a same-named replacement in api/tests/test_c3_grch37_full_engine_platform_identity.py that this job runs.
-        # TRACKING: status OPEN; resolution conditions and owner (founder) are in the document above. Ids are relative to this job's rootdir
-        # (geper/). NO -k, NO --ignore, NO -m expression and no other --deselect may be added to this command; the list is pinned against
-        # geper/tests/c3_ci_deselected_ids.txt and the tracking document by geper/tests/test_c3_ci_exclusion_guard.py.
-        # This exclusion is NOT a claim that the protected behaviour is validated by CI, and it is not clinical validation.
+        # C3 PROTECTED TESTS (QA-BUG-005, founder-approved correction of the protected fixture): the 18 protected C3 tests are NO LONGER
+        # DESELECTED. The corrected driver (geper/tests/c3_grch37_full_engine_driver.py) writes a VCF with FORMAT and exactly one
+        # platform-shaped sample column, so the production `signoff.approve` signs the real-engine run through the UNCHANGED RPT-10
+        # gate (geper/review/signoff.py). A sites-only VCF is still refused: that is characterised by
+        # api/tests/test_c3_grch37_full_engine_platform_identity.py (--sites-only) and tests/test_b1_rpt10_gate_characterisation.py.
+        # NO -k, NO --ignore, NO -m expression and NO --deselect may be added to this command; that is pinned by
+        # geper/tests/test_c3_ci_exclusion_guard.py (which also pins the eight protected C3 files). Tracking closed in
+        # docs/review/C3_PROTECTED_TESTS_CI_EXCLUSIONS.md.
         run: >-
           python -m pytest -c pytest.ini tests/ api/tests/ ../bridge/tests -v -rs
-          --deselect tests/test_c3_grch37_full_engine.py::TestAnUnrecordedRequestStopsTheRealEngine::test_removing_one_recorded_clinvar_search_aborts_the_run_and_names_the_request
-          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_document_level_facts
-          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_hgvs_c_is_reported_on_the_ensembl_transcript_not_on_nm_007294
-          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_lims_json_and_csv
-          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_pdfs_never_present_the_own_record_as_an_anchor
-          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_ps1_pm5_status_anchors_and_explicit_own_record_exclusion
-          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_sign_off_content_hash_and_determinism
-          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_the_exclusion_reason_is_recorded_in_the_json_document
-          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_the_own_record_is_not_independent_evidence_in_the_structured_result
-          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_the_production_geper_report_md_never_presents_the_own_record_as_an_anchor
-          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_the_reviewed_markdown_never_presents_the_own_record_as_an_anchor
-          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngine::test_the_run_completed_on_recorded_data_only
-          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngineCoordinateIdentityPath::test_ps1_pm5_outcomes_equal_the_predictions_and_the_default_run
-          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngineCoordinateIdentityPath::test_the_own_record_is_excluded_on_its_grch37_coordinates
-          --deselect tests/test_c3_grch37_full_engine.py::TestGrch37FullEngineCoordinateIdentityPath::test_the_run_completed_on_recorded_data_only
-          --deselect tests/test_c3_grch37_full_engine.py::TestGrch38Control::test_reports_do_not_present_the_own_record_as_an_anchor_in_grch38_either
-          --deselect tests/test_c3_grch37_full_engine.py::TestGrch38Control::test_same_ps1_pm5_outcomes_as_grch37_and_as_the_predictions
-          --deselect tests/test_c3_grch37_full_engine.py::TestGrch38Control::test_the_control_completed_and_used_only_the_declared_sources
 
   # Runs in the product's base for the same reason as geper-tests -- see the
   # note above that job.

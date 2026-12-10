@@ -1042,6 +1042,9 @@ ORGANISATIONS_OPERATOR_ONLY = frozenset(
 )
 
 
+QC_CORRECTION_TABLES = frozenset({"sample_qc_correction_requests", "sample_qc_correction_decisions", "patient_duplicate_decisions"})  # MIGRATIONS 0033 / 0034
+
+
 INDIA_ENGINEERING_TABLES = frozenset(
     {
         "guardian_consent_policy_versions", "guardians", "guardian_authorisations", "guardian_authorisation_events",
@@ -1059,7 +1062,7 @@ class TestEveryOrganisationScopedTable:
         # MIGRATIONS 0029-0031 (India compliance engineering): 44 -> 55; guardian consent (4: guardian_consent_policy_versions, guardians, guardian_authorisations,
         # guardian_authorisation_events), request periods (1: data_principal_request_period_versions) and the breach ledger (6: breach_incidents, breach_evidence,
         # breach_reports, breach_report_events, breach_affected_persons, breach_notice_deliveries)
-        assert len(tables) == 55 and {"staff_invitations", "genomic_result_documents", "data_principal_requests", "data_principal_request_events", *INDIA_ENGINEERING_TABLES} <= set(tables), tables
+        assert len(tables) == 58 and {"staff_invitations", "genomic_result_documents", "data_principal_requests", "data_principal_request_events", *INDIA_ENGINEERING_TABLES} <= set(tables), tables
         with_b = [
             t
             for t in tables
@@ -1099,7 +1102,7 @@ class TestEveryOrganisationScopedTable:
         # 44 tables - the 3 credential tables closed to both roles (- `staff_invitations` for the worker, which holds no privilege on it: 0024)
         # (`genomic_result_documents`, MIGRATION 0026, and the two DPDP request tables, MIGRATION 0027, are read by both roles)
         # + the 11 India-engineering tables of MIGRATIONS 0029-0031, read by both roles
-        assert readable == (52 if role == "web" else 51)
+        assert readable == (55 if role == "web" else 54)  # MIGRATIONS 0033 and 0034: three more tables read by both roles
 
     @pytest.mark.parametrize("role", ["web", "worker"])
     def test_bound_to_a_no_table_accepts_an_update_a_delete_or_an_insert_for_b(
@@ -1852,6 +1855,8 @@ class TestTheNewRolesHoldWhatTheLegacyRoleHeld:
                 continue  # MIGRATION 0026: a NEW table (not in the snapshot): both roles read it; only the worker inserts, column by column
             if relname in ("data_principal_requests", "data_principal_request_events") and attname is None and privilege in ("SELECT", "INSERT"):
                 continue  # MIGRATION 0026: two NEW tables (not in the snapshot): the request and background roles read and insert, and may never UPDATE or DELETE
+            if relname in QC_CORRECTION_TABLES and attname is None and privilege in ("SELECT", "INSERT"):
+                continue  # MIGRATION 0033 (QA-BUG-010): two NEW append-only tables: read and insert, never UPDATE or DELETE
             if relname in INDIA_ENGINEERING_TABLES and attname is None and privilege in ("SELECT", "INSERT"):
                 continue  # MIGRATIONS 0029-0031: eleven NEW append-only tables: read and insert, never UPDATE or DELETE
             if relname == "patient_logins" and attname is not None and attname != "auth_verified_at" and privilege == "UPDATE":

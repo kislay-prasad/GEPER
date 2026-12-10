@@ -80,6 +80,7 @@ from clinical.auth_endpoints import router as auth_router
 from clinical.endpoints import router, session_router
 from clinical.genome_endpoints import clinic_genome_router, patient_routes_enabled, portal_genome_router
 from clinical.onboarding_endpoints import router as onboarding_router
+from clinical.client_context_dependency import capture_client_context
 from clinical.origin_guard import require_same_origin
 from clinical.portal_endpoints import router as portal_router
 from clinical.review_endpoints import router as review_router
@@ -199,7 +200,8 @@ app = FastAPI(
     redoc_url="/redoc" if _DOCS_ENABLED else None,
     openapi_url="/openapi.json" if _DOCS_ENABLED else None,
     # ONB-64: Origin / Sec-Fetch-Site rule for every state-changing request, as an application-level DEPENDENCY (not middleware: AUTH-11).
-    dependencies=[Depends(require_same_origin)],
+    # QA-OBS-004: remember the client address (trusted-proxy aware) and User-Agent so every audit row written while serving the request carries them.
+    dependencies=[Depends(require_same_origin), Depends(capture_client_context)],
 )
 
 app.include_router(router)

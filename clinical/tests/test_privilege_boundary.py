@@ -200,6 +200,10 @@ assert set(INSERT_ONLY_FOR_APP) <= set(DELETE_REVOKED), INSERT_ONLY_FOR_APP
 assert set(COLUMN_SCOPED_FOR_APP) <= set(DELETE_REVOKED), COLUMN_SCOPED_FOR_APP
 
 
+# QA-BUG-002: these fixtures register several patients with one identity in one organisation; the clinician decision is stated explicitly.
+_TWIN_OK = {"action": "register_anyway", "reason": "test fixture registers identical patients"}
+
+
 def _login_dsn(role: str) -> str:
     return DSN
 
@@ -386,7 +390,7 @@ def seeded(dao, conn, tenant):
         )
     conn.commit()
 
-    patient_id = dao.create_patient(session, "Test", date(1990, 1, 1), "M")
+    patient_id = dao.create_patient(session, "Test", date(1990, 1, 1), "M", duplicate_decision=_TWIN_OK)
     consent_id = dao.record_consent(session, patient_id, "testing")
     order_id = dao.create_order(
         session,

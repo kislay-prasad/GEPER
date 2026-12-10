@@ -247,6 +247,7 @@ from clinical.data_access import (
     GuardianConsentError,
     GuardianConsentRequired,
     NotFoundError,
+    PossibleDuplicatePatientError,
     Session,
 )
 from clinical.endpoints import _get_data_access, _get_session
@@ -366,6 +367,47 @@ class ErrorResponse(BaseModel):
 # ─── the routes ──────────────────────────────────────────────────────────────
 
 
+def _duplicate_409(exc: PossibleDuplicatePatientError) -> HTTPException:
+    """
+    QA-BUG-002: not an error in the input and not a refusal for good -- the registering clinician must decide. Only THIS organisation's candidates are
+    named (id and registration time); the name, date of birth and sex are the caller's own input. Nothing was written.
+    """
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={
+            "message": str(exc),
+            "candidates": [{"patient_id": str(c["patient_id"]), "created_at": c["created_at"].isoformat()} for c in exc.candidates],
+            "decisions": {
+                "register_anyway": "POST /clinic/patients/duplicate-registration (name, dob, sex, reason)",
+                "use_existing": "POST /clinic/patients/duplicate-resolution (name, dob, sex, patient_id, reason)",
+            },
+        },
+    )
+
+
+class DuplicateRegistrationRequest(BaseModel):
+    """QA-BUG-002: register a patient the clinician states is a DIFFERENT person from the candidates the 409 listed. `reason` is required."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    dob: str
+    sex: str
+    reason: str
+
+
+class DuplicateResolutionRequest(BaseModel):
+    """QA-BUG-002: the clinician states the person IS one of the candidates already registered. No patient row is made. `reason` is required."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    dob: str
+    sex: str
+    patient_id: str
+    reason: str
+
+
 @router.post(
     "/patients",
     status_code=status.HTTP_201_CREATED,
@@ -376,6 +418,7 @@ class ErrorResponse(BaseModel):
         400: {"model": ErrorResponse, "description": "Unknown sex code, or a date of birth that is not ISO-8601"},
         401: {"model": ErrorResponse, "description": "Not authenticated"},
         403: {"model": ErrorResponse, "description": "Not permitted"},
+        409: {"description": "A patient with the same name, date of birth and sex exists in this organisation; a decision is required"},
     },
 )
 def register_patient(
@@ -405,6 +448,73 @@ def register_patient(
         patient_id = dao.create_patient(session, body.name, body.dob, body.sex)
     except AuthorizationError:
         raise _forbidden()
+    except PossibleDuplicatePatientError as exc:
+        raise _duplicate_409(exc)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    return PatientRegistered(patient_id=str(patient_id))
+
+
+@router.post(
+    "/patients/duplicate-registration",
+    status_code=status.HTTP_201_CREATED,
+    response_model=PatientRegistered,
+    summary="Register a patient the clinician states is NOT a duplicate of the candidates listed (Orderer; reason required, audited)",
+    responses={
+        400: {"model": ErrorResponse, "description": "Missing reason, bad date or sex"},
+        401: {"model": ErrorResponse, "description": "Not authenticated"},
+        403: {"model": ErrorResponse, "description": "Not permitted"},
+    },
+)
+def register_patient_despite_duplicate(
+    body: DuplicateRegistrationRequest,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> PatientRegistered:
+    """`DataAccess.create_patient` with the clinician's reasoned `register_anyway` decision, and nothing else."""
+    try:
+        patient_id = dao.create_patient(
+            session,
+            body.name,
+            body.dob,
+            body.sex,
+            duplicate_decision={"action": "register_anyway", "reason": body.reason},
+        )
+    except AuthorizationError:
+        raise _forbidden()
+    except PossibleDuplicatePatientError as exc:  # cannot happen with a valid decision; kept so a race never becomes a 500
+        raise _duplicate_409(exc)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    return PatientRegistered(patient_id=str(patient_id))
+
+
+@router.post(
+    "/patients/duplicate-resolution",
+    status_code=status.HTTP_200_OK,
+    response_model=PatientRegistered,
+    summary="State that the person IS an already-registered candidate: no new patient is made (Orderer; reason required, audited)",
+    responses={
+        400: {"model": ErrorResponse, "description": "Missing reason, bad date or sex"},
+        401: {"model": ErrorResponse, "description": "Not authenticated"},
+        403: {"model": ErrorResponse, "description": "Not permitted"},
+        404: {"model": ErrorResponse, "description": "Not a candidate of this organisation for these details"},
+    },
+)
+def resolve_duplicate_patient(
+    body: DuplicateResolutionRequest,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> PatientRegistered:
+    """`DataAccess.resolve_duplicate_patient`, and nothing else. `patient_id` goes through `_target` like every identifier here."""
+    try:
+        patient_id = dao.resolve_duplicate_patient(
+            session, body.name, body.dob, body.sex, _target(body.patient_id), body.reason
+        )
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     return PatientRegistered(patient_id=str(patient_id))

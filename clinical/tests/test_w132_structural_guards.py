@@ -562,6 +562,11 @@ class TestTheRouteCensus:
             # accident. See clinical/workflow_endpoints.py.
             ("/lab/orders/{order_id}/samples", ("POST",)),
             ("/lab/samples/{sample_id}/qc", ("POST",)),
+            # QA-BUG-010. A FAILED QC verdict is final; its correction is a request (Lab technician) and a decision
+            # by a DIFFERENT Approver. See clinical/workflow_endpoints.py.
+            ("/lab/samples/{sample_id}/qc-corrections", ("POST",)),
+            ("/lab/samples/{sample_id}/qc-corrections", ("GET",)),
+            ("/lab/qc-corrections/{request_id}/decision", ("POST",)),
             # w162. THE ORDERING CLINICIAN'S SURFACE, and the THIRD prefix
             # this service serves. Patient registration and consent are the
             # two acts that precede an order, and at 44d624b all three verbs
@@ -626,6 +631,9 @@ class TestTheRouteCensus:
             ("/clinic/orders/{order_id}", ("GET",)),
             ("/lab/samples", ("GET",)),
             ("/lab/samples/{sample_id}", ("GET",)),
+            # QA-BUG-002. The clinician's two decisions after a possible-duplicate 409 (register anyway / use the existing patient).
+            ("/clinic/patients/duplicate-registration", ("POST",)),
+            ("/clinic/patients/duplicate-resolution", ("POST",)),
             ("/clinic/orders", ("POST",)),
             ("/clinic/orders/{order_id}/placement", ("POST",)),
             ("/clinic/orders/{order_id}/cancellation", ("POST",)),
@@ -811,7 +819,8 @@ class TestTheRouteCensus:
         # 109 with ONB-53 (option C): `GET` and `PUT /admin/organisation/retention-policy`.
         # 118: 111 with MIGRATION 0026 (the two analysis-layer result GETs) plus 7 for INDIA-READINESS (data-summary, the DPDP data-principal requests, MIGRATION 0027: two portal routes and three review routes, and the report render gate).
         # 140: 118 + 22 for INDIA COMPLIANCE ENGINEERING (guardian consent +8, request periods +2, published timelines +1, breach ledger +11).
-        assert len(census) == 140, census
+        # 145: +5 for QA-BUG-010 (3 QC-correction routes) and QA-BUG-002 (2 duplicate-decision routes).
+        assert len(census) == 145, census
         assert all(path and path.startswith("/") for path, _ in census), census
         assert all(methods for _, methods in census), census
 

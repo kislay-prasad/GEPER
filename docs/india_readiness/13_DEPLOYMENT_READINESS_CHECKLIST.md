@@ -33,7 +33,7 @@ Status: **IMPLEMENTED** · **PARTIAL** · **BLOCKED** · **NOT STARTED**. Owner 
 
 | # | Item | Exists | Remaining | Status | Owner |
 |---|---|---|---|---|---|
-| B-1 | Backup procedure | Manual `pg_dump`/`pg_restore`, tested across PostgreSQL 15–17 | Scheduled, encrypted, off-host, monitored | PARTIAL | ENG + HOSP |
+| B-1 | Backup procedure | Manual `pg_dump`/`pg_restore`, tested across PostgreSQL 15–17; an encrypted, verifiable backup/restore tool (`clinical.backup_tool`, doc 34) | Scheduled, encrypted, off-host, monitored | PARTIAL | ENG + HOSP |
 | B-2 | Restore test | Documented sequence with `migrate --verify` | A timed restore drill on the pilot host; RPO/RTO agreed | NOT STARTED | ENG + HOSP |
 | B-3 | Point-in-time recovery | None | WAL archiving or a managed service | NOT STARTED | ENG |
 | B-4 | Secrets and MFA key backup | Documented | Separate secret store with escrow | NOT STARTED | FOUNDER + ENG |

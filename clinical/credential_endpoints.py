@@ -45,6 +45,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from clinical.admin_endpoints import ErrorResponse, _forbidden, _not_found, _target
+from clinical import shared_throttle as _shared_throttle
 from clinical.auth_endpoints import _InProcessLoginThrottle, _client_ip, _int_env
 from clinical.data_access import (
     AuthenticationError,
@@ -79,10 +80,15 @@ from clinical.route_classes import BoundedBodyRoute
 
 # The two self-service routes and the portal route share ONE throttle class with login and a window of their own. Keyed on the
 # account (see `_rate_limit_*`), so `CLINICAL_PASSWORD_MAX_TRACKED_ACCOUNTS` bounds the table, not a source-address count.
-_PASSWORD_THROTTLE = _InProcessLoginThrottle(
-    max_attempts=_int_env("CLINICAL_PASSWORD_MAX_ATTEMPTS_PER_WINDOW", 10),
-    window_seconds=_int_env("CLINICAL_PASSWORD_WINDOW_SECONDS", 60),
-    max_tracked_sources=_int_env("CLINICAL_PASSWORD_MAX_TRACKED_ACCOUNTS", 4096),
+_PASSWORD_MAX_ATTEMPTS = _int_env("CLINICAL_PASSWORD_MAX_ATTEMPTS_PER_WINDOW", 10)
+_PASSWORD_WINDOW_SECONDS = _int_env("CLINICAL_PASSWORD_WINDOW_SECONDS", 60)
+# BE-008: shared across workers like login (clinical/shared_throttle.py). The key is the account, hashed before it is stored.
+_PASSWORD_THROTTLE = _shared_throttle.SharedThrottle(
+    "password",
+    _InProcessLoginThrottle(_PASSWORD_MAX_ATTEMPTS, _PASSWORD_WINDOW_SECONDS, _int_env("CLINICAL_PASSWORD_MAX_TRACKED_ACCOUNTS", 4096)),
+    max_attempts=_PASSWORD_MAX_ATTEMPTS,
+    window_seconds=_PASSWORD_WINDOW_SECONDS,
+    role="auth",
 )
 
 router = APIRouter(tags=["credentials"], route_class=BoundedBodyRoute)

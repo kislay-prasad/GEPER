@@ -72,6 +72,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from clinical import shared_throttle as _shared_throttle
 from clinical.data_access import (
     AuthenticationError,
     ConfigurationError,
@@ -285,10 +286,18 @@ def _int_env(name: str, default: int) -> int:
 # than out of the air: five wrong passwords lock one account, so one source
 # can cost at most two account-lockouts per minute, while a person mistyping a
 # password twice is never touched.
-_LOGIN_THROTTLE = _InProcessLoginThrottle(
-    max_attempts=_int_env("CLINICAL_LOGIN_MAX_ATTEMPTS_PER_WINDOW", 10),
-    window_seconds=_int_env("CLINICAL_LOGIN_WINDOW_SECONDS", 60),
-    max_tracked_sources=_int_env("CLINICAL_LOGIN_MAX_TRACKED_SOURCES", 4096),
+# BE-008: the in-process counter is the first layer, and a SHARED counter in the database (clinical/shared_throttle.py, migration 0032) is the second,
+# so the limit holds across workers and replicas. Same limits, same variables.
+_LOGIN_MAX_ATTEMPTS = _int_env("CLINICAL_LOGIN_MAX_ATTEMPTS_PER_WINDOW", 10)
+_LOGIN_WINDOW_SECONDS = _int_env("CLINICAL_LOGIN_WINDOW_SECONDS", 60)
+_LOGIN_MAX_TRACKED = _int_env("CLINICAL_LOGIN_MAX_TRACKED_SOURCES", 4096)
+_shared_throttle.validate_configuration()
+_LOGIN_THROTTLE = _shared_throttle.SharedThrottle(
+    "login",
+    _InProcessLoginThrottle(_LOGIN_MAX_ATTEMPTS, _LOGIN_WINDOW_SECONDS, _LOGIN_MAX_TRACKED),
+    max_attempts=_LOGIN_MAX_ATTEMPTS,
+    window_seconds=_LOGIN_WINDOW_SECONDS,
+    role="auth",
 )
 
 
@@ -746,10 +755,12 @@ _NO_STORE = {"Cache-Control": "no-store"}
 
 # The activation window is its OWN counter (an activation is three calls from one source, and a clinic behind one address activates several
 # people), with the SAME limits and the SAME variables as login (no new operator setting): ten attempts per source per minute by default.
-_ACTIVATION_THROTTLE = _InProcessLoginThrottle(
-    max_attempts=_int_env("CLINICAL_LOGIN_MAX_ATTEMPTS_PER_WINDOW", 10),
-    window_seconds=_int_env("CLINICAL_LOGIN_WINDOW_SECONDS", 60),
-    max_tracked_sources=_int_env("CLINICAL_LOGIN_MAX_TRACKED_SOURCES", 4096),
+_ACTIVATION_THROTTLE = _shared_throttle.SharedThrottle(
+    "activation",
+    _InProcessLoginThrottle(_LOGIN_MAX_ATTEMPTS, _LOGIN_WINDOW_SECONDS, _LOGIN_MAX_TRACKED),
+    max_attempts=_LOGIN_MAX_ATTEMPTS,
+    window_seconds=_LOGIN_WINDOW_SECONDS,
+    role="auth",
 )
 
 

@@ -117,7 +117,8 @@ class TestStructure:
         # 104: 97 with MIGRATION 0026 (two analysis-layer result GETs on `genome_endpoints.py`) plus 7 for INDIA-READINESS (data-summary): the DPDP data-principal requests (MIGRATION 0027: +2 on `portal_endpoints.py`, +3 on `review_endpoints.py`) and the report render gate (+1 on `review_endpoints.py`).
         # 126: 104 + 22 for INDIA COMPLIANCE ENGINEERING: guardian consent (+8 on `clinic_endpoints.py`), request timelines (+1 on `portal_endpoints.py`),
         # request periods (+2 on `review_endpoints.py`) and the breach ledger (+11 on `review_endpoints.py`).
-        assert count == 126, f"the census of route handlers changed: {count} (was 126)"
+        # 128: 126 + 2 read-only plain-function handlers from BE-011 on `review_endpoints.py` (due-soon, evidence-bundle).
+        assert count == 128, f"the census of route handlers changed: {count} (was 128)"
 
 
 class TestTheHandlerReallyRunsOffTheLoop:

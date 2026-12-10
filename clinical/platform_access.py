@@ -375,7 +375,7 @@ class _Clock:
 
 _ORG_SELECT = (
     "SELECT o.org_id, o.name, o.org_code, o.status, o.disabled, o.created_at, o.updated_at, o.registration_channel, "
-    "o.address_line1, o.address_line2, o.city, o.region, o.postal_code, o.country, o.phone, o.general_email, "
+    "o.address_line1, o.address_line2, o.city, o.region, o.postal_code, o.country, o.timezone, o.phone, o.general_email, "
     "o.authorised_contact_name, o.authorised_contact_email, o.authorised_contact_phone, o.external_reference, "
     "o.deployment_label, o.deployment_notes, o.status_changed_at, o.status_reason, o.reactivation_requested_at, o.reactivation_reason, "
     "c.email AS created_by_operator_email, "
@@ -1051,6 +1051,17 @@ class PlatformAccess:
         self._exec(
             "SELECT platform_update_organisation(%s, %s, %s)", (org_id, self._profile_json(patch), expected_updated_at)
         )
+        return self.get_organisation(op, org_id)
+
+    def set_organisation_timezone(self, op: PlatformSession, org_id: uuid.UUID, timezone: Optional[str]) -> Dict[str, Any]:
+        """Set (or, with None, clear) an organisation's IANA timezone, the zone whose local date the date-of-birth "not in the future" check uses once
+        `CLINICAL_DOB_USE_ORG_TIMEZONE` is on. Operator-only and audited (`organisation_timezone_set`). An unknown zone name is `field_patch_invalid`."""
+        from clinical.data_access import valid_timezone_name
+
+        self._bound(op)
+        if timezone is not None and not valid_timezone_name(timezone.strip() if isinstance(timezone, str) else timezone):
+            raise PlatformInvalidError("field_patch_invalid")
+        self._exec("SELECT platform_set_organisation_timezone(%s, %s)", (org_id, timezone))
         return self.get_organisation(op, org_id)
 
     def get_organisation(self, op: PlatformSession, org_id: uuid.UUID) -> Dict[str, Any]:

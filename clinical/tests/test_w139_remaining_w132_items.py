@@ -167,6 +167,13 @@ AUTHENTICATED_STAFF_ROUTES = (
     # coverage hole this class exists to make impossible to keep.
     ("POST", f"/lab/orders/{_UNKNOWN_UUID}/samples", {"sample_type": "blood"}),
     ("POST", f"/lab/samples/{_UNKNOWN_UUID}/qc", {"qc_status": "pass"}),
+    # QA-BUG-010. The QC-correction routes (request, decision, history) name a sample or a request.
+    ("POST", f"/lab/samples/{_UNKNOWN_UUID}/qc-corrections", {"reason": "x"}),
+    ("GET", f"/lab/samples/{_UNKNOWN_UUID}/qc-corrections", None),
+    ("POST", f"/lab/qc-corrections/{_UNKNOWN_UUID}/decision", {"decision": "approved", "reason": "x"}),
+    # QA-BUG-002. The clinician's two decisions after a possible-duplicate 409.
+    ("POST", "/clinic/patients/duplicate-registration", {"name": "x", "dob": "1990-01-01", "sex": "F", "reason": "x"}),
+    ("POST", "/clinic/patients/duplicate-resolution", {"name": "x", "dob": "1990-01-01", "sex": "F", "patient_id": _UNKNOWN_UUID, "reason": "x"}),
     # w162. The three clinic routes -- the ordering clinician's surface,
     # `Orderer`-gated inside the domain method. They are here for the reason
     # every row above is, and the derived comparison below is once again what
@@ -1820,7 +1827,8 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 91 (ONB-53, option C): `GET` and `PUT /admin/organisation/retention-policy`.
         # 97: 93 with MIGRATION 0026 (the two analysis-layer result routes) plus the report render gate and the three DPDP list, record and event routes (MIGRATION 0027).
         # 118: 97 + 21 STAFF routes of INDIA COMPLIANCE ENGINEERING (the 22nd, GET /portal/me/request-timelines, is a patient route).
-        assert len(AUTHENTICATED_STAFF_ROUTES) == 120, "a staff route left the list without being probed"  # 120: 118 + the two BE-011 read routes
+        # 125: 120 (118 + the two BE-011 read routes) + 5 for QA-BUG-010 (3 QC-correction routes) and QA-BUG-002 (2 duplicate-decision routes).
+        assert len(AUTHENTICATED_STAFF_ROUTES) == 125, "a staff route left the list without being probed"
         assert any(path.startswith("/auth/logout") for _, path, _ in AUTHENTICATED_STAFF_ROUTES), (
             "the logout route left the list -- it is the entire reason this class exists"
         )
@@ -1855,7 +1863,7 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 728 with ONB-53 (option C): the two retention-policy probes (91 x 8).
         # 776 (97 x 8): the analysis-layer result routes, the report-render gate probe and the three Data Principal request routes.
         # 944 (118 x 8): the 21 staff routes of INDIA COMPLIANCE ENGINEERING (guardian consent, request periods, breach ledger).
-        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 960, observed  # 960 = 8 * 120 (BE-011 added two routes)
+        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 1000, observed  # 125 x 8
         assert len(set(observed.values())) == 1, {k: (s, b[:120]) for k, (s, b) in observed.items()}
         assert set(observed.values()) == {THE_REFUSAL}, observed
 
@@ -2062,6 +2070,12 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
             if path in ("/clinic/patients", "/clinic/orders", "/lab/samples"):
                 assert response.status_code == 200, (path, response.text)
                 assert set(response.json()) == {"items", "total", "limit", "offset"}, (path, response.text)
+            elif path.endswith("/qc-corrections"):
+                # QA-BUG-010: the correction HISTORY of a sample is a list read, not a target lookup -- a sample that
+                # is not in the caller's organisation has no history here, so it answers 200 with an empty list and
+                # (like every cross-tenant read) never distinguishes "absent" from "someone else's".
+                assert response.status_code == 200, (path, response.text)
+                assert response.json() == [], (path, response.text)
             else:
                 assert response.status_code == 404, (path, response.text)
                 assert response.json() == {"detail": ADMIN_NOT_FOUND}, (path, response.text)

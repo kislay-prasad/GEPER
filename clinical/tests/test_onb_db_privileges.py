@@ -64,6 +64,7 @@ PLATFORM_FUNCTIONS = {
     "platform_operator_recovery_approve(uuid,text,text,text,text,timestamp with time zone)",
     "platform_register_organisation(text,text,jsonb)",
     "platform_update_organisation(uuid,jsonb,timestamp with time zone)",
+    "platform_set_organisation_timezone(uuid,text)",  # MIGRATION 0037
     "platform_organisation_request_reactivation(uuid,text)",
     "platform_set_organisation_status(uuid,text,text)",
     "platform_invite_initial_administrator(uuid,text,bytea,timestamp with time zone)",
@@ -521,7 +522,7 @@ class TestTheNewFunctionsHaveExactlyTheDesignedExecuteGrants:
         new = created_here - existing_before_0024
         assert new == NEW_FUNCTIONS, new ^ NEW_FUNCTIONS
         assert (
-            len(PLATFORM_FUNCTIONS) == 31  # 21 + the WP1b read-policy predicate + the 8 ONB-41 credential functions + the ONB-51 read (0025)
+            len(PLATFORM_FUNCTIONS) == 32  # +1 for 0037 (platform_set_organisation_timezone); 21 + the WP1b read-policy predicate + the 8 ONB-41 credential functions + the ONB-51 read (0025)
             and len(TENANT_FUNCTIONS) == 5
             and len(AUTH_FUNCTIONS) == 3
             and len(INTERNAL_FUNCTIONS) == 12
@@ -546,7 +547,7 @@ class TestTheNewFunctionsHaveExactlyTheDesignedExecuteGrants:
             checked += 1
         assert checked == len(NEW_FUNCTIONS)
 
-    def test_the_platform_role_can_execute_nothing_but_its_22_functions(self, world):
+    def test_the_platform_role_can_execute_nothing_but_its_23_functions(self, world):
         conn = world.conn
         held = {
             sig

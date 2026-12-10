@@ -49,7 +49,9 @@ import os
 import re
 import secrets
 import threading
+import unicodedata
 import uuid
+import zoneinfo
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -58,6 +60,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, 
 from clinical.retention import resolve_vcf_retention_days
 from clinical import genomic_results as _genomic_results
 from clinical import password_policy as _password_policy
+from clinical import request_context
 from clinical.password_policy import MAX_PASSWORD_BYTES, InvalidPasswordError
 
 if TYPE_CHECKING:
@@ -638,6 +641,91 @@ class TwoPersonApprovalError(AuthorizationError):
     trail records a denied approval and the routes can answer with this message instead of the generic 403. It carries no
     identifier, and is raised only after the Approver role gate and the organisation scoping.
     """
+
+
+class PossibleDuplicatePatientError(Exception):
+    """
+    QA-BUG-002: a patient with the same normalised name, date of birth and sex already exists in the caller's OWN organisation. Nothing was written.
+    `candidates` are the matching patients of this organisation (id and registration time; the name is the caller's own input). The registering
+    clinician must decide -- register anyway with a reason, or use the existing patient -- through `create_patient(duplicate_decision=...)` or
+    `resolve_duplicate_patient`. Deliberately NOT a ValueError: it is not a malformed input, and the HTTP layer answers it differently (409).
+    """
+
+    def __init__(self, candidates: list[dict[str, Any]]):
+        super().__init__("A patient with the same name, date of birth and sex is already registered in this organisation.")
+        self.candidates = candidates
+
+
+PATIENT_DUPLICATE_REASON_MAX = 2000
+
+
+def normalise_person_name(name: str) -> str:
+    """
+    The matching form of a person's name for duplicate detection (QA-BUG-002): NFKC, case-folded, punctuation removed, whitespace collapsed.
+    Accents and the order of the words are NOT normalised (stripping combining marks would damage Indic scripts, and word order cannot be reordered
+    safely), so "Jose" and "José", or "Rao Asha" and "Asha Rao", are different keys; fuzzy matching is out of scope.
+    """
+    text = unicodedata.normalize("NFKC", name).casefold()
+    text = "".join(" " if unicodedata.category(ch).startswith(("P", "Z", "C")) else ch for ch in text)
+    return " ".join(text.split())
+
+
+def patient_registration_lock_key(org_id: Any, dob: "_datetime.date", sex: str, name: str) -> str:
+    """QA-BUG-002: the advisory-lock key that serialises registrations of the same person (organisation, date of birth, sex, normalised name)."""
+    return f"patient-registration:{org_id}:{dob.isoformat()}:{sex}:{normalise_person_name(name)}"
+
+
+_DOB_ORG_TIMEZONE_ENV = "CLINICAL_DOB_USE_ORG_TIMEZONE"
+#: An organisation whose own timezone is not configured but whose country is India is treated as this zone (the organisation-timezone rule is on by default).
+INDIA_DEFAULT_TIMEZONE = "Asia/Kolkata"
+
+
+_DOB_ORG_TIMEZONE_OFF_VALUES = ("0", "false", "no", "off", "disable", "disabled")
+
+
+def dob_use_org_timezone() -> bool:
+    """True when the date-of-birth "not in the future" check uses the ORGANISATION's local date (the India DOB timezone item).
+
+    ON BY DEFAULT since the regression suite for it passed (founder instruction after review): an Indian organisation is judged on its configured zone,
+    else on Asia/Kolkata, and every other organisation without a configured zone stays on UTC, exactly as before. `CLINICAL_DOB_USE_ORG_TIMEZONE` is now
+    the way BACK to pure UTC: any of 0/false/no/off/disable/disabled turns the rule off for the whole deployment. Unset, blank or unrecognised keeps the
+    default (on): a typo in a safety switch must not silently change which date a birth is judged against.
+    """
+    return os.environ.get(_DOB_ORG_TIMEZONE_ENV, "").strip().lower() not in _DOB_ORG_TIMEZONE_OFF_VALUES
+
+
+def valid_timezone_name(name: Any) -> bool:
+    """True for an IANA zone name this host's tz database knows (what an organisation's `timezone` may hold)."""
+    if not isinstance(name, str) or not name or len(name) > 64 or name != name.strip():
+        return False
+    try:
+        zoneinfo.ZoneInfo(name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
+        return False
+    return True
+
+
+def effective_organisation_timezone(timezone: Optional[str], country: Optional[str]) -> str:
+    """The zone whose local date counts as "today" for an organisation: its configured zone, else Asia/Kolkata for an Indian one, else UTC."""
+    if timezone and valid_timezone_name(timezone):
+        return timezone
+    if not timezone and country == "IN":
+        return INDIA_DEFAULT_TIMEZONE
+    return "UTC"
+
+
+class QcCorrectionError(ValueError):
+    """QA-BUG-010: a QC correction act that is out of order (nothing failed to correct, one already awaits a decision, already decided)."""
+
+
+class QcFailureIsFinalError(QcCorrectionError):
+    """QA-BUG-010: `record_qc` was called on a sample whose QC already FAILED. A failed verdict is final; the way back is a correction request
+    approved by a second, different person (`request_qc_correction` / `decide_qc_correction`). The text is fixed and echoes nothing."""
+
+
+QC_CORRECTION_REQUESTER_ROLE = "Lab technician"
+QC_CORRECTION_REVIEWER_ROLE = "Approver"  # a PRODUCT choice (the second person); the database enforces only "a different person"
+QC_CORRECTION_REASON_MAX = 2000
 
 
 class OpenDisagreementError(ValueError):
@@ -2204,6 +2292,10 @@ ORG_SCOPED_TABLES = (
     # issues against them binds `org_id = %s` (the portal reads also bind the patient from the session).
     "data_principal_requests",
     "data_principal_request_events",
+    # Migrations 0035 / 0036 (QA-BUG-010, QA-BUG-002): append-only decision ledgers with composite keys; every statement binds `org_id = %s`.
+    "sample_qc_correction_requests",
+    "sample_qc_correction_decisions",
+    "patient_duplicate_decisions",
 )
 
 
@@ -3330,9 +3422,13 @@ class DataAccess:
         ip_address: Optional[str] = None,
     ) -> None:
         """Write an audit entry with the Phase 2 schema."""
+        # QA-OBS-004: the `user_agent` column (migration 0034) is named ONLY when there is a client string to record. A write outside a request
+        # (a worker, the CLIs, a database still at the pre-0034 state during a staged upgrade or rollback) is the unchanged statement.
+        user_agent = request_context.current_user_agent()
         self._execute(
-            'INSERT INTO audit_log (org_id, user_id, "timestamp", actor_role, action, resource_type, resource_id, outcome, details, ip_address) '
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            'INSERT INTO audit_log (org_id, user_id, "timestamp", actor_role, action, resource_type, resource_id, outcome, details, ip_address'
+            + (", user_agent) " if user_agent is not None else ") ")
+            + ("VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)" if user_agent is not None else "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"),
             (
                 org_id,
                 user_id,
@@ -3344,7 +3440,9 @@ class DataAccess:
                 resource_id.replace("\x00", "\\x00") if isinstance(resource_id, str) else resource_id,
                 outcome,
                 json.dumps(audit_details_for_write(details or {}), default=str),
-                ip_address,
+                # QA-OBS-004: an explicit address wins; otherwise the address of the request being served (clinical/request_context.py).
+                ip_address if ip_address is not None else request_context.current_ip(),
+                *((user_agent,) if user_agent is not None else ()),
             ),
         )
 
@@ -3385,10 +3483,19 @@ class DataAccess:
         not exist is the event most worth recording, and it has no valid
         org_id to record against.
         """
+        user_agent = request_context.current_user_agent()  # QA-OBS-004: named in the statement only when there is one (see _write_audit_entry)
         self._execute(
-            'INSERT INTO audit_log (org_id, user_id, action, details, ip_address, "timestamp") '
-            "VALUES (%s, %s, %s, %s, %s, %s)",
-            (org_id, user_id, action, json.dumps(audit_details_for_write(details or {}), default=str), ip_address, self._clock.now()),
+            'INSERT INTO audit_log (org_id, user_id, action, details, ip_address, "timestamp"'
+            + (", user_agent) VALUES (%s, %s, %s, %s, %s, %s, %s)" if user_agent is not None else ") VALUES (%s, %s, %s, %s, %s, %s)"),
+            (
+                org_id,
+                user_id,
+                action,
+                json.dumps(audit_details_for_write(details or {}), default=str),
+                ip_address if ip_address is not None else request_context.current_ip(),
+                self._clock.now(),
+                *((user_agent,) if user_agent is not None else ()),
+            ),
         )
 
     # ── authentication ───────────────────────────────────────────────────────
@@ -7381,7 +7488,12 @@ class DataAccess:
         # entry names the patient by identifier (`resource_id` is the new patient's id, from the result). Existing rows are
         # append-only and are NOT rewritten. This builder also serves the `denied` and `error` rows of a failed attempt, so
         # those carry no name or date either.
-        details_builder=lambda params, result: {"sex": params.get("sex")},
+        # `duplicate_decision` is named only when a clinician made one, so an ordinary registration's row is exactly {"sex": ...} as before
+        details_builder=lambda params, result: (
+            {"sex": params.get("sex"), "duplicate_decision": "registered_anyway"}
+            if isinstance(params.get("duplicate_decision"), Mapping)
+            else {"sex": params.get("sex")}
+        ),
     )
     @transactional
     def create_patient(
@@ -7390,9 +7502,15 @@ class DataAccess:
         name: str,
         dob: "_datetime.date | str",
         sex: str,
+        duplicate_decision: Optional[Mapping[str, Any]] = None,
     ) -> uuid.UUID:
         """
         Create a patient record in this organisation.
+
+        QA-BUG-002: if a patient with the same NORMALISED name, date of birth and sex is already registered in the caller's own organisation, this
+        raises `PossibleDuplicatePatientError` and writes nothing, unless the clinician has decided: `duplicate_decision={"action":
+        "register_anyway", "reason": "..."}` registers the new patient and records the reasoned decision (table `patient_duplicate_decisions`, plus the
+        audit row). Nothing is merged and nothing is blocked for good. To say "this is the person already registered" use `resolve_duplicate_patient`.
 
         REQUIRES THE ORDERER ROLE (w162, human ruling 2026-09-19: "PATIENT
         REGISTRATION + CONSENT -- the ORDERER/CLINICIAN owns both. Do NOT make
@@ -7457,7 +7575,7 @@ class DataAccess:
         # a negative age on a clinical report. The clock is the injected one, so a test can pin "today".
         if isinstance(dob, _datetime.datetime) or not isinstance(dob, _datetime.date):
             raise ValueError("Date of birth must be a date (YYYY-MM-DD).")
-        _today = self._clock.now().date()
+        _today = self._dob_today(session)
         if dob > _today:
             raise ValueError("Date of birth cannot be in the future.")
         try:
@@ -7470,13 +7588,131 @@ class DataAccess:
         if sex not in ("M", "F", "O", "U"):
             raise ValueError(f"Sex must be one of M/F/O/U, not {sex!r}")
 
+        # QA-BUG-002 (race): two requests registering the same person at the same moment would each see "no candidate" and both insert. A
+        # transaction-scoped advisory lock keyed on (organisation, normalised name, date of birth, sex) serialises them: the second request
+        # waits for the first to commit (the lock is released with the transaction, together with the patient, decision and audit rows),
+        # then RE-CHECKS and so finds it. No unique constraint is involved -- a clinician's reasoned "register anyway" must stay possible --
+        # and the lock is per key, so unrelated registrations never wait for each other. Taken before the candidate read, and only after
+        # the role gate and the value checks, so a refused call never takes it.
+        self._query_one(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            (patient_registration_lock_key(session.org_id, dob, sex, name),),
+        )
+        candidates = self._duplicate_patient_candidates(session, name, dob, sex)
+        decision_reason: Optional[str] = None
+        if candidates:
+            decision_reason = self._duplicate_register_anyway_reason(duplicate_decision)
+            if decision_reason is None:
+                raise PossibleDuplicatePatientError(candidates)
+
         patient_id = uuid.uuid4()
         now = self._clock.now()
         self._execute(
             "INSERT INTO patients (patient_id, org_id, name, dob, sex, created_at) VALUES (%s, %s, %s, %s, %s, %s)",
             (patient_id, session.org_id, name, dob, sex, now),
         )
+        if candidates:
+            self._execute(
+                "INSERT INTO patient_duplicate_decisions (org_id, decision, patient_id, matched_patient_ids, reason, decided_by, decided_at) "
+                "VALUES (%s, 'registered_anyway', %s, %s, %s, %s, %s)",
+                (session.org_id, patient_id, [c["patient_id"] for c in candidates], decision_reason, session.user_id, now),
+            )
         return patient_id
+
+    def _dob_today(self, session: Session) -> "_datetime.date":
+        """
+        "Today" for the date-of-birth check. UTC (the injected clock's date, exactly as before) unless `CLINICAL_DOB_USE_ORG_TIMEZONE` is on; then the
+        local date in the organisation's effective timezone (`effective_organisation_timezone`), so a birth in India at 02:00 IST is not "in the future".
+        Fails to UTC if the organisation row or its zone cannot be read: never later than the old rule on a read failure.
+        """
+        now = self._clock.now()
+        if not dob_use_org_timezone():
+            return now.date()
+        # A database that predates migrations 0024/0037 has no `country`/`timezone` column; selecting a missing column would abort the whole
+        # transaction, so look in the catalogue first and fall back to UTC (the pre-existing rule) when either is absent.
+        present = self._query_one(
+            "SELECT count(*) FROM pg_attribute WHERE attrelid = 'public.organisations'::regclass "
+            "AND attname IN ('timezone', 'country') AND NOT attisdropped",
+        )
+        if present is None or present[0] != 2:
+            return now.date()
+        row = self._query_one("SELECT timezone, country FROM organisations WHERE org_id = %s", (session.org_id,))
+        if row is None:
+            return now.date()
+        zone = effective_organisation_timezone(row[0], row[1])
+        aware = now if now.tzinfo is not None else now.replace(tzinfo=_datetime.timezone.utc)
+        return aware.astimezone(zoneinfo.ZoneInfo(zone)).date()
+
+    def _duplicate_patient_candidates(
+        self, session: Session, name: str, dob: "_datetime.date", sex: str
+    ) -> list[dict[str, Any]]:
+        """The caller's OWN organisation's active patients with the same date of birth, sex and normalised name (QA-BUG-002)."""
+        key = normalise_person_name(name)
+        rows = self._query(
+            "SELECT patient_id, name, created_at FROM patients WHERE org_id = %s AND dob = %s AND sex = %s AND NOT disabled "
+            "ORDER BY created_at, patient_id",
+            (session.org_id, dob, sex),
+        )
+        return [{"patient_id": r[0], "created_at": r[2]} for r in rows if normalise_person_name(r[1]) == key]
+
+    @staticmethod
+    def _duplicate_register_anyway_reason(decision: Optional[Mapping[str, Any]]) -> Optional[str]:
+        """The reason of a valid 'register_anyway' decision, None when there is none; a malformed one is a ValueError."""
+        if decision is None:
+            return None
+        if not isinstance(decision, Mapping) or decision.get("action") != "register_anyway":
+            raise ValueError("A duplicate decision is {'action': 'register_anyway', 'reason': ...}.")
+        reason = decision.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("Registering a possible duplicate needs a reason.")
+        if len(reason) > PATIENT_DUPLICATE_REASON_MAX:
+            raise ValueError(f"A duplicate-decision reason may be at most {PATIENT_DUPLICATE_REASON_MAX} characters.")
+        return reason
+
+    @auditable(
+        action="patient_duplicate_resolved",
+        resource_type="patient",
+        resource_id_param="existing_patient_id",
+        requires_session=True,
+        details_builder=lambda params, result: {"decision": "used_existing"},
+    )
+    @transactional
+    def resolve_duplicate_patient(
+        self,
+        session: Session,
+        name: str,
+        dob: "_datetime.date | str",
+        sex: str,
+        existing_patient_id: uuid.UUID,
+        reason: str,
+    ) -> uuid.UUID:
+        """
+        QA-BUG-002: the clinician states that the person being registered IS the patient already registered. No patient row is created; the
+        decision is recorded and audited, and the existing patient's id is returned. The named patient must be one of THIS organisation's genuine
+        candidates for the name, date of birth and sex given, so this method is not a way to probe for a patient id or to attach to an arbitrary one
+        (an id that is not a candidate is the same NotFoundError as a missing one). Orderer only, like registration.
+        """
+        self._require_role(session, "Orderer")
+        if isinstance(dob, str):
+            try:
+                dob = _datetime.date.fromisoformat(dob)
+            except ValueError:
+                raise ValueError(f"Date of birth must be an ISO-8601 date (YYYY-MM-DD), not {dob!r}")
+        if not isinstance(name, str) or not name.strip() or not isinstance(dob, _datetime.date) or sex not in ("M", "F", "O", "U"):
+            raise ValueError("A name, a date of birth and a sex (M/F/O/U) are required.")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("Using the existing patient needs a reason.")
+        if len(reason) > PATIENT_DUPLICATE_REASON_MAX:
+            raise ValueError(f"A duplicate-decision reason may be at most {PATIENT_DUPLICATE_REASON_MAX} characters.")
+        candidates = self._duplicate_patient_candidates(session, name, dob, sex)
+        if existing_patient_id not in [c["patient_id"] for c in candidates]:
+            raise NotFoundError("Patient not found")
+        self._execute(
+            "INSERT INTO patient_duplicate_decisions (org_id, decision, patient_id, matched_patient_ids, reason, decided_by, decided_at) "
+            "VALUES (%s, 'used_existing', %s, %s, %s, %s, %s)",
+            (session.org_id, existing_patient_id, [c["patient_id"] for c in candidates], reason, session.user_id, self._clock.now()),
+        )
+        return existing_patient_id
 
     @auditable(
         action="consent_recorded",
@@ -8079,13 +8315,16 @@ class DataAccess:
         if qc_status not in ("passed", "failed"):
             raise ValueError(f"QC status must be 'passed' or 'failed', not {qc_status!r}")
 
-        # Validate sample exists in this org
+        # Validate sample exists in this org. QA-BUG-010: the row is LOCKED, and a FAILED verdict is final -- the second recording used to overwrite it
+        # (a failed sample could be flipped to passed with one call and no trace). The database refuses it too (trigger `samples_failed_qc_is_final`).
         sample = self._query_one(
-            "SELECT sample_id FROM samples WHERE sample_id = %s AND org_id = %s",
+            "SELECT sample_id, qc_status FROM samples WHERE sample_id = %s AND org_id = %s FOR UPDATE",
             (sample_id, session.org_id),
         )
         if sample is None:
             raise NotFoundError(f"Sample {sample_id} not found")
+        if sample[1] == "failed":
+            raise QcFailureIsFinalError("A failed QC result is final and cannot be re-recorded; request a correction for a second reviewer.")
 
         now = self._clock.now()
         self._execute(
@@ -8093,6 +8332,140 @@ class DataAccess:
             "qc_recorded_at = %s WHERE sample_id = %s AND org_id = %s",
             (qc_status, qc_reason, session.user_id, now, sample_id, session.org_id),
         )
+
+    @auditable(
+        action="qc_correction_requested",
+        resource_type="sample",
+        resource_id_param="sample_id",
+        requires_session=True,
+        details_builder=lambda params, result: {"request_id": str(result)} if result else {},
+    )
+    @transactional
+    def request_qc_correction(self, session: Session, sample_id: uuid.UUID, reason: str) -> uuid.UUID:
+        """
+        QA-BUG-010: ask for a FAILED QC verdict to be corrected to 'passed'. Nothing changes on the sample: the failed verdict stays as it was, in
+        place and in the frozen `original_*` copy this writes. A SECOND, DIFFERENT person (`decide_qc_correction`) decides; until then the sample
+        is failed. Lab technician only. One open request per sample.
+        """
+        self._require_role(session, QC_CORRECTION_REQUESTER_ROLE)
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("A correction needs a reason.")
+        if len(reason) > QC_CORRECTION_REASON_MAX:
+            raise ValueError(f"A correction reason may be at most {QC_CORRECTION_REASON_MAX} characters.")
+        row = self._query_one(
+            "SELECT qc_status, qc_reason, qc_recorded_by, qc_recorded_at FROM samples WHERE sample_id = %s AND org_id = %s FOR UPDATE",
+            (sample_id, session.org_id),
+        )
+        if row is None:
+            raise NotFoundError(f"Sample {sample_id} not found")
+        if row[0] != "failed":
+            raise QcCorrectionError("Only a sample whose QC failed can be corrected.")
+        open_request = self._query_one(
+            "SELECT 1 FROM sample_qc_correction_requests q WHERE q.org_id = %s AND q.sample_id = %s "
+            "AND NOT EXISTS (SELECT 1 FROM sample_qc_correction_decisions d WHERE d.org_id = q.org_id AND d.request_id = q.request_id)",
+            (session.org_id, sample_id),
+        )
+        if open_request is not None:
+            raise QcCorrectionError("A correction for this sample is already awaiting a decision.")
+        request_id = uuid.uuid4()
+        self._execute(
+            "INSERT INTO sample_qc_correction_requests (org_id, request_id, sample_id, original_qc_status, original_qc_reason, "
+            "original_recorded_by, original_recorded_at, proposed_qc_status, reason, requested_by, requested_at) "
+            "VALUES (%s, %s, %s, 'failed', %s, %s, %s, 'passed', %s, %s, %s)",
+            (session.org_id, request_id, sample_id, row[1], row[2], row[3], reason.strip(), session.user_id, self._clock.now()),
+        )
+        return request_id
+
+    @auditable(
+        action="qc_correction_decided",
+        resource_type="qc_correction",
+        resource_id_param="request_id",
+        requires_session=True,
+        details_builder=lambda params, result: {"decision": params.get("decision")},
+    )
+    @transactional
+    def decide_qc_correction(self, session: Session, request_id: uuid.UUID, decision: str, reason: str) -> None:
+        """
+        QA-BUG-010: the SECOND person approves or rejects a correction request (Approver). The decider must be neither the requester nor the person
+        who recorded the failed result (`TwoPersonApprovalError`; the database enforces the same). Rejecting changes nothing on the sample.
+        Approving changes the sample to 'passed' with the CORRECTION's reason and the approver as the verdict's author -- the original failed
+        verdict, its author and its time remain in the request row, and all three events are audited separately.
+        """
+        self._require_role(session, QC_CORRECTION_REVIEWER_ROLE)
+        if decision not in ("approved", "rejected"):
+            raise ValueError("A decision is 'approved' or 'rejected'.")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("A decision needs a reason.")
+        if len(reason) > QC_CORRECTION_REASON_MAX:
+            raise ValueError(f"A decision reason may be at most {QC_CORRECTION_REASON_MAX} characters.")
+        req = self._query_one(
+            "SELECT sample_id, requested_by, original_recorded_by, reason, proposed_qc_status FROM sample_qc_correction_requests "
+            "WHERE request_id = %s AND org_id = %s",
+            (request_id, session.org_id),
+        )
+        if req is None:
+            raise NotFoundError("Correction request not found")
+        # serialise concurrent decisions on the SAMPLE row (the request roles may lock `samples`, not the append-only request table; the UNIQUE
+        # `request_id` on the decisions table is the backstop)
+        self._query_one("SELECT 1 FROM samples WHERE sample_id = %s AND org_id = %s FOR UPDATE", (req[0], session.org_id))
+        if self._query_one(
+            "SELECT 1 FROM sample_qc_correction_decisions WHERE request_id = %s AND org_id = %s", (request_id, session.org_id)
+        ):
+            raise QcCorrectionError("This correction request has already been decided.")
+        if session.user_id == req[1] or (req[2] is not None and session.user_id == req[2]):
+            raise TwoPersonApprovalError(
+                "A QC correction must be decided by a different person from the one who requested it and the one who recorded the failed result."
+            )
+        now = self._clock.now()
+        self._execute(
+            "INSERT INTO sample_qc_correction_decisions (org_id, request_id, decision, reason, decided_by, decided_at) VALUES (%s, %s, %s, %s, %s, %s)",
+            (session.org_id, request_id, decision, reason.strip(), session.user_id, now),
+        )
+        if decision == "approved":
+            current = self._query_one(
+                "SELECT qc_status FROM samples WHERE sample_id = %s AND org_id = %s", (req[0], session.org_id)
+            )
+            if current is None or current[0] != "failed":
+                raise QcCorrectionError("The sample is no longer in the failed state this request was made against.")
+            # name the approved request for the database trigger, for THIS transaction only; the trigger checks it against the decision just written
+            self._query_one("SELECT set_config('geper.qc_correction_request', %s, true)", (str(request_id),))
+            self._execute(
+                "UPDATE samples SET qc_status = %s, qc_reason = %s, qc_recorded_by = %s, qc_recorded_at = %s WHERE sample_id = %s AND org_id = %s",
+                (req[4], req[3], session.user_id, now, req[0], session.org_id),
+            )
+
+    @auditable(
+        action="qc_corrections_read",
+        resource_type="sample",
+        resource_id_param="sample_id",
+        requires_session=True,
+    )
+    @transactional
+    def list_qc_corrections(self, session: Session, sample_id: uuid.UUID) -> list[dict[str, Any]]:
+        """QA-BUG-010: the correction history of one sample of the caller's organisation, oldest first (requests with their decisions, if any)."""
+        self._require_any_role(session, STAFF_SAMPLE_READ_ROLES)
+        rows = self._query(
+            "SELECT q.request_id, q.original_qc_reason, q.original_recorded_at, q.reason, q.requested_at, "
+            "       d.decision, d.reason, d.decided_at "
+            "FROM sample_qc_correction_requests q "
+            "LEFT JOIN sample_qc_correction_decisions d ON d.org_id = q.org_id AND d.request_id = q.request_id "
+            "WHERE q.org_id = %s AND q.sample_id = %s ORDER BY q.requested_at, q.request_id",
+            (session.org_id, sample_id),
+        )
+        return [
+            {
+                "request_id": r[0],
+                "original_qc_status": "failed",
+                "original_qc_reason": r[1],
+                "original_recorded_at": r[2],
+                "reason": r[3],
+                "requested_at": r[4],
+                "decision": r[5],
+                "decision_reason": r[6],
+                "decided_at": r[7],
+            }
+            for r in rows
+        ]
 
     @auditable(
         action="consent_withdrawn",

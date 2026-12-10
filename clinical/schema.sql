@@ -7519,8 +7519,278 @@ ALTER TABLE breach_incidents
 ALTER TABLE breach_incidents
     ADD CONSTRAINT breach_incidents_reporter_fk FOREIGN KEY (org_id, reporter_user_id) REFERENCES users (org_id, user_id);
 
--- ── from 0034_idempotent_writes.sql ──
--- clinical/migrations/0034_idempotent_writes.sql
+-- ── from 0034_audit_log_client_context.sql ──
+-- clinical/migrations/0034_audit_log_client_context.sql
+--
+-- QA-OBS-004: record the client (address + software) on audit rows. `audit_log.ip_address` already exists and is part of the tamper-evidence
+-- digest; this migration adds the `user_agent` column next to it and makes it part of the digest TOO, so neither can be rewritten unnoticed.
+--
+--   * `user_agent TEXT`, nullable, at most 256 characters (CHECK). The application stores only sanitised, bounded text (clinical/request_context.py).
+--   * `audit_log_row_canonical()` keeps producing BYTE-IDENTICAL `geper-audit-row/1` text for every row whose `user_agent` IS NULL -- which is
+--     every row written before this migration -- so no already-sealed batch, signed anchor or verifier result changes. A row WITH a user_agent
+--     hashes as `geper-audit-row/2` (the same fields, then the user_agent). The independent verifier (clinical/audit_anchor.py) does the same.
+--   * the audit verifier role may read the new column (it hashes every field it is asked to verify); no other role gains anything, and the
+--     append-only triggers already refuse UPDATE/DELETE/TRUNCATE for everyone, so the column cannot be edited after the fact.
+--
+-- ROLLBACK: clinical/migrations_rollback/0034_audit_log_client_context.rollback.sql (REFUSES while any row carries a user_agent: dropping the
+-- column would change the digest of a sealed row and destroy evidence).
+--
+-- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.audit_log'::regclass AND a.attname = 'user_agent' AND a.atttypid = 'text'::regtype AND NOT a.attnotnull AND NOT a.attisdropped)
+-- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.audit_log'::regclass AND conname = 'audit_log_user_agent_bounded')
+-- MIGRATION-ASSERT: has_column_privilege('clinical_audit_verifier', 'public.audit_log', 'user_agent', 'SELECT')
+-- MIGRATION-ASSERT: NOT has_column_privilege('clinical_audit_verifier', 'public.audit_log', 'user_agent', 'UPDATE') AND NOT has_column_privilege('clinical_audit_verifier', 'public.audit_log', 'user_agent', 'INSERT')
+
+ALTER TABLE public.audit_log ADD COLUMN user_agent TEXT;
+ALTER TABLE public.audit_log ADD CONSTRAINT audit_log_user_agent_bounded CHECK (user_agent IS NULL OR char_length(user_agent) <= 256);
+
+CREATE OR REPLACE FUNCTION public.audit_log_row_canonical(a public.audit_log) RETURNS TEXT
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT CASE WHEN a.user_agent IS NULL THEN 'geper-audit-row/1' ELSE 'geper-audit-row/2' END
+        || E'\n' || public.audit_anchor_field(a.log_id::text)
+        || E'\n' || public.audit_anchor_field(a.org_id::text)
+        || E'\n' || public.audit_anchor_field(a.user_id::text)
+        || E'\n' || public.audit_anchor_field(pg_catalog.to_char(a."timestamp" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))
+        || E'\n' || public.audit_anchor_field(a.actor_role)
+        || E'\n' || public.audit_anchor_field(a.action)
+        || E'\n' || public.audit_anchor_field(a.resource_type)
+        || E'\n' || public.audit_anchor_field(a.resource_id)
+        || E'\n' || public.audit_anchor_field(a.outcome)
+        || E'\n' || public.audit_anchor_field(a.details::text)
+        || E'\n' || public.audit_anchor_field(a.ip_address::text)
+        || CASE WHEN a.user_agent IS NULL THEN '' ELSE E'\n' || public.audit_anchor_field(a.user_agent) END
+$$;
+
+GRANT SELECT (user_agent) ON public.audit_log TO clinical_audit_verifier;
+
+-- ── from 0035_sample_qc_failure_is_final.sql ──
+-- clinical/migrations/0035_sample_qc_failure_is_final.sql
+--
+-- QA-BUG-010: a FAILED QC verdict used to be reversible with one ordinary call (`record_qc` simply overwrote the row), so a specimen that failed could
+-- be sequenced after a quiet re-click, with the failure left in no record. After this migration:
+--
+--   * a sample whose `qc_status` is 'failed' is FINAL for the ordinary path. The `samples_failed_qc_is_final` trigger refuses (for every role, the
+--     table owner included) any change of its `qc_status`, `qc_reason`, `qc_recorded_by` or `qc_recorded_at` -- the original verdict and its author are
+--     never overwritten -- EXCEPT while applying a correction that a SECOND, DIFFERENT person approved (below);
+--   * the only way back is a CORRECTION: `sample_qc_correction_requests` (who asks, why, and a frozen copy of the failed verdict being corrected) and
+--     `sample_qc_correction_decisions` (a different person approves or rejects, with a reason). Both tables are append-only (no UPDATE / DELETE grant),
+--     tenant-bound like every other table, and exactly one decision may exist per request;
+--   * the two-person rule is enforced here too, not only in the application: the decision trigger refuses a decider who is the requester or the person
+--     who recorded the failure. Which ROLE may decide ('Approver') is the application's gate (`DataAccess.decide_qc_correction`).
+--
+-- The original failed verdict stays in the request's `original_*` columns for ever; the audit log carries the three events separately
+-- (`qc_correction_requested`, `qc_correction_decided`, and the `qc_recorded` row of the first verdict).
+--
+-- ROLLBACK: clinical/migrations_rollback/0035_sample_qc_failure_is_final.rollback.sql (DESTRUCTIVE for the two correction tables: export them first).
+--
+-- MIGRATION-ASSERT: to_regclass('sample_qc_correction_requests') IS NOT NULL AND to_regclass('sample_qc_correction_decisions') IS NOT NULL
+-- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.samples'::regclass AND tgname = 'trg_samples_failed_qc_is_final' AND NOT tgisinternal)
+-- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.sample_qc_correction_decisions'::regclass AND tgname = 'trg_qc_decision_two_person' AND NOT tgisinternal)
+-- MIGRATION-ASSERT: NOT EXISTS (SELECT 1 FROM information_schema.role_table_grants WHERE table_name IN ('sample_qc_correction_requests', 'sample_qc_correction_decisions') AND grantee IN ('clinical_web', 'clinical_worker', 'clinical_retention', 'clinical_auth') AND privilege_type IN ('UPDATE', 'DELETE', 'TRUNCATE'))
+-- MIGRATION-ASSERT: (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND tablename IN ('sample_qc_correction_requests', 'sample_qc_correction_decisions') AND policyname = 'tenant_bound' AND 'clinical_web' = ANY (roles)) = 2
+
+CREATE TABLE sample_qc_correction_requests (
+    org_id                UUID        NOT NULL,
+    request_id            UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    sample_id             UUID        NOT NULL,
+    -- the failed verdict being corrected, frozen when the request is made
+    original_qc_status    TEXT        NOT NULL CHECK (original_qc_status = 'failed'),
+    original_qc_reason    TEXT,
+    original_recorded_by  UUID,
+    original_recorded_at  TIMESTAMPTZ,
+    proposed_qc_status    TEXT        NOT NULL CHECK (proposed_qc_status = 'passed'),
+    reason                TEXT        NOT NULL CHECK (btrim(reason) <> '' AND char_length(reason) <= 2000),
+    requested_by          UUID        NOT NULL,
+    requested_at          TIMESTAMPTZ NOT NULL,
+
+    CONSTRAINT sample_qc_correction_requests_org_unique UNIQUE (org_id, request_id),
+    CONSTRAINT sample_qc_correction_requests_sample_fk FOREIGN KEY (org_id, sample_id) REFERENCES samples (org_id, sample_id),
+    CONSTRAINT sample_qc_correction_requests_user_fk FOREIGN KEY (org_id, requested_by) REFERENCES users (org_id, user_id)
+);
+CREATE INDEX sample_qc_correction_requests_by_sample ON sample_qc_correction_requests (org_id, sample_id, requested_at);
+
+CREATE TABLE sample_qc_correction_decisions (
+    org_id       UUID        NOT NULL,
+    decision_id  UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    request_id   UUID        NOT NULL,
+    decision     TEXT        NOT NULL CHECK (decision IN ('approved', 'rejected')),
+    reason       TEXT        NOT NULL CHECK (btrim(reason) <> '' AND char_length(reason) <= 2000),
+    decided_by   UUID        NOT NULL,
+    decided_at   TIMESTAMPTZ NOT NULL,
+
+    CONSTRAINT sample_qc_correction_decisions_org_unique UNIQUE (org_id, decision_id),
+    CONSTRAINT sample_qc_correction_decisions_one_per_request UNIQUE (request_id),
+    CONSTRAINT sample_qc_correction_decisions_request_fk FOREIGN KEY (org_id, request_id) REFERENCES sample_qc_correction_requests (org_id, request_id),
+    CONSTRAINT sample_qc_correction_decisions_user_fk FOREIGN KEY (org_id, decided_by) REFERENCES users (org_id, user_id)
+);
+
+-- the second person is a different person: not the requester and not the person who recorded the failure
+CREATE FUNCTION public.qc_decision_two_person() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    r public.sample_qc_correction_requests%ROWTYPE;
+BEGIN
+    SELECT * INTO r FROM public.sample_qc_correction_requests WHERE org_id = NEW.org_id AND request_id = NEW.request_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'qc correction decision: no such request' USING ERRCODE = '23503';
+    END IF;
+    IF NEW.decided_by = r.requested_by OR (r.original_recorded_by IS NOT NULL AND NEW.decided_by = r.original_recorded_by) THEN
+        RAISE EXCEPTION 'qc correction decision: the decider must be a different person from the requester and from the person who recorded the failed result' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER trg_qc_decision_two_person BEFORE INSERT ON sample_qc_correction_decisions FOR EACH ROW EXECUTE FUNCTION public.qc_decision_two_person();
+
+-- a failed verdict is final; the one exception is applying a correction that a second person approved (the application names the request in a
+-- transaction-local setting, and the trigger checks it against the approved decision, so naming a request does nothing by itself)
+CREATE FUNCTION public.samples_failed_qc_is_final() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_request TEXT := pg_catalog.current_setting('geper.qc_correction_request', true);
+BEGIN
+    IF OLD.qc_status = 'failed'
+       AND (NEW.qc_status IS DISTINCT FROM OLD.qc_status OR NEW.qc_reason IS DISTINCT FROM OLD.qc_reason
+            OR NEW.qc_recorded_by IS DISTINCT FROM OLD.qc_recorded_by OR NEW.qc_recorded_at IS DISTINCT FROM OLD.qc_recorded_at) THEN
+        IF v_request IS NULL OR v_request = '' OR NOT EXISTS (
+               SELECT 1
+                 FROM public.sample_qc_correction_requests q
+                 JOIN public.sample_qc_correction_decisions d ON d.org_id = q.org_id AND d.request_id = q.request_id
+                WHERE q.request_id::text = v_request AND q.org_id = OLD.org_id AND q.sample_id = OLD.sample_id
+                  AND d.decision = 'approved' AND NEW.qc_status = q.proposed_qc_status
+           ) THEN
+            RAISE EXCEPTION 'a failed QC result is final: it can only be corrected through an approved correction request (sample %)', OLD.sample_id USING ERRCODE = '23514';
+        END IF;
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER trg_samples_failed_qc_is_final BEFORE UPDATE ON samples FOR EACH ROW EXECUTE FUNCTION public.samples_failed_qc_is_final();
+
+REVOKE ALL ON sample_qc_correction_requests, sample_qc_correction_decisions FROM PUBLIC;
+GRANT SELECT, INSERT ON sample_qc_correction_requests, sample_qc_correction_decisions TO clinical_web, clinical_worker;
+GRANT SELECT ON sample_qc_correction_requests, sample_qc_correction_decisions TO clinical_retention;
+
+ALTER TABLE sample_qc_correction_requests  ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sample_qc_correction_decisions ENABLE ROW LEVEL SECURITY;
+CREATE POLICY tenant_bound ON sample_qc_correction_requests FOR ALL TO clinical_web, clinical_worker USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound ON sample_qc_correction_decisions FOR ALL TO clinical_web, clinical_worker USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY auth_all ON sample_qc_correction_requests FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
+CREATE POLICY auth_all ON sample_qc_correction_decisions FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
+CREATE POLICY tenant_bound_retention ON sample_qc_correction_requests FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY tenant_bound_retention ON sample_qc_correction_decisions FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+
+-- ── from 0036_patient_duplicate_decisions.sql ──
+-- clinical/migrations/0036_patient_duplicate_decisions.sql
+--
+-- QA-BUG-002: registering the same person twice (same name, date of birth and sex) silently made two patient rows, and a result or consent could
+-- then sit on the wrong one. After this migration the application DETECTS a possible duplicate inside the caller's own organisation and requires
+-- an explicit, reasoned, AUDITED decision by the registering clinician before it goes on:
+--
+--   * `registered_anyway`  the clinician states the person is genuinely different (twins, a re-registration after a data-entry error, ...);
+--   * `used_existing`      the clinician states this IS the person already registered, and no new row is made.
+--
+-- Nothing is merged automatically and nothing is hard-blocked: a legitimate duplicate-looking registration is always possible with a reason.
+-- `patient_duplicate_decisions` is the append-only record of each decision (who, when, why, which patients matched); the audit log carries the
+-- same event. The matching key is the NORMALISED name (NFKC, case-folded, punctuation removed, whitespace collapsed -- computed by the application)
+-- plus date of birth plus sex; no MRN or other identifier is introduced. The supporting index is on (org_id, dob, sex), which is how candidates are
+-- found; the name comparison happens on that short list.
+--
+-- ROLLBACK: clinical/migrations_rollback/0036_patient_duplicate_decisions.rollback.sql (refuses while any decision exists).
+--
+-- MIGRATION-ASSERT: to_regclass('patient_duplicate_decisions') IS NOT NULL
+-- MIGRATION-ASSERT: to_regclass('patients_org_dob_sex') IS NOT NULL
+-- MIGRATION-ASSERT: NOT EXISTS (SELECT 1 FROM information_schema.role_table_grants WHERE table_name = 'patient_duplicate_decisions' AND grantee IN ('clinical_web', 'clinical_worker', 'clinical_retention', 'clinical_auth') AND privilege_type IN ('UPDATE', 'DELETE', 'TRUNCATE'))
+-- MIGRATION-ASSERT: (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND tablename = 'patient_duplicate_decisions' AND policyname = 'tenant_bound' AND 'clinical_web' = ANY (roles)) = 1
+
+CREATE INDEX patients_org_dob_sex ON patients (org_id, dob, sex);
+
+CREATE TABLE patient_duplicate_decisions (
+    org_id               UUID        NOT NULL,
+    decision_id          UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    decision             TEXT        NOT NULL CHECK (decision IN ('registered_anyway', 'used_existing')),
+    -- the patient the registration ended up on: the NEW row for 'registered_anyway', the existing one for 'used_existing'
+    patient_id           UUID        NOT NULL,
+    -- the patients the match found (never empty: a decision exists only because a candidate did)
+    matched_patient_ids  UUID[]      NOT NULL CHECK (cardinality(matched_patient_ids) >= 1),
+    reason               TEXT        NOT NULL CHECK (btrim(reason) <> '' AND char_length(reason) <= 2000),
+    decided_by           UUID        NOT NULL,
+    decided_at           TIMESTAMPTZ NOT NULL,
+
+    CONSTRAINT patient_duplicate_decisions_org_unique UNIQUE (org_id, decision_id),
+    CONSTRAINT patient_duplicate_decisions_patient_fk FOREIGN KEY (org_id, patient_id) REFERENCES patients (org_id, patient_id),
+    CONSTRAINT patient_duplicate_decisions_user_fk FOREIGN KEY (org_id, decided_by) REFERENCES users (org_id, user_id)
+);
+CREATE INDEX patient_duplicate_decisions_patient ON patient_duplicate_decisions (org_id, patient_id);
+
+REVOKE ALL ON patient_duplicate_decisions FROM PUBLIC;
+GRANT SELECT, INSERT ON patient_duplicate_decisions TO clinical_web, clinical_worker;
+GRANT SELECT ON patient_duplicate_decisions TO clinical_retention;
+
+ALTER TABLE patient_duplicate_decisions ENABLE ROW LEVEL SECURITY;
+CREATE POLICY tenant_bound ON patient_duplicate_decisions FOR ALL TO clinical_web, clinical_worker USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY auth_all ON patient_duplicate_decisions FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
+CREATE POLICY tenant_bound_retention ON patient_duplicate_decisions FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+
+-- ── from 0037_organisation_timezone.sql ──
+-- clinical/migrations/0037_organisation_timezone.sql
+--
+-- India DOB timezone (docs/review/OPEN_PRODUCT_ISSUE_DOB_TIMEZONE_INDIA.md): `create_patient` refused a date of birth later than TODAY ON THE UTC CLOCK, so
+-- a baby born in India (UTC+5:30) between 00:00 and 05:30 IST could not be registered with its correct local date. This migration adds the setting the
+-- fix needs and nothing else:
+--
+--   * `organisations.timezone` -- an IANA zone name (for example 'Asia/Kolkata'), NULL when not configured. The shape is checked by a CHECK and the
+--     NAME is checked against the server's zone list by the only function that writes it;
+--   * `platform_set_organisation_timezone(org, timezone)` -- OPERATOR-ONLY (the platform owns the setting, like the deployment metadata; a hospital
+--     administrator cannot move its own clinical-date boundary). NULL clears it. Audited as `organisation_timezone_set` (old and new value).
+--
+-- The migration does NOT change any behaviour by itself: the application keeps the UTC rule unless CLINICAL_DOB_USE_ORG_TIMEZONE is switched on, and
+-- when it is, an organisation with no timezone but country 'IN' is treated as 'Asia/Kolkata' and every other organisation without one stays on UTC.
+--
+-- ROLLBACK: clinical/migrations_rollback/0037_organisation_timezone.rollback.sql (refuses while any organisation has a timezone set).
+--
+-- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'organisations' AND column_name = 'timezone')
+-- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'organisations_timezone_shape')
+-- MIGRATION-ASSERT: has_column_privilege('clinical_web', 'organisations', 'timezone', 'SELECT') AND NOT has_column_privilege('clinical_web', 'organisations', 'timezone', 'UPDATE') AND NOT has_column_privilege('clinical_worker', 'organisations', 'timezone', 'UPDATE')
+-- MIGRATION-ASSERT: has_function_privilege('clinical_platform', 'public.platform_set_organisation_timezone(uuid, text)', 'EXECUTE') AND NOT has_function_privilege('clinical_web', 'public.platform_set_organisation_timezone(uuid, text)', 'EXECUTE')
+
+ALTER TABLE organisations ADD COLUMN timezone TEXT;
+ALTER TABLE organisations ADD CONSTRAINT organisations_timezone_shape
+    CHECK (timezone IS NULL OR (char_length(timezone) BETWEEN 1 AND 64 AND timezone ~ '^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z][A-Za-z0-9_+-]*)*$'));
+
+GRANT SELECT (timezone) ON organisations TO clinical_web, clinical_worker, clinical_platform;
+
+CREATE FUNCTION public.platform_set_organisation_timezone(p_org UUID, p_timezone TEXT) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE a RECORD; v_old TEXT; v_tz TEXT := NULLIF(pg_catalog.btrim(p_timezone), '');
+BEGIN
+    SELECT * INTO a FROM public._platform_operator();
+    IF v_tz IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_timezone_names n WHERE n.name = v_tz) THEN
+        RAISE EXCEPTION 'field_patch_invalid: timezone is not a known IANA zone name' USING ERRCODE = '22023';
+    END IF;
+    SELECT o.timezone INTO v_old FROM public.organisations o WHERE o.org_id = p_org FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'no such organisation' USING ERRCODE = 'P0002';
+    END IF;
+    IF v_old IS NOT DISTINCT FROM v_tz THEN
+        RETURN FALSE;
+    END IF;
+    UPDATE public.organisations o SET timezone = v_tz, updated_by_kind = 'operator', updated_by = a.operator_id WHERE o.org_id = p_org;
+    PERFORM public._platform_audit(p_org, a.operator_id, 'PlatformOperator', 'organisation_timezone_set', 'organisation', p_org::text, 'success',
+                                   pg_catalog.jsonb_build_object('actor_kind', 'platform_operator', 'old', v_old, 'new', v_tz), NULL);
+    RETURN TRUE;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.platform_set_organisation_timezone(UUID, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.platform_set_organisation_timezone(UUID, TEXT) TO clinical_platform;
+
+-- ── from 0038_idempotent_writes.sql ──
+-- clinical/migrations/0038_idempotent_writes.sql
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- BE-019: AN `Idempotency-Key` FOR WRITES THAT A CLIENT MAY RETRY. A client that times out and retries a POST can create the thing twice.
 -- With the header, a repeat of the SAME request returns the FIRST result and does nothing more; the same key with a DIFFERENT request is
@@ -7649,4 +7919,8 @@ INSERT INTO schema_migrations (version, name, checksum) VALUES
     (31, 'breach_reporting_workflow', 'a99b7b2cc4c4696dae965f95836030823155e4e1affdb3b347e7dbdfb0840cb3'),
     (32, 'shared_rate_limits', 'f41396841ebd230347c472b3cd552682f69b68fcb4daa3e0ad820b1eb4e1b3f3'),
     (33, 'breach_incident_fields', '94528c0254237fc703e25f181084062d2701e7db40241c3f8e4bde4da4fe6702'),
-    (34, 'idempotent_writes', 'dace3f15668e0296bb9264e5dba0ef00f688b8db3e65a648d1292d6a53dc2338');
+    (34, 'audit_log_client_context', 'beff5706ebf2e0e5138024d27c0b7c297ac4ce190656701ff278b639b440c59d'),
+    (35, 'sample_qc_failure_is_final', '9d7e775d4c976709ff55842388c331808ce0be61ba78874030e091ede725346c'),
+    (36, 'patient_duplicate_decisions', '58ba728f8edecb45dd0a0d394eda5e67ac36a1ea6340f74dd1d05f6712aafacc'),
+    (37, 'organisation_timezone', '240529789f179f1b665ff17246621a21778ab1c791712aac370697fca7b0c122'),
+    (38, 'idempotent_writes', 'bdd90dbd2a5a2b983bebf3fda58f5d7bc58cecbfec9fbd3da7ad46a1271de14a');

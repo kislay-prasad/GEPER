@@ -1793,7 +1793,8 @@ class TestTheRouteCensusGrewByExactlyTwo:
         # 118: 111 with MIGRATION 0026 (the two analysis-layer result GETs) plus 7 for INDIA-READINESS (data-summary, the DPDP data-principal requests, MIGRATION 0027: two portal routes and three review routes, and the report render gate).
         # 142: 140 + the two BE-011 read routes (due-soon, evidence-bundle).
         # 140: 118 + 22 for INDIA COMPLIANCE ENGINEERING (declared by name in test_w132_structural_guards.py::TestTheRouteCensus).
-        assert len(served_routes(app)) == 142, served_routes(app)
+        # 147: 142 + 5 for QA-BUG-010 (3 QC-correction routes) and QA-BUG-002 (2 duplicate-decision routes).
+        assert len(served_routes(app)) == 147, served_routes(app)
         sites = {path for path, _ in _call_sites("_release_report")}
         assert sites & modules == set(), sites
         # The needle's single origin, proved rather than asserted.

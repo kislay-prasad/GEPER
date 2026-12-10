@@ -54,7 +54,7 @@ Three defects are pinned as `xfail(strict=True)` tests: green while the defect e
 ```bash
 # private disposable PostgreSQL — never point at a database that holds data
 eval "$(scripts/private_test_pg.sh start qa)"     # exports CLINICAL_TEST_DSN + DISPOSABLE/REQUIRE flags
-pip install -e .                                  # makes `shared` importable in subprocesses
+pip install -e .                                  # REQUIRED first: makes `shared` importable in subprocesses (QA-ENV-008)
 
 # new QA tests
 python -m pytest qa/clinical_api -rA

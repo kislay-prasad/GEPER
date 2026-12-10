@@ -7402,6 +7402,123 @@ CREATE POLICY tenant_bound_retention ON breach_report_events FOR ALL TO clinical
 CREATE POLICY tenant_bound_retention ON breach_affected_persons FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
 CREATE POLICY tenant_bound_retention ON breach_notice_deliveries FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
 
+-- ── from 0032_shared_rate_limits.sql ──
+-- clinical/migrations/0032_shared_rate_limits.sql
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- BE-008: LOGIN THROTTLING THAT HOLDS ACROSS WORKERS AND INSTANCES. Until now every attempt counter lived in one process, so N uvicorn
+-- workers (or N replicas) multiplied every limit by N and a restart cleared them. This adds ONE shared counter table and ONE function.
+--
+-- WHAT THIS ADDS
+--   1. `rate_limit_windows`: one row per (scope, hashed key, fixed window) holding the number of attempts that window admitted.
+--      The key is a SHA-256 of the throttled identity (source address, or account), computed by the application: no address is stored
+--      in clear. (A hash of an IPv4 address is still guessable by enumeration: this is pseudonymised, not anonymous. Rows live for at
+--      most two windows, then are deleted.) The table holds no organisation, no patient and no credential.
+--   2. `rate_limit_hit(scope, key_hash, window_seconds, max_attempts)`: an atomic admit (insert-if-absent, then one conditional UPDATE). It takes the window from the DATABASE clock
+--      (so workers with different clocks agree), admits the attempt only while the window's count is below the limit, and returns
+--      0 (admitted) or the seconds until the window ends (refused). A refused attempt is NOT counted, so hammering a refused key does
+--      not extend its lock-out. Exactly `max_attempts` of any number of concurrent callers are admitted: the row lock decides.
+--      It also deletes a bounded handful of expired rows, so the table needs no cleanup job.
+--
+-- WHO MAY CALL IT. EXECUTE only to `clinical_auth` (the tenant process's credential-checking role) and `clinical_platform` (the operator
+-- service). No role is given the table: the function is SECURITY DEFINER with a pinned search_path and can only count. It reads and
+-- writes nothing else.
+--
+-- WHAT IT IS NOT. A fixed window admits up to twice the limit across a window boundary; the per-account lockout is unchanged and
+-- sits behind it. It limits attempts; it is not a CAPTCHA or an anomaly detector.
+--
+-- ROLLBACK: clinical/migrations_rollback/0032_shared_rate_limits.rollback.sql (drops the function and the table; the application then
+-- falls back to its in-process counters).
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+-- MIGRATION-ASSERT: to_regclass('public.rate_limit_windows') IS NOT NULL AND to_regprocedure('public.rate_limit_hit(text, text, integer, integer)') IS NOT NULL
+-- MIGRATION-ASSERT: has_function_privilege('clinical_auth', 'public.rate_limit_hit(text, text, integer, integer)', 'EXECUTE') AND has_function_privilege('clinical_platform', 'public.rate_limit_hit(text, text, integer, integer)', 'EXECUTE')
+-- MIGRATION-ASSERT: NOT has_function_privilege('clinical_web', 'public.rate_limit_hit(text, text, integer, integer)', 'EXECUTE') AND NOT has_function_privilege('clinical_worker', 'public.rate_limit_hit(text, text, integer, integer)', 'EXECUTE')
+-- MIGRATION-ASSERT: NOT has_any_column_privilege('clinical_auth', 'public.rate_limit_windows', 'SELECT') AND NOT has_any_column_privilege('clinical_auth', 'public.rate_limit_windows', 'INSERT') AND NOT has_any_column_privilege('clinical_platform', 'public.rate_limit_windows', 'UPDATE') AND NOT has_table_privilege('clinical_web', 'public.rate_limit_windows', 'SELECT')
+
+CREATE TABLE rate_limit_windows (
+    scope        TEXT        NOT NULL CHECK (scope ~ '^[a-z_]{1,40}$'),
+    key_hash     TEXT        NOT NULL CHECK (key_hash ~ '^[0-9a-f]{64}$'),
+    window_start TIMESTAMPTZ NOT NULL,
+    attempts     INTEGER     NOT NULL CHECK (attempts >= 0),
+    PRIMARY KEY (scope, key_hash, window_start)
+);
+CREATE INDEX rate_limit_windows_by_start ON public.rate_limit_windows (scope, window_start);
+
+CREATE FUNCTION public.rate_limit_hit(p_scope TEXT, p_key_hash TEXT, p_window_seconds INTEGER, p_max_attempts INTEGER)
+RETURNS INTEGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_now     TIMESTAMPTZ := clock_timestamp();
+    v_start   TIMESTAMPTZ;
+    v_admitted INTEGER;
+BEGIN
+    IF p_window_seconds IS NULL OR p_window_seconds < 1 OR p_window_seconds > 86400 THEN
+        RAISE EXCEPTION 'rate_limit_hit: window_seconds out of range' USING ERRCODE = '22023';
+    END IF;
+    IF p_max_attempts IS NULL OR p_max_attempts < 1 OR p_max_attempts > 1000000 THEN
+        RAISE EXCEPTION 'rate_limit_hit: max_attempts out of range' USING ERRCODE = '22023';
+    END IF;
+    v_start := to_timestamp(floor(date_part('epoch', v_now) / p_window_seconds) * p_window_seconds);
+
+    -- Atomic admit. The row for this (scope, key, window) is made to exist, then ONE UPDATE adds the attempt only while the count is below the limit: the
+    -- UPDATE locks the row and re-reads its latest committed value, so concurrent callers cannot all take the last slot, and no row comes back once the window
+    -- is full. (A row created at 0 and never admitted is possible only for a limit of 0, which the range check above refuses.)
+    INSERT INTO public.rate_limit_windows (scope, key_hash, window_start, attempts)
+    VALUES (p_scope, p_key_hash, v_start, 0)
+    ON CONFLICT (scope, key_hash, window_start) DO NOTHING;
+
+    UPDATE public.rate_limit_windows AS w
+       SET attempts = w.attempts + 1
+     WHERE w.scope = p_scope AND w.key_hash = p_key_hash AND w.window_start = v_start AND w.attempts < p_max_attempts
+    RETURNING w.attempts INTO v_admitted;
+
+    IF v_admitted IS NOT NULL THEN
+        -- Housekeeping, bounded: about one admitted attempt in fifty removes up to 200 rows older than two windows of this scope.
+        IF random() < 0.02 THEN
+            DELETE FROM public.rate_limit_windows
+             WHERE ctid IN (SELECT ctid FROM public.rate_limit_windows
+                             WHERE scope = p_scope AND window_start < v_start - make_interval(secs => 2 * p_window_seconds)
+                             LIMIT 200);
+        END IF;
+        RETURN 0;
+    END IF;
+    RETURN greatest(1, ceil(extract(epoch FROM (v_start + make_interval(secs => p_window_seconds) - v_now)))::INTEGER);
+END;
+$$;
+
+REVOKE ALL ON public.rate_limit_windows FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.rate_limit_hit(TEXT, TEXT, INTEGER, INTEGER) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.rate_limit_hit(TEXT, TEXT, INTEGER, INTEGER) TO clinical_auth, clinical_platform;
+
+-- ── from 0033_breach_incident_fields.sql ──
+-- clinical/migrations/0033_breach_incident_fields.sql
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- BE-011: STRUCTURED INCIDENT FIELDS. Until now an incident carried one free-text `incident_type` and nothing that says WHAT was affected,
+-- WHEN it was detected, or WHO reported it. This adds four OPTIONAL columns, all NULL for existing incidents:
+--   incident_category   a short label from a list the application holds (clinical/data_access.py BREACH_INCIDENT_CATEGORIES_UNCONFIRMED).
+--                       The list is a PLACEHOLDER pending counsel's confirmation of the CERT-In categories; the database therefore does
+--                       NOT constrain the value to the list (changing the list must not need a migration), only its length.
+--   affected_systems    the systems involved (names, never addresses or credentials), at most 50.
+--   detected_at         when the organisation's tooling or staff first noticed the event (distinct from `aware_at`, which starts the clocks).
+--   reporter_user_id    the person who reported it internally, when that is someone other than the person who declared it.
+-- The table stays INSERT-only for every application role: these are supplied when the incident is declared and cannot be rewritten.
+-- Nothing here decides that an incident is reportable, and no category list here is a statement of what CERT-In requires.
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+-- MIGRATION-ASSERT: (SELECT count(*) FROM pg_attribute WHERE attrelid = to_regclass('breach_incidents') AND attname IN ('incident_category', 'affected_systems', 'detected_at', 'reporter_user_id') AND NOT attisdropped) = 4
+-- MIGRATION-ASSERT: NOT EXISTS (SELECT 1 FROM information_schema.role_table_grants WHERE table_name = 'breach_incidents' AND grantee IN ('clinical_web', 'clinical_worker', 'clinical_retention', 'clinical_auth', 'clinical_platform') AND privilege_type IN ('UPDATE', 'DELETE', 'TRUNCATE'))
+
+ALTER TABLE breach_incidents
+    ADD COLUMN incident_category TEXT CHECK (incident_category IS NULL OR (btrim(incident_category) <> '' AND char_length(incident_category) <= 100)),
+    ADD COLUMN affected_systems  TEXT[] CHECK (affected_systems IS NULL OR cardinality(affected_systems) <= 50),
+    ADD COLUMN detected_at       TIMESTAMPTZ,
+    ADD COLUMN reporter_user_id  UUID;
+
+ALTER TABLE breach_incidents
+    ADD CONSTRAINT breach_incidents_reporter_fk FOREIGN KEY (org_id, reporter_user_id) REFERENCES users (org_id, user_id);
+
 -- ── from 0034_audit_log_client_context.sql ──
 -- clinical/migrations/0034_audit_log_client_context.sql
 --
@@ -7757,7 +7874,9 @@ INSERT INTO schema_migrations (version, name, checksum) VALUES
     (29, 'guardian_consent', '6dadede12aa28a024f184eefba327c00ea1278023f421dddfc3da232d90b01fc'),
     (30, 'data_principal_request_periods', 'd9b73bcc44d160d524c0b10a5ecfd12fe006c5e92c10f3258fbab10c2a6f08f2'),
     (31, 'breach_reporting_workflow', 'a99b7b2cc4c4696dae965f95836030823155e4e1affdb3b347e7dbdfb0840cb3'),
-    (32, 'audit_log_client_context', '30995e6b1e83cd978f33e43d60334a265f8836d9385a74b21e96b46974af5485'),
-    (33, 'sample_qc_failure_is_final', 'b2f4e141dfdc67075abbfe0ce2fcbc4055e7610f25bbaae2baf98c922bdbbcd0'),
-    (34, 'patient_duplicate_decisions', '24b7ef37429e1fa6fc8e5ca8dd7c169e103083a8b3e9573e564610c1c80f136f'),
-    (35, 'organisation_timezone', '35cb445fa27204231b9066b9c85bb43bf1d8630a493c5f24c22beaba80a81970');
+    (32, 'shared_rate_limits', 'f41396841ebd230347c472b3cd552682f69b68fcb4daa3e0ad820b1eb4e1b3f3'),
+    (33, 'breach_incident_fields', '94528c0254237fc703e25f181084062d2701e7db40241c3f8e4bde4da4fe6702'),
+    (34, 'audit_log_client_context', 'beff5706ebf2e0e5138024d27c0b7c297ac4ce190656701ff278b639b440c59d'),
+    (35, 'sample_qc_failure_is_final', '9d7e775d4c976709ff55842388c331808ce0be61ba78874030e091ede725346c'),
+    (36, 'patient_duplicate_decisions', '58ba728f8edecb45dd0a0d394eda5e67ac36a1ea6340f74dd1d05f6712aafacc'),
+    (37, 'organisation_timezone', '240529789f179f1b665ff17246621a21778ab1c791712aac370697fca7b0c122');

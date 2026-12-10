@@ -2,7 +2,7 @@
 
 Status of this document: an engineering record of what was built and what was run, for review. **It is not a legal opinion and does not state that GEPER complies with the DPDP Act 2023, the DPDP Rules 2025, the CERT-In Directions or any other law.** Applicability, adequacy and the wording of notices are for Indian counsel and the organisation's Legal/Privacy function. No production system was touched and nothing was deployed or merged.
 
-Pull requests (all drafts): #68 (audit coverage and breach impact), #70 (guardian consent, deadlines, breach ledger, security tests; stacked on #68), and the PR that carries this file (stacked on #70). PR #67 (compliance pack) was already merged.
+Pull requests: #68 (audit coverage and breach impact) and #71 (guardian consent, request deadlines, breach ledger, security tests and the first version of this record; #70 was folded into it) are **merged into master** by the repository owner, as 2343bcb and e5afaf4. This file was last updated by the final-verification PR (section 9b). PR #67 (compliance pack) was already merged.
 
 ## 1. Completed engineering tasks
 
@@ -61,11 +61,11 @@ Grievance default and ceiling 90 days (DAO and database); other kinds default 30
 
 Passing locally (synthetic data, disposable PostgreSQL): all non-public routes refuse an anonymous caller with 401/403 (7 tests in `test_india_api_security.py`, including cross-cookie and cookie flags `Secure; HttpOnly; SameSite=Strict`); encrypted backup and restore reproduces every table's count and digest, RLS flags, policies and privileges (`test_india_backup_restore.py`). One real defect was found by the existing bound-role census and fixed: a locking read on an append-only table the request role cannot UPDATE.
 
-**Not verified, because it needs the real environment** (listed in doc 28): TLS and HSTS on the deployed endpoint (the probe exists and is tested against a local stand-in), encryption at rest, the production backup schedule and a production restore drill, monitoring and alerting, host and image vulnerability scanning, and an external penetration test. The DAO tests for the new features run as the test superuser; privilege sufficiency for the request role is covered by the existing bound-role suites and by CI, not by a dedicated bound-role end-to-end test of the new flows (a gap).
+**Not verified, because it needs the real environment** (listed in doc 28): TLS and HSTS on the deployed endpoint (the probe exists and is tested against a local stand-in), encryption at rest, the production backup schedule and a production restore drill, monitoring and alerting, host and image vulnerability scanning, and an external penetration test. The DAO tests for the new features run as the test superuser or the legacy role. **The bound-role gap is now closed for the main paths**: `test_india_bound_role_flows.py` drives the real application as `clinical_web`/`clinical_auth` (section 9b). It does not cover the patient-portal side (`/portal/me/request-timelines`), which is covered by the earlier legacy-role tests only.
 
 ## 9. Full CI status
 
-Local targeted runs, all on a disposable PostgreSQL, with the structural, migration, data11 and isolation suites re-run after the pin updates. Pins updated, none weakened or skipped: handler census 104 to 126, route census 118 to 140, staff-route probe list 97 to 118 (944 refusal probes), table census 44 to 55, migration ledger 27 to 30, composite-key exemptions for four event tables, DBA runbook rows. Known environment-only failure locally: `test_stab_data11_application_cutover::...::test_two_tenants_through_one_application_never_see_each_other` (also fails on a tree without these changes). The full clinical suite takes hours and is run by CI.
+Local targeted runs, all on a disposable PostgreSQL, with the structural, migration, data11 and isolation suites re-run after the pin updates. Pins updated, none weakened or skipped: handler census 104 to 126, route census 118 to 140, staff-route probe list 97 to 118 (944 refusal probes), table census 44 to 55, migration ledger 27 to 30, composite-key exemptions for four event tables, DBA runbook rows. The failures this paragraph used to call "environment-only" are explained and re-run in section 9b.
 
 CI, read from the GitHub check runs (not from local runs). The pull requests changed shape while this was being finished: **#68 (audit coverage and breach-impact identification) was merged into master as 2343bcb by the repository owner; #70 was closed unmerged when its base branch was deleted; this PR (#71) was retargeted to `master`** and now carries the guardian-consent, request-period and breach-workflow work as well as this record (7 commits, 46 files). It is a draft and nothing here is merged by this work.
 
@@ -81,14 +81,54 @@ How the clinical job got to green, so the history is not hidden: the first full 
 
 **Gitleaks: resolved by correcting history on the originating branch, with the owner's approval; nothing was allow-listed and Gitleaks was never disabled.** The two findings (`6a1d81217279754fdd1deb22621cc1e2a41d4ab3:clinical/tests/test_audit_anchor_config.py:private-key:160` and `...:clinical/tests/test_audit_anchor_publish_verify.py:generic-api-key:380`) were in commit 6a1d812 on `claude/qa-bug-003-audit-log-anchoring` (PR #69), which the CI job found because it scans every ref. Classified by structure, both were synthetic (a search for the PEM header text, and a key identifier `"key-1"`); the branch generates its test keys at run time and holds no PEM body. No credential needed rotating. On the owner's approval the branch was rewritten from e71aaee to c6fcc53 (the later fix folded into the original commit), with a lease pinned to e71aaee and an identical final tree (`dd75fce415805c7c49d4d462f3057a6922d7a240`). A fresh clone with every branch and every PR reference no longer contains 6a1d812, and gitleaks v8.30.1 reports no leaks on it; the CI secret scan passes on #69 and on #71.
 
+### 9b. Final verification, phase 1 (on master e5afaf4)
+
+Everything below was run or read in this phase; nothing is carried over from memory.
+
+**Master and migrations.** Master is `e5afaf4` (merge of #71). Its tree is byte-identical to the verified head `fd0c386` (`git rev-parse` of both trees). Migrations 0024 to 0031 are contiguous (`migrate.discover`), each of 0028 to 0031 has its rollback file and its checksum embedded in `clinical/schema.sql`, and the merge commits of #68, #69 and #72 are ancestors of master.
+
+**CI on `fd0c386` (the head that became master), from the GitHub check runs:**
+
+| Check | Result |
+|---|---|
+| clinical/ pytest (PostgreSQL), push run | **7225 passed, 1 skipped, 0 failed** (3476 s; httpx 0.28.1, starlette 1.8.0 from `requirements-dev.lock`) |
+| clinical/ pytest (PostgreSQL), pull_request run | cancelled at 20:32:37Z by the concurrency rule when the PR was merged; it has no result |
+| geper/, kim_pipeline/, shared/ pytest | passed |
+| secret scan (gitleaks), ruff, mypy, pip-audit, deployment files | passed |
+
+The one skipped test is the documented uid-0 test (section 9).
+
+**Full local run of the clinical suite on this tree** (private PostgreSQL, a developer virtualenv that is *not* the lock file: httpx 0.29.0, starlette 1.10.0, anyio 4.16.0, no nginx): **7207 passed, 2 skipped, 8 failed, 9 errors** in 59 minutes. The 9 errors are `test_onb64_reverse_proxy_real.py`, which needs a real nginx that is not installed here. The 8 failures all pass a token with the TestClient's per-request `cookies=` argument on a client whose cookie jar already holds a same-named cookie; the request then carries two `clinical_session` cookies and which one the server honours depends on the client libraries (checked by inspecting the built request). **Re-run in a clean virtualenv built from `clinical/requirements-dev.lock`, those test files all pass (275 passed, including the new bound-role file).** I did not isolate which single package differs (anyio 4.15.1 vs 4.16.0, httpx, starlette and pytest all differ); mixing only httpx 0.28.1 or only starlette 1.8.0 into the developer environment was not enough. Verdict: a local-environment discrepancy, not a tenant-isolation defect. Evidence for that: one token sent alone always resolves to its own organisation, and `test_the_organisation_follows_the_token_whichever_way_it_is_presented` pins that property without the ambiguous argument. No existing test was changed, skipped or weakened for this.
+
+**Bound-role verification of the new controls (new, `test_india_bound_role_flows.py`, 3 tests passing).** The real application as `clinical_web` with `clinical_auth` for login, on the final schema: a minor's consent is refused with 409 until a guardian authorisation exists and a different person has verified it; the recorder cannot verify their own authorisation; another organisation gets 403/404 with none of the content; withdrawing the authorisation withdraws the consent; no guardian name or contact in the audit log. Breach: declare, evidence, affected patients, a report prepared by one person and decided by another, submission and acknowledgement recorded; the preparer cannot approve; another organisation sees nothing; the audit log holds none of the free text; no outbound socket connection is made during the workflow; the web role is refused DELETE and UPDATE on the ledger tables.
+
+**Defects found and fixed (focused, each with a failing-first test).** A second request that lost a race to judge or withdraw one guardian authorisation, to decide or record the same once-only event of a breach report, or to record a second delivered notice for one patient, was refused by the database unique index (so integrity held) but surfaced as a raw database error, an HTTP 500. It is now the same ordinary refusal as the sequential case (`GuardianConsentError` / `BreachWorkflowError`, HTTP 400). Four tests (two in `test_india_guardian_consent.py`, two in `test_india_breach_workflow.py`). No clinical interpretation logic was touched.
+
+**Flaky retention test (`test_onb53_retention_policy_routes`).** It failed once in an earlier CI run and passed on re-run; I did not see its failure output. Since then it has passed in every attempt: 12 of 12 runs alone (75 tests each), 3 of 3 runs together with its neighbouring `test_onb4*`/`test_onb5*` files (187 tests each), the full local run, and both full CI runs (fd0c386 and the re-run on 4c54575 below, 75 passed each). **Not reproduced and not fixed; the cause is unknown, and no change was made to the test.** The only random element I found in the file is the fixed wrong code `000000`, whose chance of being a valid code is far too small to explain it. It stays on the list below.
+
+**PR #58** (genomic expansion) is merged (95d6e88) and its head `cb7ca3a` is an ancestor of master; its last CI had every job green (one clinical run cancelled as superseded). Its earlier Gitleaks failure came from another branch's history and was resolved (section 9). I found no open #58 failure.
+
+**Guard suite after the fixes** (structural, migration, data11, identity and India test files): 1270 passed, 2 skipped, 1 failed, the same cookie test as above in the developer environment. **CI for the branch that carries these fixes (PR #73, head `4c54575`).** Every job passed on the pull-request run, after one re-run of the clinical job:
+
+| Job | Result |
+|---|---|
+| clinical/ pytest (PostgreSQL), attempt 2 | **7232 passed, 1 skipped, 0 failed** (3101 s). 7225 + the 7 new tests; the new bound-role file (3 tests), the two guardian race tests and the two breach race tests all PASSED; the tenant-isolation files (`test_b11_http_real_login_bound_roles`, `test_stab_auth12`, `test_stab_auth14`, `test_stab_data11_application_cutover`, including `test_two_tenants_through_one_application_never_see_each_other`) have 0 failures |
+| geper/, kim_pipeline/, shared/ pytest | passed |
+| secret scan (gitleaks), ruff, mypy, pip-audit, deployment files | passed |
+
+**Why the first clinical attempt on that head showed `cancelled`, so it is not hidden:** the job has `timeout-minutes: 60` and the last green run had taken 57 min 56 s. The branch had been pushed under two names, so three workflow runs started together and competed for runners; each clinical job reached the ceiling at about 97% (7018 passed, 0 failed, no failing test in the log) and was cancelled. The redundant push left one extra run; the job was re-run once and finished in 52 min. The ceiling leaves little margin over a measured 52 to 58 minute run; raising it is a workflow change that has been left to the owner. The redundant remote branch `claude/geper-india-final-verification-phase1` points at the same commit as the PR branch; deleting it was refused from this environment and is left to the owner. The CI result for the head that contains this paragraph is on the PR's checks page and is not recorded here.
+
 **A green result is not clinical or regulatory approval.**
 
 ## 10. Remaining code-level blockers
 
-* A bound-role (`clinical_web`) end-to-end test of the guardian and breach flows.
+* The patient-portal request timelines have no bound-role end-to-end test (the guardian and breach staff flows now have one).
 * A UI for the new staff and patient surfaces (the timelines are served by API; no front end was in scope).
-* A concurrent double-verify of one authorisation surfaces as a database unique violation rather than a friendly 409.
 * The CERT-In report content set is a minimal engineering set; the official form's fields must be mapped once counsel confirms them.
+
+## Readiness verdict (engineering only)
+
+**Engineering acceptance criteria for this programme are met, with the listed exceptions.** Built and verified by test and by CI on master `e5afaf4`: audit coverage over every route, breach-impact identification, guardian consent with separate verification and cascade on withdrawal, per-kind request deadlines published to patients, a breach ledger with approval, submission and acknowledgement recorded (nothing is transmitted), and the production-role path of the guardian and breach flows. **This is not a statement that GEPER is compliant with any law, ready for production, or clinically validated.** Open engineering items: the flaky `test_onb53_retention_policy_routes` (cause unknown), no bound-role end-to-end test of the patient-portal timelines, no front end for the new staff and patient surfaces, the CERT-In content set is a minimal engineering set pending counsel, and the nginx-dependent proxy tests were not run locally. Everything under "Separation" below, plus external clinical validation (out of scope for this phase), remains open.
 
 ## Separation: what is NOT engineering
 

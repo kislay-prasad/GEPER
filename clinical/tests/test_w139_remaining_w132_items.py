@@ -306,7 +306,9 @@ AUTHENTICATED_STAFF_ROUTES = (
     ("PUT", "/review/data-principal-request-periods", {"kind": "access", "due_days": 30, "basis_note": "w139"}),
     ("GET", "/review/breach-incidents", None),
     ("POST", "/review/breach-incidents", {"title": "w139", "summary": "w139", "incident_type": "w139", "aware_at": "2020-01-01T00:00:00+00:00"}),
+    ("GET", "/review/breach-incidents/due-soon", None),
     ("GET", f"/review/breach-incidents/{_UNKNOWN_UUID}", None),
+    ("GET", f"/review/breach-incidents/{_UNKNOWN_UUID}/evidence-bundle", None),
     ("POST", f"/review/breach-incidents/{_UNKNOWN_UUID}/evidence", {"description": "w139", "sha256": "0" * 64, "location_ref": "w139"}),
     ("POST", f"/review/breach-incidents/{_UNKNOWN_UUID}/affected", {"patients": [{"patient_id": _UNKNOWN_UUID, "basis": "confirmed"}]}),
     ("GET", f"/review/breach-incidents/{_UNKNOWN_UUID}/notice-worklist", None),
@@ -1825,8 +1827,8 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 91 (ONB-53, option C): `GET` and `PUT /admin/organisation/retention-policy`.
         # 97: 93 with MIGRATION 0026 (the two analysis-layer result routes) plus the report render gate and the three DPDP list, record and event routes (MIGRATION 0027).
         # 118: 97 + 21 STAFF routes of INDIA COMPLIANCE ENGINEERING (the 22nd, GET /portal/me/request-timelines, is a patient route).
-        # 123: 118 + 5 for QA-BUG-010 (3 QC-correction routes) and QA-BUG-002 (2 duplicate-decision routes).
-        assert len(AUTHENTICATED_STAFF_ROUTES) == 123, "a staff route left the list without being probed"
+        # 125: 120 (118 + the two BE-011 read routes) + 5 for QA-BUG-010 (3 QC-correction routes) and QA-BUG-002 (2 duplicate-decision routes).
+        assert len(AUTHENTICATED_STAFF_ROUTES) == 125, "a staff route left the list without being probed"
         assert any(path.startswith("/auth/logout") for _, path, _ in AUTHENTICATED_STAFF_ROUTES), (
             "the logout route left the list -- it is the entire reason this class exists"
         )
@@ -1861,7 +1863,7 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 728 with ONB-53 (option C): the two retention-policy probes (91 x 8).
         # 776 (97 x 8): the analysis-layer result routes, the report-render gate probe and the three Data Principal request routes.
         # 944 (118 x 8): the 21 staff routes of INDIA COMPLIANCE ENGINEERING (guardian consent, request periods, breach ledger).
-        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 984, observed  # 123 x 8
+        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 1000, observed  # 125 x 8
         assert len(set(observed.values())) == 1, {k: (s, b[:120]) for k, (s, b) in observed.items()}
         assert set(observed.values()) == {THE_REFUSAL}, observed
 

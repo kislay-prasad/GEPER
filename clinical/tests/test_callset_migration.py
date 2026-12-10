@@ -233,6 +233,7 @@ class TestOwnershipAndPrivileges:
                     "provisioning_may_insert",  # 0023 (V1 finding R-7): admits a provisioning INSERT only for an organisation with no users / assignments yet
                     "purge_operator_binding",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
                     "purge_tenant_binding",
+                    "rate_limit_hit",  # 0032 (BE-008): shared login throttle; EXECUTE pinned in test_verify_data11_privileges_and_bypass.py
                     "retention_policy_schedule",
                     "session_end",
                     "session_end_by_hash",

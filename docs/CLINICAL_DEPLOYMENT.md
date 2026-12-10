@@ -17,7 +17,7 @@ settled by the files in this repository:
 | Missing | Consequence |
 |---|---|
 | **HTTPS.** Nothing terminates TLS. The service speaks plain HTTP. | The session cookie is `Secure`, so a browser will not use it over `http://` to a non-local host: remote use is impossible without a trusted TLS-terminating reverse proxy, and putting credentials on an unencrypted network is unsafe. |
-| **Automated backups.** A manual `pg_dump` procedure is documented and was tested; nothing schedules, encrypts, ships or monitors backups. | A lost volume is lost data. |
+| **Automated backups.** A manual `pg_dump` procedure is documented and was tested, and `python -m clinical.backup_tool` makes an encrypted, verifiable backup and restores it into a new database (docs/india_readiness/34_BACKUP_AND_RECOVERY_OPTIONS.md); nothing schedules, ships or monitors backups, and the recovery objectives, retention and key custody are undecided. | A lost volume is lost data. |
 | **Vulnerability scanning.** No image or dependency scan has been run (no scanner was available). | Known CVEs in the base image or packages are unknown. |
 | **Hash-verified dependencies.** Versions are pinned, but not checked against digests. | A compromised package index could serve altered bytes for a pinned version. |
 | **Retention.** The retention purge exists in code but nothing runs it. | Records are kept indefinitely. |
@@ -204,6 +204,21 @@ before the first `up`, and ignore `postgres_password`. The bootstrap step needs
 their administrators first (unverified). The database network is `internal` in
 the bundled setup; for an external database the API and init job are also on the
 `app` network so they can route out.
+
+## Database connection encryption and object-store encryption (QA audit BE-005, BE-001)
+
+**Database TLS.** Every serving DSN (`CLINICAL_DSN`, `CLINICAL_WEB_DSN`, `CLINICAL_AUTH_DSN`, `CLINICAL_WORKER_DSN`, `CLINICAL_PLATFORM_DSN`) must either point at this
+machine (a Unix socket, `localhost`, a loopback address) or carry `sslmode=verify-full`; `require` and `verify-ca` are refused. A DSN that fails refuses to start the
+service and fails `/readyz` as `database_tls_not_enforced`, naming the variable (never the DSN). Put the option in the DSN secret file, for example
+`postgresql://clinical_web:...@db.example:5432/clinical?sslmode=verify-full&sslrootcert=/run/secrets/db_ca.pem`; the CA file is the operator's to provide and mount.
+`CLINICAL_DB_TLS=off` is the one named way out for a local development stack where the database is another container; it is logged at start-up and is never a
+default. This is a **configuration** check: it does not prove the certificate chain or what the network does. `scripts/managed_pg_preflight.py` checks that a live
+connection is in fact encrypted, and that remains a step of the hospital's own acceptance.
+
+**Object store (final artefacts).** `CLINICAL_ARTIFACT_S3_SSE_KMS_KEY_ID` (optional) makes every object write ask for SSE-KMS under that key; unset, objects use whatever
+default encryption the bucket has. The bucket's own default encryption is checked by the auditor tooling (`scripts/run_artifact_store_contract.py`, `docs/review/s3/auditor_doctor_policy.json`), not by the runtime role, which keeps its minimal IAM list. The bucket, the KMS
+key and its policy are the operator's; nothing here creates or assumes them. Whether the source VCF bytes held in the database also need application-level encryption is
+an open decision, listed in the key-management document that accompanies the KMS change.
 
 ## Database initialisation and migrations
 
@@ -1438,10 +1453,26 @@ value that is not a positive whole number refuses to start. The bound does not m
 carries a well-formed but unknown session token still opens one connection to learn that); it makes their cost finite.
 No per-source throttle is applied to them: behind a hospital NAT that would lock legitimate clinicians out with the scanner.
 
+**Request size, query time and shutdown (QA audit BE-006, BE-007, BE-016).** These are *engineering defaults*, not clinical or legal figures; an operator may set
+each, and a malformed value refuses to start (naming the variable).
+
+| Limit | Default | Variable | Notes |
+|---|---|---|---|
+| Request body | 4 MiB | `CLINICAL_MAX_REQUEST_BODY_BYTES` (1 to 67,108,864) | Larger is `413 {"detail":"request_too_large"}` before the body is parsed; a body with no declared length is bounded as it streams. No route of this API takes an upload. The default is above 2 MB because the input-bound tests pin that a 2,000,000-character field is answered by the field validators. Enforced by a route class (`BoundedBodyRoute`), not middleware. |
+| Statement time | 30 s | `CLINICAL_STATEMENT_TIMEOUT_MS` | Per web/auth transaction (`set_config(..., true)`, so it is safe behind a transaction pooler). |
+| Lock wait | 5 s | `CLINICAL_LOCK_TIMEOUT_MS` | As above. |
+| Idle in a transaction | 60 s | `CLINICAL_IDLE_IN_TRANSACTION_TIMEOUT_MS` | As above. |
+| Shutdown drain | 25 s (uvicorn) inside 30 s (`stop_grace_period`) | `--timeout-graceful-shutdown` | Docker's default of 10 s would cut a request in a transaction. |
+
+The worker, provisioning, retention, migration and maintenance connections are **not** subject to the statement, lock and idle limits: they run long on purpose.
+A reverse proxy should still enforce its own body limit (for example `client_max_body_size`); this is the application's own bound, not a replacement.
+
 `/readyz` remembers its answer for `CLINICAL_READYZ_CACHE_SECONDS` (default 5, 0 turns it off) per process, success or
 failure, and one probe at a time. It still names the failure (a missing setting, an exception type, a migration state)
 to any caller who can reach it, as designed; set `CLINICAL_READYZ_MINIMAL=1` to answer `{"status":"not_ready"}` only and
 write the reason to the server log (`clinical.readyz`), or keep the route off the public listener at the proxy.
+
+**Login throttling across workers (QA audit BE-008).** Sign-in, activation, operator sign-in and password-change attempts are now counted in a small PostgreSQL table (migration 0032, run `python -m clinical.migrate` first) as well as in each worker, so the limit holds across workers and replicas. Settings, the failure rule (fall back to the per-worker limit and log once; or `deny`), privacy notes and the limits that remain are in `docs/india_readiness/35_LOGIN_THROTTLING.md`. Until migration 0032 has run, each worker logs one warning and keeps its own limit. These are engineering defaults, not a security assessment.
 
 ## Tools a person runs: the sign-off API
 

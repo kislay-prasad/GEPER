@@ -673,7 +673,9 @@ class TestTheRouteCensus:
             ("/portal/me/request-timelines", ("GET",)),
             ("/review/breach-incidents", ("GET",)),
             ("/review/breach-incidents", ("POST",)),
+            ("/review/breach-incidents/due-soon", ("GET",)),
             ("/review/breach-incidents/{incident_id}", ("GET",)),
+            ("/review/breach-incidents/{incident_id}/evidence-bundle", ("GET",)),
             ("/review/breach-incidents/{incident_id}/affected", ("POST",)),
             ("/review/breach-incidents/{incident_id}/evidence", ("POST",)),
             ("/review/breach-incidents/{incident_id}/notice-deliveries", ("POST",)),
@@ -818,9 +820,10 @@ class TestTheRouteCensus:
         # 107 with HOSPITAL ONBOARDING (migration 0024, WP4): four token routes and nine Administrator routes (EXPECTED above names each).
         # 109 with ONB-53 (option C): `GET` and `PUT /admin/organisation/retention-policy`.
         # 118: 111 with MIGRATION 0026 (the two analysis-layer result GETs) plus 7 for INDIA-READINESS (data-summary, the DPDP data-principal requests, MIGRATION 0027: two portal routes and three review routes, and the report render gate).
+        # 142: 140 + 2 read-only routes from BE-011 (`GET /review/breach-incidents/due-soon`, `GET .../{incident_id}/evidence-bundle`).
         # 140: 118 + 22 for INDIA COMPLIANCE ENGINEERING (guardian consent +8, request periods +2, published timelines +1, breach ledger +11).
-        # 145: +5 for QA-BUG-010 (3 QC-correction routes) and QA-BUG-002 (2 duplicate-decision routes).
-        assert len(census) == 145, census
+        # 147: 142 + 5 for QA-BUG-010 (3 QC-correction routes) and QA-BUG-002 (2 duplicate-decision routes).
+        assert len(census) == 147, census
         assert all(path and path.startswith("/") for path, _ in census), census
         assert all(methods for _, methods in census), census
 

@@ -676,7 +676,9 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
         "/review/data-principal-requests/{request_id}/events": ("POST",),
         # INDIA-READINESS (migration 0031): the breach incident ledger and the regulator-report workflow. Nothing here transmits anything: a
         # person prepares a report, a different person decides it, and a person records that it was submitted elsewhere and later acknowledged.
+        "/review/breach-incidents/due-soon": ("GET",),  # BE-011
         "/review/breach-incidents/{incident_id}": ("GET",),
+        "/review/breach-incidents/{incident_id}/evidence-bundle": ("GET",),  # BE-011
         "/review/breach-incidents/{incident_id}/evidence": ("POST",),
         "/review/breach-incidents/{incident_id}/affected": ("POST",),
         "/review/breach-incidents/{incident_id}/notice-worklist": ("GET",),
@@ -729,8 +731,8 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
             )
         ]
         assert (
-            len(handlers) == 48
-        )  # five writes and the three reads, plus the overnight-sprint routes (RPT-06/21/11/01, RPT-04, RPT-01) and RPT-13's audit read, plus the report-render gate and the three DPDP Data Principal request routes (migration 0027)
+            len(handlers) == 50
+        )  # 50: 48 + the two BE-011 read routes (due-soon, evidence-bundle); five writes and the three reads, plus the overnight-sprint routes (RPT-06/21/11/01, RPT-04, RPT-01) and RPT-13's audit read, plus the report-render gate and the three DPDP Data Principal request routes (migration 0027)
         for handler in handlers:
             calls = [
                 n

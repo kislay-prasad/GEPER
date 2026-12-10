@@ -110,8 +110,9 @@ from clinical.data_access import (
 )
 from clinical.endpoints import _get_data_access, _get_session
 from clinical.final_report import FinalReportRendererUnavailable, FinalReportRenderFailed
+from clinical.route_classes import BoundedBodyRoute
 
-router = APIRouter(prefix="/review", tags=["review"])
+router = APIRouter(prefix="/review", tags=["review"], route_class=BoundedBodyRoute)
 
 
 # ─── request and response models ─────────────────────────────────────────────
@@ -1460,6 +1461,10 @@ class BreachIncidentBody(BaseModel):
     incident_type: str
     aware_at: AwareDatetime
     occurred_at: Optional[AwareDatetime] = None
+    incident_category: Optional[str] = None
+    affected_systems: Optional[list[str]] = None
+    detected_at: Optional[AwareDatetime] = None
+    reporter_user_id: Optional[str] = None
 
 
 class BreachEvidenceBody(BaseModel):
@@ -1539,7 +1544,25 @@ def list_breach_incidents(session: Session = Depends(_get_session), dao: DataAcc
     responses=_COMMON,
 )
 def declare_breach_incident(body: BreachIncidentBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)):
-    return _breach_call(lambda: dao.declare_breach_incident(session, body.title, body.summary, body.incident_type, body.aware_at, body.occurred_at), status_code=status.HTTP_201_CREATED)
+    return _breach_call(lambda: dao.declare_breach_incident(session, body.title, body.summary, body.incident_type, body.aware_at, body.occurred_at, body.incident_category, body.affected_systems, body.detected_at, _target(body.reporter_user_id) if body.reporter_user_id else None), status_code=status.HTTP_201_CREATED)
+
+
+@router.get(
+    "/breach-incidents/due-soon",
+    summary="Obligations that are overdue or fall due within the warning window (a read: this API sends nothing)",
+    responses=_COMMON,
+)
+def list_breach_due_soon(within_hours: Optional[float] = None, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)):
+    return _breach_call(lambda: dao.list_breach_due_soon(session, within_hours))
+
+
+@router.get(
+    "/breach-incidents/{incident_id}/evidence-bundle",
+    summary="Everything recorded about one incident, with a digest of it (unsigned; counts of people, never names)",
+    responses=_COMMON,
+)
+def export_breach_evidence_bundle(incident_id: str, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)):
+    return _breach_call(lambda: dao.export_breach_evidence_bundle(session, _target(incident_id)))
 
 
 @router.get("/breach-incidents/{incident_id}", summary="One incident and where each obligation stands", responses=_COMMON)

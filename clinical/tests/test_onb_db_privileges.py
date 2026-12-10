@@ -555,7 +555,10 @@ class TestTheNewFunctionsHaveExactlyTheDesignedExecuteGrants:
             if conn.execute("SELECT has_function_privilege(%s, %s::oid, 'EXECUTE')", (PLATFORM, oid)).fetchone()[0]
             and conn.execute("SELECT prosecdef FROM pg_proc WHERE oid = %s", (oid,)).fetchone()[0]
         }
-        assert held == PLATFORM_FUNCTIONS, held ^ PLATFORM_FUNCTIONS
+        # MIGRATION 0032 (BE-008): the operator service throttles its own sign-in through the one counter function, so the platform role holds EXACTLY
+        # that one function beyond its own family (named here, not subtracted: any other addition still fails).
+        throttle = {"rate_limit_hit(text,text,integer,integer)"}
+        assert held == PLATFORM_FUNCTIONS | throttle, held ^ (PLATFORM_FUNCTIONS | throttle)
 
     def test_no_other_role_can_execute_a_platform_function_and_a_refused_call_is_42501_before_the_body_runs(
         self, world

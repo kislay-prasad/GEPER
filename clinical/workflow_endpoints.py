@@ -237,12 +237,13 @@ from clinical.data_access import (
     Session,
 )
 from clinical.endpoints import _get_data_access, _get_session
+from clinical.route_classes import BoundedBodyRoute
 
 # PREFIXED, so that every bench operation is visibly laboratory-operational in
 # the route census and in any access log, and so that a reverse proxy or a
 # future network policy can speak about the whole surface in one rule. It is
 # not an authorisation statement -- see the module docstring.
-router = APIRouter(prefix="/lab", tags=["laboratory"])
+router = APIRouter(prefix="/lab", tags=["laboratory"], route_class=BoundedBodyRoute)
 
 
 # ─── request and response models ─────────────────────────────────────────────

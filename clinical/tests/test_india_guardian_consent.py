@@ -389,3 +389,31 @@ def test_the_http_routes_end_to_end(scene, dao, conn, client):
     assert withdrawn.status_code == 200 and withdrawn.json()["consents_withdrawn"] == 1
     assert client.post(f"/clinic/patients/{uuid.uuid4()}/guardians", json={"full_name": "x", "relationship": "mother"}).status_code == 404
     assert client.post(f"/clinic/patients/{sc['child']}/guardians", json={"full_name": "x", "relationship": "mother", "extra": 1}).status_code == 422
+
+
+class TestARaceBetweenTwoJudgementsIsAnOrdinaryRefusal:
+    """Two requests that both read the authorisation as pending, then both try to judge (or withdraw) it: the partial UNIQUE indexes already let
+    only one win, but the loser used to surface as a raw database error (an HTTP 500). It must be the same refusal as judging an authorisation
+    that is already judged. The stale read is reproduced by handing the second request the row as it was before the first one committed."""
+
+    def _stale(self, dao, monkeypatch, authorisation_id, org_id):
+        stale = dao._authorisation_for_update(org_id, authorisation_id)
+        monkeypatch.setattr(type(dao), "_authorisation_for_update", lambda self, o, a: stale)
+
+    def test_a_second_verification_that_lost_the_race_is_a_refusal_not_a_database_error(self, scene, dao, conn, monkeypatch):
+        set_policy(dao, scene["staff"])
+        aid = authorised(dao, scene, verify=False)[1]["authorisation_id"]
+        self._stale(dao, monkeypatch, aid, scene["org"]["org_id"])
+        dao.verify_guardian_authorisation(scene["second"], aid, "verified", "REF-1", "first")
+        conn.commit()
+        with pytest.raises(GuardianConsentError):
+            dao.verify_guardian_authorisation(scene["second"], aid, "rejected", None, "second, from the stale read")
+
+    def test_a_second_withdrawal_that_lost_the_race_is_a_refusal_not_a_database_error(self, scene, dao, conn, monkeypatch):
+        set_policy(dao, scene["staff"])
+        aid = authorised(dao, scene)[1]["authorisation_id"]
+        self._stale(dao, monkeypatch, aid, scene["org"]["org_id"])
+        dao.withdraw_guardian_authorisation(scene["staff"], aid, "first")
+        conn.commit()
+        with pytest.raises(GuardianConsentError):
+            dao.withdraw_guardian_authorisation(scene["staff"], aid, "second, from the stale read")

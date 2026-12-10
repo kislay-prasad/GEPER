@@ -246,7 +246,13 @@ class S3ObjectStore:
     not return a version id. Takes NO endpoint override (see the module docstring): other providers are not claimed."""
 
     def __init__(
-        self, bucket: str, lock_mode: str, prefix: str = "", client: object = None, region: Optional[str] = None
+        self,
+        bucket: str,
+        lock_mode: str,
+        prefix: str = "",
+        client: object = None,
+        region: Optional[str] = None,
+        sse_kms_key_id: Optional[str] = None,
     ) -> None:
         if lock_mode not in LOCK_MODES:
             raise ValueError(f"lock_mode must be one of {LOCK_MODES}")
@@ -258,6 +264,13 @@ class S3ObjectStore:
         self.store_id = f"s3:{bucket}" + (f"/{self.prefix}" if self.prefix else "")
         self._client = client
         self._region = region
+        # QA audit BE-001: when set, every object is written with SSE-KMS under THIS key (an explicit customer-managed key, not the bucket default).
+        self.sse_kms_key_id = (sse_kms_key_id or "").strip() or None
+
+    def _encryption_arguments(self) -> dict:
+        if not self.sse_kms_key_id:
+            return {}
+        return {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": self.sse_kms_key_id}
 
     def _s3(self):
         if self._client is None:
@@ -302,6 +315,7 @@ class S3ObjectStore:
             ChecksumSHA256=base64.b64encode(bytes.fromhex(sha256)).decode("ascii"),
             ObjectLockMode=self.lock_mode,
             ObjectLockRetainUntilDate=retain_until,
+            **self._encryption_arguments(),
         )
         version_id = response.get("VersionId")
         if not version_id or version_id == "null":
@@ -364,6 +378,7 @@ STORE_ENV = "CLINICAL_ARTIFACT_STORE"  # "s3"
 BUCKET_ENV = "CLINICAL_ARTIFACT_S3_BUCKET"
 PREFIX_ENV = "CLINICAL_ARTIFACT_S3_PREFIX"
 REGION_ENV = "CLINICAL_ARTIFACT_S3_REGION"
+SSE_KMS_KEY_ENV = "CLINICAL_ARTIFACT_S3_SSE_KMS_KEY_ID"  # optional; unset: objects use the bucket's default encryption, whatever the operator set
 LOCK_MODE_ENV = "CLINICAL_ARTIFACT_LOCK_MODE"  # no default: governance versus compliance is undecided
 STAGING_DAYS_ENV = "CLINICAL_ARTIFACT_STAGING_RETENTION_DAYS"  # no default: the period is the founder's to set
 
@@ -485,6 +500,7 @@ def settings_from_environment(env: Optional[Mapping[str, str]] = None) -> Option
         lock_mode=mode,
         prefix=(env.get(PREFIX_ENV) or "").strip(),
         region=region,
+        sse_kms_key_id=env.get(SSE_KMS_KEY_ENV),
         client=emulator_client(test_endpoint, region or "us-east-1") if test_endpoint else None,
     )
     if test_endpoint:
@@ -493,7 +509,7 @@ def settings_from_environment(env: Optional[Mapping[str, str]] = None) -> Option
     return ArtifactSettings(store=store, staging_retention_days=days)
 
 
-_CACHE_KEYS = (STORE_ENV, BUCKET_ENV, PREFIX_ENV, REGION_ENV, LOCK_MODE_ENV, STAGING_DAYS_ENV, TEST_ENDPOINT_ENV, *AMBIENT_ENDPOINT_ENVS)
+_CACHE_KEYS = (STORE_ENV, BUCKET_ENV, PREFIX_ENV, REGION_ENV, SSE_KMS_KEY_ENV, LOCK_MODE_ENV, STAGING_DAYS_ENV, TEST_ENDPOINT_ENV, *AMBIENT_ENDPOINT_ENVS)
 _settings_cache: Dict[Tuple[object, ...], Optional[ArtifactSettings]] = {}
 _settings_cache_lock = threading.Lock()
 

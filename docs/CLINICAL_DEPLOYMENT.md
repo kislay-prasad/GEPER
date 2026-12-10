@@ -205,6 +205,21 @@ their administrators first (unverified). The database network is `internal` in
 the bundled setup; for an external database the API and init job are also on the
 `app` network so they can route out.
 
+## Database connection encryption and object-store encryption (QA audit BE-005, BE-001)
+
+**Database TLS.** Every serving DSN (`CLINICAL_DSN`, `CLINICAL_WEB_DSN`, `CLINICAL_AUTH_DSN`, `CLINICAL_WORKER_DSN`, `CLINICAL_PLATFORM_DSN`) must either point at this
+machine (a Unix socket, `localhost`, a loopback address) or carry `sslmode=verify-full`; `require` and `verify-ca` are refused. A DSN that fails refuses to start the
+service and fails `/readyz` as `database_tls_not_enforced`, naming the variable (never the DSN). Put the option in the DSN secret file, for example
+`postgresql://clinical_web:...@db.example:5432/clinical?sslmode=verify-full&sslrootcert=/run/secrets/db_ca.pem`; the CA file is the operator's to provide and mount.
+`CLINICAL_DB_TLS=off` is the one named way out for a local development stack where the database is another container; it is logged at start-up and is never a
+default. This is a **configuration** check: it does not prove the certificate chain or what the network does. `scripts/managed_pg_preflight.py` checks that a live
+connection is in fact encrypted, and that remains a step of the hospital's own acceptance.
+
+**Object store (final artefacts).** `CLINICAL_ARTIFACT_S3_SSE_KMS_KEY_ID` (optional) makes every object write ask for SSE-KMS under that key; unset, objects use whatever
+default encryption the bucket has. The bucket's own default encryption is checked by the auditor tooling (`scripts/run_artifact_store_contract.py`, `docs/review/s3/auditor_doctor_policy.json`), not by the runtime role, which keeps its minimal IAM list. The bucket, the KMS
+key and its policy are the operator's; nothing here creates or assumes them. Whether the source VCF bytes held in the database also need application-level encryption is
+an open decision, listed in the key-management document that accompanies the KMS change.
+
 ## Database initialisation and migrations
 
 **Role passwords and the server log (OPS-N12).** PostgreSQL has no bind parameter for a role password, so `ALTER ROLE ... PASSWORD` /

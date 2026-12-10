@@ -251,9 +251,15 @@ def restore_backup(path: pathlib.Path, key: bytes, into: str) -> None:
         with pathlib.Path(path).open("rb") as src, plain.open("wb") as out:
             for piece in decrypt_stream(src, key):
                 out.write(piece)
-        done = _run(["pg_restore", "--exit-on-error", "--no-owner", "-d", into, str(plain)])
+        # Through SQL, so ONE known client/server skew can be handled without hiding anything else: a pg_dump newer than the server (PostgreSQL 17+ against 16)
+        # writes `SET transaction_timeout`, a setting the older server rejects. Only that line is dropped; every other statement must succeed (ON_ERROR_STOP).
+        script = _run(["pg_restore", "--no-owner", "-f", "-", str(plain)])
+        if script.returncode != 0:
+            raise BackupError("pg_restore cannot read the dump: " + script.stderr.decode(errors="replace")[-300:].strip())
+        kept = [ln for ln in script.stdout.decode().splitlines() if not ln.startswith("SET transaction_timeout")]
+        done = _run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", into, "-f", "-"], input="\n".join(kept).encode(), timeout=3600)
         if done.returncode != 0:
-            raise BackupError("pg_restore failed: " + done.stderr.decode(errors="replace")[-300:].strip())
+            raise BackupError("the restore failed: " + done.stderr.decode(errors="replace")[-300:].strip())
 
 
 def newest_backup_age_hours(directory: pathlib.Path, now: Optional[dt.datetime] = None) -> Optional[float]:

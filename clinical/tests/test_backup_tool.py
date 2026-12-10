@@ -212,13 +212,7 @@ def test_a_backup_of_a_clinical_database_verifies_and_restores_identically(env, 
     try:
         with pytest.raises(BackupError, match="already exists"):
             bt.restore_backup(target, key, database)
-        try:
-            bt.restore_backup(target, key, restored_name)
-        except BackupError as exc:
-            # a pg_dump newer than the server writes one SET the older server rejects (the existing rehearsal documents this); anything else is a real failure
-            if "transaction_timeout" not in str(exc):
-                raise
-            pytest.skip("client/server version skew on SET transaction_timeout (see test_india_backup_restore.py)")
+        bt.restore_backup(target, key, restored_name)
         restored = psycopg.connect(_admin_dsn(env, restored_name))
         try:
             env.conn.rollback()

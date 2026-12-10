@@ -7789,6 +7789,49 @@ $$;
 REVOKE ALL ON FUNCTION public.platform_set_organisation_timezone(UUID, TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.platform_set_organisation_timezone(UUID, TEXT) TO clinical_platform;
 
+-- ── from 0038_idempotent_writes.sql ──
+-- clinical/migrations/0038_idempotent_writes.sql
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- BE-019: AN `Idempotency-Key` FOR WRITES THAT A CLIENT MAY RETRY. A client that times out and retries a POST can create the thing twice.
+-- With the header, a repeat of the SAME request returns the FIRST result and does nothing more; the same key with a DIFFERENT request is
+-- refused. This adds the one table that remembers it. Keys are scoped to one organisation AND one user AND one route.
+--
+-- WHAT IS STORED: a SHA-256 of the key (never the key), a SHA-256 of the request, the route, the state, and, once finished, the status code
+-- and the JSON response of a SUCCESSFUL call. Only routes whose responses carry no clinical content use it (see docs/india_readiness/38).
+-- Rows are deleted once they are older than a time to live (an application setting, 24 hours unless changed).
+-- TENANT ISOLATION: row-level security as on every other organisation table; the web and worker roles see only the organisation they are bound to.
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+-- MIGRATION-ASSERT: to_regclass('idempotency_keys') IS NOT NULL
+-- MIGRATION-ASSERT: (SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass('idempotency_keys'))
+-- MIGRATION-ASSERT: (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND tablename = 'idempotency_keys') = 3
+
+CREATE TABLE idempotency_keys (
+    org_id         UUID        NOT NULL,
+    user_id        UUID        NOT NULL,
+    route          TEXT        NOT NULL CHECK (btrim(route) <> '' AND char_length(route) <= 300),
+    key_hash       TEXT        NOT NULL CHECK (key_hash ~ '^[0-9a-f]{64}$'),
+    request_sha256 TEXT        NOT NULL CHECK (request_sha256 ~ '^[0-9a-f]{64}$'),
+    state          TEXT        NOT NULL CHECK (state IN ('in_progress', 'done')),
+    status_code    INTEGER     CHECK (status_code IS NULL OR status_code BETWEEN 200 AND 299),
+    response       JSONB,
+    created_at     TIMESTAMPTZ NOT NULL,
+    completed_at   TIMESTAMPTZ,
+
+    PRIMARY KEY (org_id, user_id, route, key_hash),
+    CONSTRAINT idempotency_keys_done_has_response CHECK ((state = 'done') = (status_code IS NOT NULL AND response IS NOT NULL AND completed_at IS NOT NULL)),
+    CONSTRAINT idempotency_keys_user_fk FOREIGN KEY (org_id, user_id) REFERENCES users (org_id, user_id)
+);
+CREATE INDEX idempotency_keys_by_created ON idempotency_keys (org_id, created_at);
+
+REVOKE ALL ON idempotency_keys FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON idempotency_keys TO clinical_web, clinical_worker;
+
+ALTER TABLE idempotency_keys ENABLE ROW LEVEL SECURITY;
+CREATE POLICY tenant_bound ON idempotency_keys FOR ALL TO clinical_web, clinical_worker USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY auth_all ON idempotency_keys FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
+CREATE POLICY tenant_bound_retention ON idempotency_keys FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+
 -- ─── schema_migrations ───────────────────────────────────────────────────────
 --
 -- THE ONE OBJECT THIS FILE GAINS FOR THE MIGRATION MECHANISM (w126m), and the
@@ -7879,4 +7922,5 @@ INSERT INTO schema_migrations (version, name, checksum) VALUES
     (34, 'audit_log_client_context', 'beff5706ebf2e0e5138024d27c0b7c297ac4ce190656701ff278b639b440c59d'),
     (35, 'sample_qc_failure_is_final', '9d7e775d4c976709ff55842388c331808ce0be61ba78874030e091ede725346c'),
     (36, 'patient_duplicate_decisions', '58ba728f8edecb45dd0a0d394eda5e67ac36a1ea6340f74dd1d05f6712aafacc'),
-    (37, 'organisation_timezone', '240529789f179f1b665ff17246621a21778ab1c791712aac370697fca7b0c122');
+    (37, 'organisation_timezone', '240529789f179f1b665ff17246621a21778ab1c791712aac370697fca7b0c122'),
+    (38, 'idempotent_writes', 'bdd90dbd2a5a2b983bebf3fda58f5d7bc58cecbfec9fbd3da7ad46a1271de14a');

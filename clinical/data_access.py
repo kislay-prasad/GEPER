@@ -510,6 +510,11 @@ BREACH_WARN_HOURS_ENV = "CLINICAL_BREACH_WARN_HOURS"  # how long before a deadli
 BREACH_WARN_HOURS_DEFAULT = 2
 BREACH_WARN_HOURS_MAX = 168
 BREACH_BUNDLE_VERSION = 1
+# BE-019. Idempotency keys for writes a client may retry (migration 0038). Both periods are application settings, not policy.
+IDEMPOTENCY_TTL_ENV = "CLINICAL_IDEMPOTENCY_TTL_SECONDS"  # how long a key is remembered; default 24 hours
+IDEMPOTENCY_STALE_ENV = "CLINICAL_IDEMPOTENCY_STALE_SECONDS"  # an unfinished request older than this is treated as abandoned; default 300 s
+IDEMPOTENCY_TTL_DEFAULT = 86400
+IDEMPOTENCY_STALE_DEFAULT = 300
 _SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 _BREACH_FIELD = re.compile(r"^[a-z][a-z0-9_]{0,59}$")
 
@@ -2262,6 +2267,7 @@ ORG_SCOPED_TABLES = (
     "breach_report_events",
     "breach_affected_persons",
     "breach_notice_deliveries",
+    "idempotency_keys",
     # DBP-32 / migration 0013. `test_genes` gained `org_id` (backfilled from its parent test, NOT NULL, composite FK
     # (test_id, org_id) -> tests), so it is no longer exempt: the interlock above permits an exemption only where the
     # column does not exist. Every statement against it binds org_id: the INSERT in create_test writes it and the
@@ -19843,6 +19849,93 @@ class DataAccess:
             (session.org_id,),
         )
         return [{"incident_id": r[0], "title": r[1], "incident_type": r[2], "aware_at": r[3], "declared_at": r[4], "incident_category": r[5]} for r in rows]
+
+    @staticmethod
+    def _idempotency_seconds(env: str, default: int) -> int:
+        raw = os.environ.get(env, "").strip()
+        try:
+            value = int(raw) if raw else default
+        except ValueError:
+            raise ValueError(f"{env} is not a whole number of seconds") from None
+        if not 1 <= value <= 30 * 86400:
+            raise ValueError(f"{env} is between 1 second and 30 days")
+        return value
+
+    @auditable(
+        action="idempotency_begin",
+        resource_type="idempotency_key",
+        requires_session=True,
+        auditable=False,
+        reason="BE-019 bookkeeping: the claim belongs to a write that is audited by its own route",
+    )
+    @transactional
+    def idempotency_begin(self, session: Session, route: str, key_hash: str, request_sha256: str) -> dict[str, Any]:
+        """BE-019. Claim an idempotency key for this organisation, user and route. Returns {"outcome": ...}:
+        `new` (go ahead: this call now owns the key), `replay` (with `status_code` and `response` of the FIRST call), `mismatch` (the key was used
+        for a different request), or `in_progress` (the first call has not finished). An unfinished claim older than the stale period is taken over."""
+        now = self._clock.now()
+        ttl = _datetime.timedelta(seconds=self._idempotency_seconds(IDEMPOTENCY_TTL_ENV, IDEMPOTENCY_TTL_DEFAULT))
+        stale = _datetime.timedelta(seconds=self._idempotency_seconds(IDEMPOTENCY_STALE_ENV, IDEMPOTENCY_STALE_DEFAULT))
+        self._execute("DELETE FROM idempotency_keys WHERE org_id = %s AND created_at < %s", (session.org_id, now - ttl))
+        scope = (session.org_id, session.user_id, route, key_hash)
+        for _ in range(2):
+            if self._execute_rowcount(
+                "INSERT INTO idempotency_keys (org_id, user_id, route, key_hash, request_sha256, state, created_at) VALUES (%s,%s,%s,%s,%s,'in_progress',%s) "
+                "ON CONFLICT DO NOTHING",
+                (*scope, request_sha256, now),
+            ):
+                return {"outcome": "new"}
+            row = self._query_one(
+                "SELECT request_sha256, state, status_code, response, created_at FROM idempotency_keys "
+                "WHERE org_id = %s AND user_id = %s AND route = %s AND key_hash = %s",
+                scope,
+            )
+            if row is None:  # removed between the two statements: claim again
+                continue
+            if row[0] != request_sha256:
+                return {"outcome": "mismatch"}
+            if row[1] == "done":
+                response = json.loads(row[3]) if isinstance(row[3], str) else row[3]
+                return {"outcome": "replay", "status_code": row[2], "response": response}
+            if row[4] < now - stale and self._execute_rowcount(
+                "UPDATE idempotency_keys SET created_at = %s WHERE org_id = %s AND user_id = %s AND route = %s AND key_hash = %s "
+                "AND state = 'in_progress' AND created_at = %s",
+                (now, *scope, row[4]),
+            ):
+                return {"outcome": "new"}
+            return {"outcome": "in_progress"}
+        return {"outcome": "in_progress"}
+
+    @auditable(
+        action="idempotency_finish",
+        resource_type="idempotency_key",
+        requires_session=True,
+        auditable=False,
+        reason="BE-019 bookkeeping: the claim belongs to a write that is audited by its own route",
+    )
+    @transactional
+    def idempotency_finish(self, session: Session, route: str, key_hash: str, status_code: int, response: Any) -> None:
+        """BE-019. Record the result of the call that owns the key, so a repeat gets it back."""
+        self._execute(
+            "UPDATE idempotency_keys SET state = 'done', status_code = %s, response = %s::jsonb, completed_at = %s "
+            "WHERE org_id = %s AND user_id = %s AND route = %s AND key_hash = %s AND state = 'in_progress'",
+            (status_code, json.dumps(response, default=str), self._clock.now(), session.org_id, session.user_id, route, key_hash),
+        )
+
+    @auditable(
+        action="idempotency_release",
+        resource_type="idempotency_key",
+        requires_session=True,
+        auditable=False,
+        reason="BE-019 bookkeeping: the claim belongs to a write that is audited by its own route",
+    )
+    @transactional
+    def idempotency_release(self, session: Session, route: str, key_hash: str) -> None:
+        """BE-019. The call that owned the key did not succeed: forget the claim so the client can retry (a refused request did nothing)."""
+        self._execute(
+            "DELETE FROM idempotency_keys WHERE org_id = %s AND user_id = %s AND route = %s AND key_hash = %s AND state = 'in_progress'",
+            (session.org_id, session.user_id, route, key_hash),
+        )
 
     @staticmethod
     def _breach_warn_hours(within_hours: Optional[float]) -> float:

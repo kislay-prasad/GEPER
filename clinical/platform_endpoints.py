@@ -40,6 +40,7 @@ from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, R
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from clinical import tenancy
+from clinical import shared_throttle as _shared_throttle
 from clinical.auth_endpoints import _client_ip, _InProcessLoginThrottle, _int_env, _set_session_cookie, _throttle_source
 from clinical.data_access import ConfigurationError
 from clinical.endpoints import (
@@ -411,10 +412,16 @@ def _no_store(response: Response) -> None:
 
 router.dependencies.append(Depends(_no_store))
 
-_LOGIN_THROTTLE = _InProcessLoginThrottle(
-    max_attempts=_int_env("CLINICAL_PLATFORM_LOGIN_MAX_ATTEMPTS_PER_WINDOW", 10),
-    window_seconds=_int_env("CLINICAL_PLATFORM_LOGIN_WINDOW_SECONDS", 60),
-    max_tracked_sources=_int_env("CLINICAL_PLATFORM_LOGIN_MAX_TRACKED_SOURCES", 4096),
+_PLATFORM_MAX_ATTEMPTS = _int_env("CLINICAL_PLATFORM_LOGIN_MAX_ATTEMPTS_PER_WINDOW", 10)
+_PLATFORM_WINDOW_SECONDS = _int_env("CLINICAL_PLATFORM_LOGIN_WINDOW_SECONDS", 60)
+# BE-008: in-process first, then the shared counter in the database (migration 0032), as the tenant login does. The platform service connects
+# as its own role.
+_LOGIN_THROTTLE = _shared_throttle.SharedThrottle(
+    "platform_login",
+    _InProcessLoginThrottle(_PLATFORM_MAX_ATTEMPTS, _PLATFORM_WINDOW_SECONDS, _int_env("CLINICAL_PLATFORM_LOGIN_MAX_TRACKED_SOURCES", 4096)),
+    max_attempts=_PLATFORM_MAX_ATTEMPTS,
+    window_seconds=_PLATFORM_WINDOW_SECONDS,
+    role="platform",
 )
 
 

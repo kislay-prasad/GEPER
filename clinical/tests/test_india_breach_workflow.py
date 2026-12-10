@@ -332,7 +332,7 @@ class TestNothingIsTransmitted:
                     paths.append((r.path, sorted(r.methods)))
 
         walk(app.routes)
-        assert len(paths) == 11
+        assert len(paths) == 13  # BE-011 added two READ routes: due-soon and evidence-bundle (neither sends anything; the check below still applies)
         for path, _ in paths:
             assert not any(w in path for w in ("send", "transmit", "dispatch", "notify-now", "auto"))
         assert BREACH_REQUIRED_FIELDS  # the vocabulary is pinned in the migration's CHECK: approved/rejected/submitted/acknowledged only

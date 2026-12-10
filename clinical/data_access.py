@@ -487,6 +487,26 @@ BREACH_REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     ),
     "dpdp_principal_notice": ("description", "consequences", "mitigation", "safety_measures", "contact"),
 }
+# BE-011. A PLACEHOLDER list of incident categories, NOT the CERT-In list and NOT confirmed by counsel: it exists so an incident can be filed under
+# a stable label and so the evidence bundle has a structured field. A test pins it; when counsel confirms or replaces it, change it here with
+# that test (the database does not constrain the value, so no migration is needed).
+BREACH_INCIDENT_CATEGORIES_UNCONFIRMED = (
+    "unauthorised_access",
+    "credential_compromise",
+    "data_exfiltration",
+    "malware_or_ransomware",
+    "denial_of_service",
+    "web_application_compromise",
+    "insider_misuse",
+    "lost_or_stolen_device",
+    "third_party_or_supplier_incident",
+    "other",
+)
+BREACH_AFFECTED_SYSTEMS_MAX = 50
+BREACH_WARN_HOURS_ENV = "CLINICAL_BREACH_WARN_HOURS"  # how long before a deadline it is listed as due soon; default 2 hours
+BREACH_WARN_HOURS_DEFAULT = 2
+BREACH_WARN_HOURS_MAX = 168
+BREACH_BUNDLE_VERSION = 1
 _SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 _BREACH_FIELD = re.compile(r"^[a-z][a-z0-9_]{0,59}$")
 
@@ -2259,6 +2279,13 @@ TABLES_EXEMPT_FROM_ORG_SCOPING = {
     "audit_anchor_events": (
         "No org_id: the anchoring service's own failure and alarm record (publish failures, lag, conflicts), bounded diagnostic JSON with no audit content. "
         "Reachable only by clinical_audit_anchor / clinical_audit_verifier and the audit_anchor_record_event definer function (migration 0028); append-only."
+    ),
+    # Migration 0032 (BE-008, shared login throttling): attempt counters for UNAUTHENTICATED callers, which belong to no organisation yet (the point is to
+    # count attempts BEFORE anything about the caller is known). data_access.py issues ZERO statements against it.
+    "rate_limit_windows": (
+        "No org_id: per (scope, SHA-256 of the source address or account, fixed window) attempt counts for login throttling, kept at most two windows; "
+        "no patient, organisation or credential data. No role holds any privilege on the table: it is reached only through the rate_limit_hit definer "
+        "function (migration 0032), executable by clinical_auth and clinical_platform alone."
     ),
 }
 
@@ -18948,14 +18975,19 @@ class DataAccess:
 
     def _breach_incident(self, org_id: uuid.UUID, incident_id: uuid.UUID) -> dict[str, Any]:
         row = self._query_one(
-            "SELECT incident_id, title, summary, incident_type, occurred_at, aware_at, declared_by, declared_at FROM breach_incidents "
-            "WHERE org_id = %s AND incident_id = %s",
+            "SELECT incident_id, title, summary, incident_type, occurred_at, aware_at, declared_by, declared_at, "
+            "incident_category, affected_systems, detected_at, reporter_user_id FROM breach_incidents WHERE org_id = %s AND incident_id = %s",
             (org_id, incident_id),
         )
         if row is None:
             raise NotFoundError(BREACH_INCIDENT_NOT_FOUND)
-        keys = ("incident_id", "title", "summary", "incident_type", "occurred_at", "aware_at", "declared_by", "declared_at")
-        return dict(zip(keys, row))
+        keys = (
+            "incident_id", "title", "summary", "incident_type", "occurred_at", "aware_at", "declared_by", "declared_at",
+            "incident_category", "affected_systems", "detected_at", "reporter_user_id",
+        )
+        out = dict(zip(keys, row))
+        out["affected_systems"] = list(out["affected_systems"]) if out["affected_systems"] is not None else None
+        return out
 
     def _breach_report(self, org_id: uuid.UUID, report_id: uuid.UUID) -> dict[str, Any]:
         row = self._query_one(
@@ -19034,7 +19066,17 @@ class DataAccess:
     )
     @transactional
     def declare_breach_incident(
-        self, session: Session, title: str, summary: str, incident_type: str, aware_at: Any, occurred_at: Optional[Any] = None
+        self,
+        session: Session,
+        title: str,
+        summary: str,
+        incident_type: str,
+        aware_at: Any,
+        occurred_at: Optional[Any] = None,
+        incident_category: Optional[str] = None,
+        affected_systems: Optional[list[str]] = None,
+        detected_at: Optional[Any] = None,
+        reporter_user_id: Optional[uuid.UUID] = None,
     ) -> dict[str, Any]:
         """Legal and Privacy or Administrator. Records that the organisation became aware of an incident, AT `aware_at` (timezone-aware, not in the
         future): that moment starts the reporting clocks. This records a declaration; it does not decide that the event is a reportable incident
@@ -19045,8 +19087,21 @@ class DataAccess:
             if not isinstance(value, str) or not value.strip():
                 raise BreachWorkflowError(f"{label} is required")
         now = self._clock.now()
-        for label, value in (("aware_at", aware_at), ("occurred_at", occurred_at)):
-            if value is None and label == "occurred_at":
+        if incident_category is not None and incident_category not in BREACH_INCIDENT_CATEGORIES_UNCONFIRMED:
+            raise BreachWorkflowError("incident_category is not one of the listed categories (the list is a placeholder pending counsel)")
+        if affected_systems is not None:
+            if not isinstance(affected_systems, list) or len(affected_systems) > BREACH_AFFECTED_SYSTEMS_MAX:
+                raise BreachWorkflowError(f"affected_systems is a list of at most {BREACH_AFFECTED_SYSTEMS_MAX} system names")
+            for name in affected_systems:
+                _bound_text(name, "affected_systems entry", 200)
+                if not isinstance(name, str) or not name.strip():
+                    raise BreachWorkflowError("each affected system needs a name")
+            affected_systems = [s.strip() for s in affected_systems]
+        if reporter_user_id is not None:
+            if self._query_one("SELECT 1 FROM users WHERE org_id = %s AND user_id = %s", (session.org_id, reporter_user_id)) is None:
+                raise BreachWorkflowError("reporter_user_id is not a user of this organisation")
+        for label, value in (("aware_at", aware_at), ("occurred_at", occurred_at), ("detected_at", detected_at)):
+            if value is None and label != "aware_at":
                 continue
             if not isinstance(value, _datetime.datetime) or value.tzinfo is None:
                 raise BreachWorkflowError(f"{label} must be a timezone-aware date and time")
@@ -19054,9 +19109,12 @@ class DataAccess:
                 raise BreachWorkflowError(f"{label} cannot be in the future")
         incident_id = uuid.uuid4()
         self._execute(
-            "INSERT INTO breach_incidents (org_id, incident_id, title, summary, incident_type, occurred_at, aware_at, declared_by, declared_at) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-            (session.org_id, incident_id, title.strip(), summary.strip(), incident_type.strip(), occurred_at, aware_at, session.user_id, now),
+            "INSERT INTO breach_incidents (org_id, incident_id, title, summary, incident_type, occurred_at, aware_at, declared_by, declared_at, "
+            "incident_category, affected_systems, detected_at, reporter_user_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (
+                session.org_id, incident_id, title.strip(), summary.strip(), incident_type.strip(), occurred_at, aware_at, session.user_id, now,
+                incident_category, affected_systems, detected_at, reporter_user_id,
+            ),
         )
         deadlines = []
         for regime in BREACH_REGIMES:
@@ -19408,10 +19466,133 @@ class DataAccess:
         """Every incident of the organisation, newest awareness first."""
         self._require_any_role(session, self.BREACH_ROLES + ("Auditor",))
         rows = self._query(
-            "SELECT incident_id, title, incident_type, aware_at, declared_at FROM breach_incidents WHERE org_id = %s ORDER BY aware_at DESC, incident_id",
+            "SELECT incident_id, title, incident_type, aware_at, declared_at, incident_category FROM breach_incidents WHERE org_id = %s ORDER BY aware_at DESC, incident_id",
             (session.org_id,),
         )
-        return [{"incident_id": r[0], "title": r[1], "incident_type": r[2], "aware_at": r[3], "declared_at": r[4]} for r in rows]
+        return [{"incident_id": r[0], "title": r[1], "incident_type": r[2], "aware_at": r[3], "declared_at": r[4], "incident_category": r[5]} for r in rows]
+
+    @staticmethod
+    def _breach_warn_hours(within_hours: Optional[float]) -> float:
+        if within_hours is None:
+            raw = os.environ.get(BREACH_WARN_HOURS_ENV, "").strip()
+            try:
+                within_hours = float(raw) if raw else float(BREACH_WARN_HOURS_DEFAULT)
+            except ValueError:
+                raise BreachWorkflowError(f"{BREACH_WARN_HOURS_ENV} is not a number") from None
+        if isinstance(within_hours, bool) or not isinstance(within_hours, (int, float)) or not 0 < within_hours <= BREACH_WARN_HOURS_MAX:
+            raise BreachWorkflowError(f"within_hours is more than 0 and at most {BREACH_WARN_HOURS_MAX}")
+        return float(within_hours)
+
+    @auditable(
+        action="breach_due_soon_read",
+        resource_type="breach_incident",
+        requires_session=True,
+        resource_id_from_result=lambda result: None,
+    )
+    def list_breach_due_soon(self, session: Session, within_hours: Optional[float] = None) -> dict[str, Any]:
+        """BE-011. The obligations that are OVERDUE, or fall due within `within_hours` (default `CLINICAL_BREACH_WARN_HOURS`, else 2 hours), across
+        the organisation's incidents. An obligation counts as open until its report is recorded as submitted. A READ: it sends and transmits nothing;
+        something has to ask for it (a person, or a scheduler an operator sets up). Obligations with no fixed time ("without delay") or not yet in
+        force are not listed. Never a name or a free-text field."""
+        self._require_any_role(session, self.BREACH_ROLES + ("Auditor",))
+        window = self._breach_warn_hours(within_hours)
+        now = self._clock.now()
+        limit = now + _datetime.timedelta(hours=window)
+        items: list[dict[str, Any]] = []
+        for (incident_id,) in self._query(
+            "SELECT incident_id FROM breach_incidents WHERE org_id = %s ORDER BY aware_at DESC, incident_id LIMIT 500", (session.org_id,)
+        ):
+            incident = self._breach_incident(session.org_id, incident_id)
+            by_regime: dict[str, dict[str, Any]] = {}
+            for r in self._query(
+                "SELECT report_id FROM breach_reports WHERE org_id = %s AND incident_id = %s ORDER BY prepared_at, report_id", (session.org_id, incident_id)
+            ):
+                rep = self._breach_report(session.org_id, r[0])
+                by_regime[rep["regime"]] = self._breach_report_state(rep, self._breach_report_events(session.org_id, r[0]), now)
+            for regime in BREACH_REGIMES:
+                due, basis, in_force = self._breach_due(regime, incident["aware_at"])
+                if due is None or not in_force:
+                    continue
+                state = by_regime[regime]["state"] if regime in by_regime else "not_prepared"
+                if state in ("submitted", "acknowledged") or due > limit:
+                    continue
+                items.append(
+                    {
+                        "incident_id": incident_id,
+                        "regime": regime,
+                        "state": state,
+                        "due_at": due,
+                        "due_basis": basis,
+                        "level": "overdue" if now > due else "due_soon",
+                        "seconds_until_due": (due - now).total_seconds(),
+                    }
+                )
+        items.sort(key=lambda i: (i["due_at"], str(i["incident_id"]), i["regime"]))
+        return {"as_of": now, "within_hours": window, "items": items}
+
+    @auditable(
+        action="breach_bundle_exported",
+        resource_type="breach_incident",
+        requires_session=True,
+        resource_id_param="incident_id",
+        denied_on=(NotFoundError,),
+    )
+    def export_breach_evidence_bundle(self, session: Session, incident_id: uuid.UUID) -> dict[str, Any]:
+        """BE-011. Everything recorded about one incident, in one document a person can hand to counsel or a regulator: the incident and its
+        structured fields, each obligation and where it stands, each report with its content and its events, the evidence (hashes and locations),
+        and the COUNTS of affected and notified people (never a name). `sha256` is the SHA-256 of the canonical JSON of `bundle`, so a copy can be
+        checked against it. The bundle is NOT SIGNED: no signing key is configured here, so the digest shows a copy is unchanged, not who made it."""
+        self._require_any_role(session, self.BREACH_ROLES + ("Auditor",))
+        incident = self._breach_incident(session.org_id, incident_id)
+        now = self._clock.now()
+        reports = []
+        for r in self._query(
+            "SELECT report_id FROM breach_reports WHERE org_id = %s AND incident_id = %s ORDER BY prepared_at, report_id", (session.org_id, incident_id)
+        ):
+            rep = self._breach_report(session.org_id, r[0])
+            events = self._breach_report_events(session.org_id, r[0])
+            reports.append({**rep, "state": self._breach_report_state(rep, events, now), "events": sorted(events.values(), key=lambda e: e["recorded_at"])})
+        obligations = []
+        for regime in BREACH_REGIMES:
+            due, basis, in_force = self._breach_due(regime, incident["aware_at"])
+            mine = [r for r in reports if r["regime"] == regime]
+            obligations.append(
+                {
+                    "regime": regime, "in_force": in_force, "due_at": due, "due_basis": basis,
+                    "state": mine[-1]["state"]["state"] if mine else "not_prepared",
+                }
+            )
+        evidence = self._query(
+            "SELECT evidence_id, description, sha256, location_ref, recorded_by, recorded_at FROM breach_evidence WHERE org_id = %s AND incident_id = %s "
+            "ORDER BY recorded_at, evidence_id",
+            (session.org_id, incident_id),
+        )
+        counts = {b: n for b, n in self._query(
+            "SELECT basis, count(*) FROM breach_affected_persons WHERE org_id = %s AND incident_id = %s GROUP BY basis", (session.org_id, incident_id)
+        )}
+        delivered = self._query_one(
+            "SELECT count(*) FROM breach_notice_deliveries WHERE org_id = %s AND incident_id = %s AND outcome = 'delivered'", (session.org_id, incident_id)
+        )[0]
+        bundle = {
+            "bundle_version": BREACH_BUNDLE_VERSION,
+            "generated_at": now,
+            "generated_by": session.user_id,
+            "incident": incident,
+            "category_list_status": "placeholder: not confirmed by counsel, not the CERT-In list",
+            "obligations": obligations,
+            "reports": reports,
+            "evidence": [
+                {"evidence_id": e[0], "description": e[1], "sha256": e[2], "location_ref": e[3], "recorded_by": e[4], "recorded_at": e[5]} for e in evidence
+            ],
+            "affected": {"confirmed": int(counts.get("confirmed", 0)), "possible": int(counts.get("possible", 0)), "notified": int(delivered)},
+        }
+        canonical = json.dumps(bundle, sort_keys=True, separators=(",", ":"), default=str, ensure_ascii=False)
+        return {
+            "bundle": bundle,
+            "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+            "digest_of": "canonical JSON of `bundle` (sorted keys, no spaces, UTF-8; datetimes and ids as their string form)",
+            "signed": False,
+        }
 
     @auditable(
         action="breach_notice_worklist_read",

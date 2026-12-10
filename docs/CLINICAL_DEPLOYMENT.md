@@ -1472,6 +1472,8 @@ failure, and one probe at a time. It still names the failure (a missing setting,
 to any caller who can reach it, as designed; set `CLINICAL_READYZ_MINIMAL=1` to answer `{"status":"not_ready"}` only and
 write the reason to the server log (`clinical.readyz`), or keep the route off the public listener at the proxy.
 
+**Login throttling across workers (QA audit BE-008).** Sign-in, activation, operator sign-in and password-change attempts are now counted in a small PostgreSQL table (migration 0032, run `python -m clinical.migrate` first) as well as in each worker, so the limit holds across workers and replicas. Settings, the failure rule (fall back to the per-worker limit and log once; or `deny`), privacy notes and the limits that remain are in `docs/india_readiness/35_LOGIN_THROTTLING.md`. Until migration 0032 has run, each worker logs one warning and keeps its own limit. These are engineering defaults, not a security assessment.
+
 ## Tools a person runs: the sign-off API
 
 `approve`, `override`, `withdraw`, report-revision refresh and the LIMS export's status lookup are run by people. They

@@ -90,7 +90,7 @@ class TestFreshApplyAndTheLedger:
         from clinical.tests.migration_db import connect, scratch_database
 
         with scratch_database("onb_fresh") as dsn, connect(dsn) as c:
-            assert migrate.migrate(c) == tuple(range(1, 32))  # 0028 (audit-log anchoring), 0029 (guardian consent), 0030 (request periods) and 0031 (breach ledger) follow 0027; 0025 (ONB-41 + ONB-51) is the 25th; 0026 (genomic result documents) the 26th; 0027 (DPDP Data Principal requests) the 27th
+            assert migrate.migrate(c) == tuple(range(1, 34))  # 0033 (BE-011 incident fields) and 0032 (BE-008 shared rate limits) follows 0031; 0028 (audit-log anchoring), 0029 (guardian consent), 0030 (request periods) and 0031 (breach ledger) follow 0027; 0025 (ONB-41 + ONB-51) is the 25th; 0026 (genomic result documents) the 26th; 0027 (DPDP Data Principal requests) the 27th
             c.commit()
             ledger = history(c)
             files = migrate.discover()
@@ -211,7 +211,7 @@ class TestUpgradeFromTheStateAfter0023:
         with scratch_database("onb_upgrade") as dsn, connect(dsn) as c:
             migrate.migrate(c, _upto(23))
             c.commit()
-            assert migrate.inspect_state(c).pending == (24, 25, 26, 27, 28, 29, 30, 31)
+            assert migrate.inspect_state(c).pending == (24, 25, 26, 27, 28, 29, 30, 31, 32, 33)
             active, disabled = _world_at_0023(c)
             columns = _preexisting_columns(c)
             before = data_digest(c, columns)

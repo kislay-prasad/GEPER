@@ -210,8 +210,9 @@ class TestTheCensus:
         ]
         # MIGRATION 0024: the operator namespace has no organisation by design (an operator belongs to the platform, not to a hospital): three tables, each
         # exempt from organisation scoping with a written reason in data_access.TABLES_EXEMPT_FROM_ORG_SCOPING, reachable only by clinical_platform and the definer functions
+        # MIGRATION 0032 (BE-008): `rate_limit_windows` counts attempts of callers who are not yet anyone's (hashed keys, no organisation); no role may touch it, only the definer function
         # MIGRATION 0028: the three audit-anchor ledger tables describe the audit log as a whole and carry no organisation, user or content column
-        assert names == ["audit_anchor_batches", "audit_anchor_events", "audit_anchor_receipts", "platform_operator_backup_codes", "platform_operators", "platform_sessions", "schema_migrations"], names
+        assert names == ["audit_anchor_batches", "audit_anchor_events", "audit_anchor_receipts", "platform_operator_backup_codes", "platform_operators", "platform_sessions", "rate_limit_windows", "schema_migrations"], names
         # and no view, materialised view or foreign table in public (a view runs with its owner's rights and would bypass RLS)
         assert (
             world.conn.execute(

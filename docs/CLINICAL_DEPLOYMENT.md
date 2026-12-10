@@ -216,7 +216,7 @@ default. This is a **configuration** check: it does not prove the certificate ch
 connection is in fact encrypted, and that remains a step of the hospital's own acceptance.
 
 **Object store (final artefacts).** `CLINICAL_ARTIFACT_S3_SSE_KMS_KEY_ID` (optional) makes every object write ask for SSE-KMS under that key; unset, objects use whatever
-default encryption the bucket has. `S3ObjectStore.bucket_encryption_problem()` reports whether the bucket's default is SSE-KMS (and the configured key). The bucket, the KMS
+default encryption the bucket has. The bucket's own default encryption is checked by the auditor tooling (`scripts/run_artifact_store_contract.py`, `docs/review/s3/auditor_doctor_policy.json`), not by the runtime role, which keeps its minimal IAM list. The bucket, the KMS
 key and its policy are the operator's; nothing here creates or assumes them. Whether the source VCF bytes held in the database also need application-level encryption is
 an open decision, listed in the key-management document that accompanies the KMS change.
 

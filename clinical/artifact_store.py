@@ -272,24 +272,6 @@ class S3ObjectStore:
             return {}
         return {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": self.sse_kms_key_id}
 
-    def bucket_encryption_problem(self) -> Optional[str]:
-        """Why the bucket's DEFAULT encryption is not SSE-KMS (None when it is, and under the configured key if one is set). One read-only AWS call
-        (`GetBucketEncryption`); used by a preflight or an operator check, not on every request. The error text never carries the bucket policy."""
-        try:
-            rules = self._s3().get_bucket_encryption(Bucket=self.bucket)["ServerSideEncryptionConfiguration"]["Rules"]
-        except Exception as exc:  # noqa: BLE001
-            code = _aws_error_code(exc)
-            if code == "ServerSideEncryptionConfigurationNotFoundError":
-                return "the bucket has no default encryption configured"
-            return f"the bucket's encryption could not be read ({code or type(exc).__name__})"
-        defaults = [r.get("ApplyServerSideEncryptionByDefault") or {} for r in rules]
-        kms = [d for d in defaults if d.get("SSEAlgorithm") == "aws:kms"]
-        if not kms:
-            return "the bucket's default encryption is not SSE-KMS"
-        if self.sse_kms_key_id and not any(self.sse_kms_key_id in str(d.get("KMSMasterKeyID", "")) or str(d.get("KMSMasterKeyID", "")) in self.sse_kms_key_id for d in kms):
-            return "the bucket's default encryption uses a different KMS key from the configured one"
-        return None
-
     def _s3(self):
         if self._client is None:
             import boto3  # a declared runtime dependency (clinical/requirements.txt); imported lazily like bcrypt

@@ -1,5 +1,4 @@
-"""QA audit BE-001 (storage part): the S3 artefact store can write every object with SSE-KMS under an explicit key, and can say whether the bucket's default
-encryption is SSE-KMS. botocore's Stubber validates every request against the service model; nothing contacts AWS and no credential is used."""
+"""QA audit BE-001 (storage part): the S3 artefact store can write every object with SSE-KMS under an explicit key. The bucket's own default encryption is audited by the separate auditor tooling, not by this runtime role. botocore's Stubber validates every request against the service model; nothing contacts AWS and no credential is used."""
 
 import datetime as dt
 
@@ -61,46 +60,6 @@ def test_the_key_comes_from_the_environment_and_blank_means_unset(monkeypatch):
     assert settings_from_environment({**env, store_module.SSE_KMS_KEY_ENV: KEY}).store.sse_kms_key_id == KEY
     assert settings_from_environment({**env, store_module.SSE_KMS_KEY_ENV: "  "}).store.sse_kms_key_id is None
     assert settings_from_environment(env).store.sse_kms_key_id is None
-
-
-def _encryption(algorithm, key=None):
-    default = {"SSEAlgorithm": algorithm}
-    if key:
-        default["KMSMasterKeyID"] = key
-    return {"ServerSideEncryptionConfiguration": {"Rules": [{"ApplyServerSideEncryptionByDefault": default}]}}
-
-
-class TestBucketEncryptionCheck:
-    def _problem(self, response=None, error=None, key=None):
-        client, stub = _s3()
-        store = S3ObjectStore("bkt", "COMPLIANCE", client=client, sse_kms_key_id=key)
-        if error:
-            stub.add_client_error("get_bucket_encryption", service_error_code=error)
-        else:
-            stub.add_response("get_bucket_encryption", response, {"Bucket": "bkt"})
-        with stub:
-            return store.bucket_encryption_problem()
-
-    def test_sse_kms_default_is_fine(self):
-        assert self._problem(_encryption("aws:kms", KEY)) is None
-
-    def test_sse_s3_default_is_reported_as_not_kms(self):
-        assert "not SSE-KMS" in self._problem(_encryption("AES256"))
-
-    def test_no_default_encryption_is_reported(self):
-        assert "no default encryption" in self._problem(error="ServerSideEncryptionConfigurationNotFoundError")
-
-    def test_a_different_key_from_the_configured_one_is_reported(self):
-        other = KEY.replace("1111", "9999", 1)
-        assert "different KMS key" in self._problem(_encryption("aws:kms", other), key=KEY)
-
-    def test_the_configured_key_matches_by_id_or_arn(self):
-        key_id = KEY.rsplit("/", 1)[1]
-        assert self._problem(_encryption("aws:kms", KEY), key=key_id) is None
-
-    def test_an_unreadable_bucket_says_why_without_leaking_the_error_text(self):
-        message = self._problem(error="AccessDenied")
-        assert "AccessDenied" in message and "bkt" not in message
 
 
 @pytest.mark.parametrize("code", ["AccessDenied"])

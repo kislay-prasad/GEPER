@@ -17,7 +17,7 @@ settled by the files in this repository:
 | Missing | Consequence |
 |---|---|
 | **HTTPS.** Nothing terminates TLS. The service speaks plain HTTP. | The session cookie is `Secure`, so a browser will not use it over `http://` to a non-local host: remote use is impossible without a trusted TLS-terminating reverse proxy, and putting credentials on an unencrypted network is unsafe. |
-| **Automated backups.** A manual `pg_dump` procedure is documented and was tested; nothing schedules, encrypts, ships or monitors backups. | A lost volume is lost data. |
+| **Automated backups.** A manual `pg_dump` procedure is documented and was tested, and `python -m clinical.backup_tool` makes an encrypted, verifiable backup and restores it into a new database (docs/india_readiness/34_BACKUP_AND_RECOVERY_OPTIONS.md); nothing schedules, ships or monitors backups, and the recovery objectives, retention and key custody are undecided. | A lost volume is lost data. |
 | **Vulnerability scanning.** No image or dependency scan has been run (no scanner was available). | Known CVEs in the base image or packages are unknown. |
 | **Hash-verified dependencies.** Versions are pinned, but not checked against digests. | A compromised package index could serve altered bytes for a pinned version. |
 | **Retention.** The retention purge exists in code but nothing runs it. | Records are kept indefinitely. |

@@ -68,10 +68,12 @@ import threading
 import time
 from typing import Callable, Dict, Optional, Tuple
 
+import psycopg.errors
 from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse
 
 from clinical import migrate, trusted_proxies
+from clinical.conflict_handler import unique_violation_response
 from clinical.admin_endpoints import router as admin_router
 from clinical.clinic_endpoints import router as clinic_router
 from clinical.credential_endpoints import admin_router as credential_admin_router
@@ -371,6 +373,14 @@ if patient_routes_enabled():
 @app.exception_handler(Exception)
 async def _unexpected_failure(request, exc) -> JSONResponse:  # noqa: ARG001
     return JSONResponse(status_code=500, content={"detail": "Internal Server Error"})
+
+
+# BE-021. A unique index the database enforces is a CONFLICT, not a server fault: any UniqueViolation that reaches here (two requests racing to create the same
+# thing, one path that has no handler of its own) is answered 409 `{"detail":"conflict"}`, with the constraint name logged for the operator and none of it sent
+# to the caller. Registered for the specific class, so it wins over the generic 500 above. clinical/conflict_handler.py.
+@app.exception_handler(psycopg.errors.UniqueViolation)
+async def _unique_conflict(request, exc) -> JSONResponse:  # noqa: ARG001
+    return unique_violation_response(exc)
 
 
 # A REQUEST BODY NESTED THOUSANDS OF LEVELS DEEP exhausts the interpreter's recursion limit inside the JSON / validation machinery and used to surface as the 500

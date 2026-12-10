@@ -110,8 +110,9 @@ from clinical.data_access import (
 )
 from clinical.endpoints import _get_data_access, _get_session
 from clinical.final_report import FinalReportRendererUnavailable, FinalReportRenderFailed
+from clinical.route_classes import BoundedBodyRoute
 
-router = APIRouter(prefix="/review", tags=["review"])
+router = APIRouter(prefix="/review", tags=["review"], route_class=BoundedBodyRoute)
 
 
 # ─── request and response models ─────────────────────────────────────────────

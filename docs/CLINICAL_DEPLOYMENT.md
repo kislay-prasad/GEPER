@@ -1453,6 +1453,20 @@ value that is not a positive whole number refuses to start. The bound does not m
 carries a well-formed but unknown session token still opens one connection to learn that); it makes their cost finite.
 No per-source throttle is applied to them: behind a hospital NAT that would lock legitimate clinicians out with the scanner.
 
+**Request size, query time and shutdown (QA audit BE-006, BE-007, BE-016).** These are *engineering defaults*, not clinical or legal figures; an operator may set
+each, and a malformed value refuses to start (naming the variable).
+
+| Limit | Default | Variable | Notes |
+|---|---|---|---|
+| Request body | 4 MiB | `CLINICAL_MAX_REQUEST_BODY_BYTES` (1 to 67,108,864) | Larger is `413 {"detail":"request_too_large"}` before the body is parsed; a body with no declared length is bounded as it streams. No route of this API takes an upload. The default is above 2 MB because the input-bound tests pin that a 2,000,000-character field is answered by the field validators. Enforced by a route class (`BoundedBodyRoute`), not middleware. |
+| Statement time | 30 s | `CLINICAL_STATEMENT_TIMEOUT_MS` | Per web/auth transaction (`set_config(..., true)`, so it is safe behind a transaction pooler). |
+| Lock wait | 5 s | `CLINICAL_LOCK_TIMEOUT_MS` | As above. |
+| Idle in a transaction | 60 s | `CLINICAL_IDLE_IN_TRANSACTION_TIMEOUT_MS` | As above. |
+| Shutdown drain | 25 s (uvicorn) inside 30 s (`stop_grace_period`) | `--timeout-graceful-shutdown` | Docker's default of 10 s would cut a request in a transaction. |
+
+The worker, provisioning, retention, migration and maintenance connections are **not** subject to the statement, lock and idle limits: they run long on purpose.
+A reverse proxy should still enforce its own body limit (for example `client_max_body_size`); this is the application's own bound, not a replacement.
+
 `/readyz` remembers its answer for `CLINICAL_READYZ_CACHE_SECONDS` (default 5, 0 turns it off) per process, success or
 failure, and one probe at a time. It still names the failure (a missing setting, an exception type, a migration state)
 to any caller who can reach it, as designed; set `CLINICAL_READYZ_MINIMAL=1` to answer `{"status":"not_ready"}` only and

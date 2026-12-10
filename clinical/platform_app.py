@@ -52,6 +52,9 @@ from clinical import db_transport as _db_transport  # noqa: E402  (QA audit BE-0
 
 _db_transport.require_valid_configuration(variables=(tenancy.dsn_env_name("platform"),))
 _key_custody.require_valid_configuration()
+from clinical import kms as _kms  # noqa: E402  (QA audit BE-002: an optional key-management provider; malformed refuses to start)
+
+_kms.require_valid_configuration()
 
 app = FastAPI(
     title="GEPER Platform API",
@@ -183,9 +186,9 @@ def readyz() -> JSONResponse:
     proxy_problems = trusted_proxies.configuration_problems()
     if proxy_problems:
         return _not_ready("trusted_proxies_invalid", "; ".join(proxy_problems))
-    custody_problem = _key_custody.configuration_problem()
-    if custody_problem:
-        return _not_ready("totp_key_custody_misconfigured", custody_problem)
+    key_problem = _kms.key_readiness_problem()
+    if key_problem:
+        return _not_ready(*key_problem)
     dsn = tenancy.dsn_for("platform")
     if not dsn:
         return _not_ready("dsn_not_configured", f"{tenancy.dsn_env_name('platform')} is not set.")

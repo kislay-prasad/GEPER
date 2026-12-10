@@ -125,8 +125,9 @@ from clinical.data_access import (
     portal_report_is_withdrawn,
 )
 from clinical.endpoints import _anonymous_refusal, _clear_session_cookie, _credential, _get_data_access
+from clinical.route_classes import BoundedBodyRoute
 
-router = APIRouter(prefix="/portal", tags=["portal"])
+router = APIRouter(prefix="/portal", tags=["portal"], route_class=BoundedBodyRoute)
 
 _CORRELATION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 

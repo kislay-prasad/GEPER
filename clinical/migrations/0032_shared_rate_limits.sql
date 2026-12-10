@@ -30,7 +30,7 @@
 -- MIGRATION-ASSERT: NOT has_function_privilege('clinical_web', 'public.rate_limit_hit(text, text, integer, integer)', 'EXECUTE') AND NOT has_function_privilege('clinical_worker', 'public.rate_limit_hit(text, text, integer, integer)', 'EXECUTE')
 -- MIGRATION-ASSERT: NOT has_any_column_privilege('clinical_auth', 'public.rate_limit_windows', 'SELECT') AND NOT has_any_column_privilege('clinical_auth', 'public.rate_limit_windows', 'INSERT') AND NOT has_any_column_privilege('clinical_platform', 'public.rate_limit_windows', 'UPDATE') AND NOT has_table_privilege('clinical_web', 'public.rate_limit_windows', 'SELECT')
 
-CREATE TABLE public.rate_limit_windows (
+CREATE TABLE rate_limit_windows (
     scope        TEXT        NOT NULL CHECK (scope ~ '^[a-z_]{1,40}$'),
     key_hash     TEXT        NOT NULL CHECK (key_hash ~ '^[0-9a-f]{64}$'),
     window_start TIMESTAMPTZ NOT NULL,

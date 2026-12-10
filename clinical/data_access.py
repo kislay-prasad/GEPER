@@ -2260,6 +2260,13 @@ TABLES_EXEMPT_FROM_ORG_SCOPING = {
         "No org_id: the anchoring service's own failure and alarm record (publish failures, lag, conflicts), bounded diagnostic JSON with no audit content. "
         "Reachable only by clinical_audit_anchor / clinical_audit_verifier and the audit_anchor_record_event definer function (migration 0028); append-only."
     ),
+    # Migration 0032 (BE-008, shared login throttling): attempt counters for UNAUTHENTICATED callers, which belong to no organisation yet (the point is to
+    # count attempts BEFORE anything about the caller is known). data_access.py issues ZERO statements against it.
+    "rate_limit_windows": (
+        "No org_id: per (scope, SHA-256 of the source address or account, fixed window) attempt counts for login throttling, kept at most two windows; "
+        "no patient, organisation or credential data. No role holds any privilege on the table: it is reached only through the rate_limit_hit definer "
+        "function (migration 0032), executable by clinical_auth and clinical_platform alone."
+    ),
 }
 
 

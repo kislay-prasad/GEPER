@@ -7435,7 +7435,7 @@ CREATE POLICY tenant_bound_retention ON breach_notice_deliveries FOR ALL TO clin
 -- MIGRATION-ASSERT: NOT has_function_privilege('clinical_web', 'public.rate_limit_hit(text, text, integer, integer)', 'EXECUTE') AND NOT has_function_privilege('clinical_worker', 'public.rate_limit_hit(text, text, integer, integer)', 'EXECUTE')
 -- MIGRATION-ASSERT: NOT has_any_column_privilege('clinical_auth', 'public.rate_limit_windows', 'SELECT') AND NOT has_any_column_privilege('clinical_auth', 'public.rate_limit_windows', 'INSERT') AND NOT has_any_column_privilege('clinical_platform', 'public.rate_limit_windows', 'UPDATE') AND NOT has_table_privilege('clinical_web', 'public.rate_limit_windows', 'SELECT')
 
-CREATE TABLE public.rate_limit_windows (
+CREATE TABLE rate_limit_windows (
     scope        TEXT        NOT NULL CHECK (scope ~ '^[a-z_]{1,40}$'),
     key_hash     TEXT        NOT NULL CHECK (key_hash ~ '^[0-9a-f]{64}$'),
     window_start TIMESTAMPTZ NOT NULL,
@@ -7573,4 +7573,4 @@ INSERT INTO schema_migrations (version, name, checksum) VALUES
     (29, 'guardian_consent', '6dadede12aa28a024f184eefba327c00ea1278023f421dddfc3da232d90b01fc'),
     (30, 'data_principal_request_periods', 'd9b73bcc44d160d524c0b10a5ecfd12fe006c5e92c10f3258fbab10c2a6f08f2'),
     (31, 'breach_reporting_workflow', 'a99b7b2cc4c4696dae965f95836030823155e4e1affdb3b347e7dbdfb0840cb3'),
-    (32, 'shared_rate_limits', 'bca7972cbaeb2919f0b4e370d578f99620d3d27a2d37573e52e6761c666b1e19');
+    (32, 'shared_rate_limits', 'ae58bcb1b252af68030e07a383bd956cb8fe02d8a2d6644a002dfceb863b47b4');

@@ -20006,7 +20006,7 @@ class DataAccess:
         resource_id_param="incident_id",
         denied_on=(NotFoundError,),
     )
-    def export_breach_evidence_bundle(self, session: Session, incident_id: uuid.UUID) -> dict[str, Any]:
+    def export_breach_evidence_bundle(self, session: Session, incident_id: uuid.UUID, *, signer: Any = None) -> dict[str, Any]:
         """BE-011. Everything recorded about one incident, in one document a person can hand to counsel or a regulator: the incident and its
         structured fields, each obligation and where it stands, each report with its content and its events, the evidence (hashes and locations),
         and the COUNTS of affected and notified people (never a name). `sha256` is the SHA-256 of the canonical JSON of `bundle`, so a copy can be
@@ -20056,12 +20056,16 @@ class DataAccess:
             "affected": {"confirmed": int(counts.get("confirmed", 0)), "possible": int(counts.get("possible", 0)), "notified": int(delivered)},
         }
         canonical = json.dumps(bundle, sort_keys=True, separators=(",", ":"), default=str, ensure_ascii=False)
-        return {
-            "bundle": bundle,
-            "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
-            "digest_of": "canonical JSON of `bundle` (sorted keys, no spaces, UTF-8; datetimes and ids as their string form)",
-            "signed": False,
-        }
+        from clinical import bundle_signing  # the interface only: no signer is ever constructed here, so the route's bundle stays unsigned
+
+        return bundle_signing.apply(
+            {
+                "bundle": bundle,
+                "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+                "digest_of": "canonical JSON of `bundle` (sorted keys, no spaces, UTF-8; datetimes and ids as their string form)",
+            },
+            signer,
+        )
 
     @auditable(
         action="breach_notice_worklist_read",

@@ -86,7 +86,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime, BaseModel, ConfigDict
@@ -109,6 +109,7 @@ from clinical.data_access import (
     TwoPersonApprovalError,
 )
 from clinical.endpoints import _get_data_access, _get_session
+from clinical import idempotency
 from clinical.final_report import FinalReportRendererUnavailable, FinalReportRenderFailed
 from clinical.route_classes import BoundedBodyRoute
 
@@ -1543,8 +1544,11 @@ def list_breach_incidents(session: Session = Depends(_get_session), dao: DataAcc
     summary="Declare an incident and start its clocks (Legal and Privacy, Administrator). Records only; reports nothing.",
     responses=_COMMON,
 )
-def declare_breach_incident(body: BreachIncidentBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)):
-    return _breach_call(lambda: dao.declare_breach_incident(session, body.title, body.summary, body.incident_type, body.aware_at, body.occurred_at, body.incident_category, body.affected_systems, body.detected_at, _target(body.reporter_user_id) if body.reporter_user_id else None), status_code=status.HTTP_201_CREATED)
+def declare_breach_incident(
+    body: BreachIncidentBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+):
+    return idempotency.run(dao, session, "POST /review/breach-incidents", idempotency_key, body, lambda: _breach_call(lambda: dao.declare_breach_incident(session, body.title, body.summary, body.incident_type, body.aware_at, body.occurred_at, body.incident_category, body.affected_systems, body.detected_at, _target(body.reporter_user_id) if body.reporter_user_id else None), status_code=status.HTTP_201_CREATED))
 
 
 @router.get(
@@ -1577,9 +1581,10 @@ def read_breach_incident(incident_id: str, session: Session = Depends(_get_sessi
     responses=_COMMON,
 )
 def add_breach_evidence(
-    incident_id: str, body: BreachEvidenceBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
+    incident_id: str, body: BreachEvidenceBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ):
-    return _breach_call(lambda: dao.add_breach_evidence(session, _target(incident_id), body.description, body.sha256, body.location_ref), status_code=status.HTTP_201_CREATED)
+    return idempotency.run(dao, session, f"POST /review/breach-incidents/{incident_id}/evidence", idempotency_key, body, lambda: _breach_call(lambda: dao.add_breach_evidence(session, _target(incident_id), body.description, body.sha256, body.location_ref), status_code=status.HTTP_201_CREATED))
 
 
 @router.post(
@@ -1622,9 +1627,10 @@ def record_breach_notice_delivery(
     responses=_COMMON,
 )
 def prepare_breach_report(
-    incident_id: str, body: BreachReportBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)
+    incident_id: str, body: BreachReportBody, session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ):
-    return _breach_call(lambda: dao.prepare_breach_report(session, _target(incident_id), body.regime, body.content), status_code=status.HTTP_201_CREATED)
+    return idempotency.run(dao, session, f"POST /review/breach-incidents/{incident_id}/reports", idempotency_key, body, lambda: _breach_call(lambda: dao.prepare_breach_report(session, _target(incident_id), body.regime, body.content), status_code=status.HTTP_201_CREATED))
 
 
 @router.post(

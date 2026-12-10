@@ -675,7 +675,7 @@ class TestReadinessCannotReportHealthyForTheWrongGeneration:
                 cur.execute("RESET ROLE")
             connection.rollback()
 
-        assert app_via_catalog == 63, (
+        assert app_via_catalog == 64, (
             app_via_catalog
         )  # (46 with MIGRATION 0026's `genomic_result_documents`) 34 + the six tables migrations 0014-0016, 0018 and 0019 grant to clinical_app + 0020's report_legal_hold_events (= 41) + MIGRATION 0024's four tables
         # (`staff_invitations`, `platform_operators`, `platform_operator_backup_codes`, `platform_sessions`): the catalogue census counts every table, whatever the role may touch
@@ -683,6 +683,7 @@ class TestReadinessCannotReportHealthyForTheWrongGeneration:
         # + MIGRATION 0028's three audit_anchor_* ledger tables, which pg_class lists but clinical_web / clinical_app cannot read (= 51)
         # + MIGRATIONS 0029-0031 (INDIA COMPLIANCE ENGINEERING): four guardian-consent tables, the request-period versions and six breach-ledger tables (= 62)
         # + MIGRATION 0032 (BE-008): the login-throttle counter table `rate_limit_windows`, which no application role may read (= 63)
+        # + MIGRATION 0034 (BE-019): `idempotency_keys`, which clinical_web and clinical_worker can read and write for their own organisation (= 64)
         # DATA-11 cutover, MEASURED 2026-11-28: this is the change the docstring above anticipated. The request role holds NO privilege
         # on `sessions`, `patient_sessions` or `totp_backup_codes` (by design), so information_schema hides exactly those three from it and
         # the pg_catalog rule is now LOAD-BEARING: migration 0022's own post-condition used information_schema and made /readyz report

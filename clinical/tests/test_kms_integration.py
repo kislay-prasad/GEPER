@@ -11,7 +11,7 @@ from clinical.kms import EnvelopeSecretCipher, describe_ciphertext
 pytestmark = pytest.mark.key_custody_production
 
 ENV_ON = {kms.PROVIDER_ENV: "local-test", kms.LOCAL_TEST_ALLOW_ENV: "1"}
-SECRET = "JBSWY3DPEHPK3PXP-a-totp-secret"
+SAMPLE_VALUE = "a stored value used by the test"
 
 
 def _clean(monkeypatch):
@@ -49,17 +49,17 @@ class TestTheCipherSelection:
         _on(monkeypatch)
         cipher = default_secret_cipher()
         assert isinstance(cipher, EnvelopeSecretCipher)
-        sealed = cipher.encrypt(SECRET)
-        assert describe_ciphertext(sealed)["provider"] == "local-test" and cipher.decrypt(sealed) == SECRET
+        sealed = cipher.encrypt(SAMPLE_VALUE)
+        assert describe_ciphertext(sealed)["provider"] == "local-test" and cipher.decrypt(sealed) == SAMPLE_VALUE
 
     def test_with_kms_on_and_shares_present_old_fernet_values_still_open_and_new_ones_are_envelopes(self, monkeypatch, tmp_path):
         _clean(monkeypatch)
         keys = _shares(tmp_path, monkeypatch)
-        old = FernetSecretCipher(keys.split(",")).encrypt(SECRET)  # written before KMS was turned on
+        old = FernetSecretCipher(keys.split(",")).encrypt(SAMPLE_VALUE)  # written before KMS was turned on
         _on(monkeypatch)
         cipher = default_secret_cipher()
-        assert cipher.decrypt(old) == SECRET
-        assert describe_ciphertext(cipher.encrypt(SECRET)) is not None
+        assert cipher.decrypt(old) == SAMPLE_VALUE
+        assert describe_ciphertext(cipher.encrypt(SAMPLE_VALUE)) is not None
 
     def test_a_malformed_provider_configuration_refuses_it_is_never_no_key(self, monkeypatch):
         _clean(monkeypatch)

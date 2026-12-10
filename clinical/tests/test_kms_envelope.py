@@ -22,7 +22,7 @@ from clinical.kms import (
     describe_ciphertext,
 )
 
-SECRET = "JBSWY3DPEHPK3PXP-a-totp-secret"
+SAMPLE_VALUE = "a stored value used by the test"
 ARN = "arn:aws:kms:ap-south-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
 
 
@@ -61,35 +61,35 @@ def provider(request):
 class TestTheEnvelopeCipherOnAnyProvider:
     def test_round_trip_and_the_value_is_not_in_the_ciphertext(self, provider):
         cipher = EnvelopeSecretCipher(provider, "totp-secret")
-        sealed = cipher.encrypt(SECRET)
-        assert SECRET not in sealed and sealed.startswith("kms1.")
-        assert cipher.decrypt(sealed) == SECRET
+        sealed = cipher.encrypt(SAMPLE_VALUE)
+        assert SAMPLE_VALUE not in sealed and sealed.startswith("kms1.")
+        assert cipher.decrypt(sealed) == SAMPLE_VALUE
 
     def test_two_encryptions_of_the_same_value_differ_and_each_has_its_own_data_key(self, provider):
         cipher = EnvelopeSecretCipher(provider, "totp-secret")
-        a, b = cipher.encrypt(SECRET), cipher.encrypt(SECRET)
+        a, b = cipher.encrypt(SAMPLE_VALUE), cipher.encrypt(SAMPLE_VALUE)
         assert a != b
         assert a.split(".")[3] != b.split(".")[3]  # a different wrapped data key
 
     def test_the_ciphertext_names_its_provider_and_key_without_decrypting(self, provider):
-        info = describe_ciphertext(EnvelopeSecretCipher(provider, "totp-secret").encrypt(SECRET))
+        info = describe_ciphertext(EnvelopeSecretCipher(provider, "totp-secret").encrypt(SAMPLE_VALUE))
         assert info == {"scheme": "kms1", "provider": provider.name, "key_ref": provider.current_key_ref()}
 
     def test_a_value_encrypted_for_one_purpose_is_not_opened_for_another(self, provider):
-        sealed = EnvelopeSecretCipher(provider, "totp-secret").encrypt(SECRET)
+        sealed = EnvelopeSecretCipher(provider, "totp-secret").encrypt(SAMPLE_VALUE)
         with pytest.raises(KmsError):
             EnvelopeSecretCipher(provider, "something-else").decrypt(sealed)
 
     @pytest.mark.parametrize("part", [3, 4, 5])
     def test_a_tampered_value_is_refused_and_the_error_carries_nothing_of_it(self, provider, part):
         cipher = EnvelopeSecretCipher(provider, "totp-secret")
-        pieces = cipher.encrypt(SECRET).split(".")
+        pieces = cipher.encrypt(SAMPLE_VALUE).split(".")
         raw = bytearray(kms._unb64(pieces[part]))
         raw[-1] ^= 1
         pieces[part] = kms._b64(bytes(raw))
         with pytest.raises(KmsError) as caught:
             cipher.decrypt(".".join(pieces))
-        assert SECRET not in str(caught.value) and pieces[part] not in str(caught.value)
+        assert SAMPLE_VALUE not in str(caught.value) and pieces[part] not in str(caught.value)
 
     @pytest.mark.parametrize("bad", ["kms1.only.three", "kms1....", "kms1.a.b.c.d.!!!", ""])
     def test_a_malformed_value_is_a_kms_error_not_a_library_error(self, provider, bad):
@@ -110,13 +110,13 @@ class TestLegacyValuesStillOpen:
 
     def test_a_fernet_value_written_before_kms_is_decrypted_and_new_values_are_envelopes(self):
         legacy = FernetSecretCipher([self.KEY])
-        old = legacy.encrypt(SECRET)
+        old = legacy.encrypt(SAMPLE_VALUE)
         cipher = EnvelopeSecretCipher(LocalTestProvider(), "totp-secret", legacy=legacy)
-        assert cipher.decrypt(old) == SECRET
-        assert describe_ciphertext(old) is None and describe_ciphertext(cipher.encrypt(SECRET)) is not None
+        assert cipher.decrypt(old) == SAMPLE_VALUE
+        assert describe_ciphertext(old) is None and describe_ciphertext(cipher.encrypt(SAMPLE_VALUE)) is not None
 
     def test_without_a_legacy_cipher_a_fernet_value_is_refused_not_misread(self):
-        old = FernetSecretCipher([self.KEY]).encrypt(SECRET)
+        old = FernetSecretCipher([self.KEY]).encrypt(SAMPLE_VALUE)
         with pytest.raises(KmsError):
             EnvelopeSecretCipher(LocalTestProvider(), "totp-secret").decrypt(old)
 
@@ -126,18 +126,18 @@ class TestTheUnwrappedKeyCache:
         now = [1000.0]
         provider = _ThirdProvider()
         cipher = EnvelopeSecretCipher(provider, "totp-secret", data_key_cache_seconds=60, clock=lambda: now[0])
-        sealed = cipher.encrypt(SECRET)
+        sealed = cipher.encrypt(SAMPLE_VALUE)
         for _ in range(3):
-            assert cipher.decrypt(sealed) == SECRET
+            assert cipher.decrypt(sealed) == SAMPLE_VALUE
         assert provider.unwraps == 1
         now[0] += 61
-        assert cipher.decrypt(sealed) == SECRET
+        assert cipher.decrypt(sealed) == SAMPLE_VALUE
         assert provider.unwraps == 2
 
     def test_a_zero_ttl_turns_the_cache_off(self):
         provider = _ThirdProvider()
         cipher = EnvelopeSecretCipher(provider, "totp-secret", data_key_cache_seconds=0)
-        sealed = cipher.encrypt(SECRET)
+        sealed = cipher.encrypt(SAMPLE_VALUE)
         cipher.decrypt(sealed), cipher.decrypt(sealed)
         assert provider.unwraps == 2
 
@@ -145,7 +145,7 @@ class TestTheUnwrappedKeyCache:
         provider = _ThirdProvider()
         cipher = EnvelopeSecretCipher(provider, "totp-secret", data_key_cache_seconds=600)
         for _ in range(kms._DATA_KEY_CACHE_ENTRIES + 20):
-            cipher.decrypt(cipher.encrypt(SECRET))
+            cipher.decrypt(cipher.encrypt(SAMPLE_VALUE))
         assert len(cipher._cache) <= kms._DATA_KEY_CACHE_ENTRIES
 
 
@@ -193,10 +193,10 @@ class TestAwsKms:
 
     def test_a_service_error_becomes_a_kms_error_that_carries_the_code_and_never_the_message(self, monkeypatch):
         client, stub = _stubbed(monkeypatch)
-        stub.add_client_error("decrypt", service_error_code="AccessDeniedException", service_message="SECRET-ARN-DETAIL-1234")
+        stub.add_client_error("decrypt", service_error_code="AccessDeniedException", service_message="SAMPLE_VALUE-ARN-DETAIL-1234")
         with stub, pytest.raises(KmsError) as caught:
             AwsKmsProvider(ARN, client=client).decrypt_data_key(b"w", {"purpose": "p"})
-        assert "AccessDeniedException" in str(caught.value) and "SECRET-ARN-DETAIL-1234" not in str(caught.value)
+        assert "AccessDeniedException" in str(caught.value) and "SAMPLE_VALUE-ARN-DETAIL-1234" not in str(caught.value)
 
     def test_the_envelope_cipher_round_trips_through_the_aws_provider(self, monkeypatch):
         client, stub = _stubbed(monkeypatch)
@@ -208,9 +208,9 @@ class TestAwsKms:
         stub.add_response("decrypt", {"Plaintext": b"z" * 32, "KeyId": ARN}, {"CiphertextBlob": b"W", "KeyId": ARN, "EncryptionContext": context})
         with stub:
             cipher = EnvelopeSecretCipher(AwsKmsProvider(ARN, client=client), "totp-secret", data_key_cache_seconds=0)
-            sealed = cipher.encrypt(SECRET)
+            sealed = cipher.encrypt(SAMPLE_VALUE)
             assert describe_ciphertext(sealed) == {"scheme": "kms1", "provider": "aws-kms", "key_ref": ARN}
-            assert cipher.decrypt(sealed) == SECRET
+            assert cipher.decrypt(sealed) == SAMPLE_VALUE
         stub.assert_no_pending_responses()
 
     def _described(self, state="Enabled", usage="ENCRYPT_DECRYPT", spec="SYMMETRIC_DEFAULT"):
@@ -281,7 +281,7 @@ class TestSelectionByConfiguration:
     def test_another_provider_is_one_registration(self, monkeypatch):
         monkeypatch.setitem(kms._REGISTRY, "third", lambda environ: _ThirdProvider())
         chosen = kms.provider_from_environment({kms.PROVIDER_ENV: "third"})
-        assert EnvelopeSecretCipher(chosen, "totp-secret").decrypt(EnvelopeSecretCipher(chosen, "totp-secret").encrypt(SECRET)) == SECRET
+        assert EnvelopeSecretCipher(chosen, "totp-secret").decrypt(EnvelopeSecretCipher(chosen, "totp-secret").encrypt(SAMPLE_VALUE)) == SAMPLE_VALUE
 
     def test_the_cache_ttl_variable_is_validated(self):
         assert kms.data_key_cache_seconds_from_environment({}) == 300.0

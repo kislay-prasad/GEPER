@@ -46,7 +46,7 @@ from clinical.tests.verify_data11_support import (  # noqa: F401  (fixtures and 
 
 BOUND_ROLES = (WEB, WORKER, RETENTION)
 EXPECTED_ORG_TABLES = (
-    56  # MIGRATION 0034 (BE-019) added `idempotency_keys` (55 -> 56); MIGRATIONS 0029-0031 (INDIA COMPLIANCE ENGINEERING) added eleven more (44 -> 55); the register / cutover documents said 40 until MIGRATION 0024 added `staff_invitations` (41), MIGRATION 0026 `genomic_result_documents` (42) and MIGRATION 0027 the two DPDP request tables (44); the census below DERIVES the list and pins the count
+    56  # MIGRATION 0038 (BE-019) added `idempotency_keys` (55 -> 56); MIGRATIONS 0029-0031 (INDIA COMPLIANCE ENGINEERING) added eleven more (44 -> 55); the register / cutover documents said 40 until MIGRATION 0024 added `staff_invitations` (41), MIGRATION 0026 `genomic_result_documents` (42) and MIGRATION 0027 the two DPDP request tables (44); the census below DERIVES the list and pins the count
 )
 
 

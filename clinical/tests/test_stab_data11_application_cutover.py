@@ -1099,7 +1099,7 @@ class TestEveryOrganisationScopedTable:
         # 44 tables - the 3 credential tables closed to both roles (- `staff_invitations` for the worker, which holds no privilege on it: 0024)
         # (`genomic_result_documents`, MIGRATION 0026, and the two DPDP request tables, MIGRATION 0027, are read by both roles)
         # + the 11 India-engineering tables of MIGRATIONS 0029-0031, read by both roles
-        # + MIGRATION 0034 (BE-019): `idempotency_keys`, read by both roles (= 53 / 52)
+        # + MIGRATION 0038 (BE-019): `idempotency_keys`, read by both roles (= 53 / 52)
         assert readable == (53 if role == "web" else 52)
 
     @pytest.mark.parametrize("role", ["web", "worker"])
@@ -1856,7 +1856,7 @@ class TestTheNewRolesHoldWhatTheLegacyRoleHeld:
             if relname in INDIA_ENGINEERING_TABLES and attname is None and privilege in ("SELECT", "INSERT"):
                 continue  # MIGRATIONS 0029-0031: eleven NEW append-only tables: read and insert, never UPDATE or DELETE
             if relname == "idempotency_keys" and attname is None and privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
-                continue  # MIGRATION 0034 (BE-019): a NEW table (not in the snapshot): the bookkeeping for retried writes; row-level security binds it to the organisation
+                continue  # MIGRATION 0038 (BE-019): a NEW table (not in the snapshot): the bookkeeping for retried writes; row-level security binds it to the organisation
             if relname == "patient_logins" and attname is not None and attname != "auth_verified_at" and privilege == "UPDATE":
                 continue  # V1 finding: the column-level replacement for the table-wide UPDATE (the mark is excluded: it IS an extra if present)
             extra.add((relname, attname, privilege))

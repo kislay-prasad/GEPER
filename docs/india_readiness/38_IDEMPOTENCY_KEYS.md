@@ -20,7 +20,7 @@ clinical content. **Not** applied to routes whose responses carry patient data, 
 To add a route: take an `Idempotency-Key` header parameter and wrap the existing call in `idempotency.run(dao, session, route, key, body, lambda: ...)`.
 
 ## How
-`clinical/idempotency.py` (not middleware: the application has none, by rule) and the table `idempotency_keys` (migration 0034, tenant-isolated, rollback included).
+`clinical/idempotency.py` (not middleware: the application has none, by rule) and the table `idempotency_keys` (migration 0038, tenant-isolated, rollback included).
 Only a SHA-256 of the key and of the request is stored. Rows expire after `CLINICAL_IDEMPOTENCY_TTL_SECONDS` (default 86400).
 
 ## Known limit
@@ -28,4 +28,4 @@ A crash after the work but before its result is recorded leaves an unfinished cl
 `CLINICAL_IDEMPOTENCY_STALE_SECONDS` (default 300), then takes it over, so that one rare case can run twice. Closing it fully needs the claim and the work in one transaction, which these routes do not share.
 
 ## Operating note
-Migration 0034 must be run by an operator; rollback `clinical/migrations_rollback/0034_idempotent_writes.rollback.sql` drops the table.
+Migration 0038 must be run by an operator; rollback `clinical/migrations_rollback/0038_idempotent_writes.rollback.sql` drops the table.

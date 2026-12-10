@@ -683,7 +683,7 @@ class TestReadinessCannotReportHealthyForTheWrongGeneration:
         # + MIGRATION 0028's three audit_anchor_* ledger tables, which pg_class lists but clinical_web / clinical_app cannot read (= 51)
         # + MIGRATIONS 0029-0031 (INDIA COMPLIANCE ENGINEERING): four guardian-consent tables, the request-period versions and six breach-ledger tables (= 62)
         # + MIGRATION 0032 (BE-008): the login-throttle counter table `rate_limit_windows`, which no application role may read (= 63)
-        # + MIGRATION 0034 (BE-019): `idempotency_keys`, which clinical_web and clinical_worker can read and write for their own organisation (= 64)
+        # + MIGRATION 0038 (BE-019): `idempotency_keys`, which clinical_web and clinical_worker can read and write for their own organisation (= 64)
         # DATA-11 cutover, MEASURED 2026-11-28: this is the change the docstring above anticipated. The request role holds NO privilege
         # on `sessions`, `patient_sessions` or `totp_backup_codes` (by design), so information_schema hides exactly those three from it and
         # the pg_catalog rule is now LOAD-BEARING: migration 0022's own post-condition used information_schema and made /readyz report

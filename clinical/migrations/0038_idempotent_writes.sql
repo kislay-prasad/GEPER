@@ -1,4 +1,4 @@
--- clinical/migrations/0034_idempotent_writes.sql
+-- clinical/migrations/0038_idempotent_writes.sql
 -- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 -- BE-019: AN `Idempotency-Key` FOR WRITES THAT A CLIENT MAY RETRY. A client that times out and retries a POST can create the thing twice.
 -- With the header, a repeat of the SAME request returns the FIRST result and does nothing more; the same key with a DIFFERENT request is

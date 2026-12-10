@@ -507,7 +507,7 @@ BREACH_WARN_HOURS_ENV = "CLINICAL_BREACH_WARN_HOURS"  # how long before a deadli
 BREACH_WARN_HOURS_DEFAULT = 2
 BREACH_WARN_HOURS_MAX = 168
 BREACH_BUNDLE_VERSION = 1
-# BE-019. Idempotency keys for writes a client may retry (migration 0034). Both periods are application settings, not policy.
+# BE-019. Idempotency keys for writes a client may retry (migration 0038). Both periods are application settings, not policy.
 IDEMPOTENCY_TTL_ENV = "CLINICAL_IDEMPOTENCY_TTL_SECONDS"  # how long a key is remembered; default 24 hours
 IDEMPOTENCY_STALE_ENV = "CLINICAL_IDEMPOTENCY_STALE_SECONDS"  # an unfinished request older than this is treated as abandoned; default 300 s
 IDEMPOTENCY_TTL_DEFAULT = 86400

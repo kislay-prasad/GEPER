@@ -8036,14 +8036,19 @@ class DataAccess:
         resource_type="order",
         resource_id_param="order_id",
         requires_session=True,
+        # The reason's TEXT is not copied into the audit trail (it is free text); only whether one was given.
         details_builder=lambda params, result: {
             "order_id": str(params.get("order_id")),
+            "reason_recorded": bool(str(params.get("reason") or "").strip()),
         },
     )
     @transactional
-    def cancel_order(self, session: Session, order_id: uuid.UUID) -> None:
+    def cancel_order(self, session: Session, order_id: uuid.UUID, reason: Optional[str] = None) -> None:
         """
         Cancel an order.
+
+        `reason`: optional, at most 300 characters, in words fit for the PATIENT to read -- the portal shows it to them,
+        and where there is none it says it does not know why. It is stored with the cancellation and never changed.
 
         Requires the Orderer role (w129 phase B). Withdrawal is the third and
         last of the ordering operations this file defines -- counted by
@@ -8063,11 +8068,15 @@ class DataAccess:
         if order[1] in ("reported", "closed", "cancelled"):
             raise ValueError(f"Cannot cancel order in '{order[1]}' state")
 
+        written = (reason or "").strip() or None
+        if written is not None and len(written) > 300:
+            raise ValueError("The reason must be at most 300 characters")
+
         now = self._clock.now()
         self._execute(
-            "UPDATE orders SET state = %s, cancelled_at = %s WHERE order_id = %s AND org_id = %s "
+            "UPDATE orders SET state = %s, cancelled_at = %s, cancellation_reason = %s WHERE order_id = %s AND org_id = %s "
             "AND state NOT IN ('reported', 'closed', 'cancelled')",
-            ("cancelled", now, order_id, session.org_id),
+            ("cancelled", now, written, order_id, session.org_id),
         )
 
     # ── the test catalogue (stage 2) ─────────────────────────────────────────
@@ -8977,7 +8986,7 @@ class DataAccess:
         rows = self._query(
             "SELECT o.order_id, o.created_at, o.placed_at, o.cancelled_at, "
             "       sm.total, sm.qc_pending, sm.qc_passed, sm.qc_failed, sm.first_received_at, sm.last_qc_at, "
-            "       an.interpretations, an.reports_total, an.reports_signed_off, an.reports_released "
+            "       an.interpretations, an.reports_total, an.reports_signed_off, an.reports_released, o.cancellation_reason "
             "FROM orders o "
             "JOIN patients p ON p.patient_id = o.patient_id AND p.org_id = o.org_id "
             "LEFT JOIN LATERAL ("
@@ -9033,6 +9042,8 @@ class DataAccess:
                     "created_at": r[1],
                     "placed_at": r[2],
                     "cancelled_at": r[3],
+                    # Why the hospital cancelled it, in words it chose for the patient; None when none was recorded.
+                    "cancellation_reason": r[14],
                     "stages": stages,
                     "progress": describe_order_progress(stages),
                     # The two times a patient can be told that are recorded as such: when the first sample arrived and when its last
@@ -11523,6 +11534,369 @@ class DataAccess:
                 org_id,
             ),
         )
+
+    def patient_login_phone(self, patient_login_id: uuid.UUID, org_id: uuid.UUID) -> Optional[str]:
+        """The VERIFIED mobile number of this patient login, or None. Authenticator connection only."""
+        self._require_authenticator("patient_login_phone")
+        row = self._query_one(
+            "SELECT phone FROM patient_logins WHERE patient_login_id = %s AND org_id = %s AND phone_verified_at IS NOT NULL "
+            "AND NOT disabled",
+            (patient_login_id, org_id),
+        )
+        return row[0] if row else None
+
+    @auditable(
+        action="patient_phone_set",
+        resource_type="patient_login",
+        resource_id_from_result=True,
+        requires_session=False,
+        # The number itself is not copied into the audit trail: only that one was set or removed.
+        details_builder=lambda params, result: {
+            "self_service": True,
+            "removed": params.get("phone") is None,
+            "org_id": str(getattr(params.get("patient_session"), "org_id", None)),
+        },
+    )
+    @transactional
+    def set_own_patient_phone(self, patient_session: "PatientSession", phone: Optional[str]) -> uuid.UUID:
+        """
+        Saves (or, with None, removes) the number of the patient the session belongs to. The caller has ALREADY confirmed the
+        number with a code sent to it (`clinical/phone_verify.py`); this method trusts that and checks only the format.
+        """
+        self._require_authenticator("set_own_patient_phone")
+        self._require_patient_session(patient_session)
+        if phone is not None and not re.fullmatch(r"\+[1-9][0-9]{7,14}", phone):
+            raise ValueError("The phone number must be international, like +919876543210.")
+        now = self._clock.now()
+        self._execute(
+            "UPDATE patient_logins SET phone = %s, phone_verified_at = %s, updated_at = %s "
+            "WHERE patient_login_id = %s AND org_id = %s",
+            (phone, now if phone else None, now, patient_session.patient_login_id, patient_session.org_id),
+        )
+        return patient_session.patient_login_id
+
+    @auditable(
+        action="portal_account_read",
+        resource_type="patient_login",
+        requires_session=False,
+        auditable=False,
+        reason="see get_my_patient_record -- the same open ruling covers this method",
+    )
+    @transactional
+    def get_my_account(self, patient_session: "PatientSession") -> dict[str, Any]:
+        """The patient's own sign-in address and the organisation's published contact details."""
+        self._require_patient_session(patient_session)
+        row = self._query_one(
+            "SELECT l.email, l.password_changed_at, o.name, o.phone, o.general_email "
+            "FROM patient_logins l JOIN organisations o ON o.org_id = l.org_id "
+            "WHERE l.patient_login_id = %s AND l.patient_id = %s AND l.org_id = %s",
+            (patient_session.patient_login_id, patient_session.patient_id, patient_session.org_id),
+        )
+        if row is None:
+            raise NotFoundError(PATIENT_NOT_FOUND)
+        return {
+            "email": row[0],
+            "password_changed_at": row[1],
+            "organisation_name": row[2],
+            "organisation_phone": row[3],
+            "organisation_email": row[4],
+        }
+
+    @auditable(
+        action="portal_order_details_read",
+        resource_type="order",
+        requires_session=False,
+        auditable=False,
+        reason="see get_my_patient_record -- the same open ruling covers this method",
+    )
+    @transactional
+    def list_my_test_details(self, patient_session: "PatientSession") -> list[dict[str, Any]]:
+        """
+        The test name of each of the patient's orders and the dates of events the `stages` already report. A date is given only
+        when the corresponding stage has happened; `quality_checked_at` only once no sample of the order is still pending.
+        """
+        self._require_patient_session(patient_session)
+        rows = self._query(
+            "SELECT o.order_id, t.name, sm.received_at, "
+            "       CASE WHEN sm.total > 0 AND sm.pending = 0 THEN sm.checked_at END, an.analysed_at "
+            "FROM orders o "
+            "JOIN patients p ON p.patient_id = o.patient_id AND p.org_id = o.org_id "
+            "JOIN tests t ON t.test_id = o.test_id AND t.org_id = o.org_id "
+            "LEFT JOIN LATERAL ("
+            "    SELECT count(*) AS total, count(*) FILTER (WHERE s.qc_status = 'pending') AS pending, "
+            "           min(s.received_at) AS received_at, max(s.qc_recorded_at) AS checked_at "
+            "      FROM samples s WHERE s.org_id = o.org_id AND s.order_id = o.order_id"
+            ") sm ON TRUE "
+            "LEFT JOIN LATERAL ("
+            "    SELECT min(i.created_at) AS analysed_at "
+            "      FROM samples s2 "
+            "      JOIN sequencing_runs r ON r.org_id = s2.org_id AND r.sample_id = s2.sample_id "
+            "      JOIN vcfs v            ON v.org_id = r.org_id  AND v.sequencing_run_id = r.id "
+            "      JOIN interpretations i ON i.org_id = v.org_id  AND i.vcf_id = v.id "
+            "     WHERE s2.org_id = o.org_id AND s2.order_id = o.order_id"
+            ") an ON TRUE "
+            "WHERE p.patient_id = %s AND p.org_id = %s "
+            "ORDER BY o.created_at",
+            (patient_session.patient_id, patient_session.org_id),
+        )
+        return [
+            {
+                "order_id": r[0],
+                "test_name": r[1],
+                "sample_received_at": r[2],
+                "quality_checked_at": r[3],
+                "analysis_completed_at": r[4],
+            }
+            for r in rows
+        ]
+
+    @auditable(
+        action="portal_consents_read",
+        resource_type="consent",
+        requires_session=False,
+        auditable=False,
+        reason="see get_my_patient_record -- the same open ruling covers this method",
+    )
+    @transactional
+    def list_my_consents(self, patient_session: "PatientSession") -> list[dict[str, Any]]:
+        """The patient's own consent records. Who recorded or withdrew them is not selected. Read only: no patient writer exists."""
+        self._require_patient_session(patient_session)
+        rows = self._query(
+            "SELECT c.scope, c.recorded_at, c.withdrawn_at, c.superseded_by IS NOT NULL "
+            "FROM consents c "
+            "JOIN patients p ON p.patient_id = c.patient_id AND p.org_id = c.org_id "
+            "WHERE p.patient_id = %s AND p.org_id = %s "
+            "ORDER BY c.recorded_at DESC, c.consent_id DESC",
+            (patient_session.patient_id, patient_session.org_id),
+        )
+        return [
+            {
+                "scope": r[0],
+                "recorded_at": r[1],
+                "withdrawn_at": r[2],
+                "status": "withdrawn" if r[2] is not None else "replaced" if r[3] else "active",
+            }
+            for r in rows
+        ]
+
+    def _open_patient_session(
+        self,
+        patient_login_id: uuid.UUID,
+        patient_id: uuid.UUID,
+        org_id: uuid.UUID,
+        ip_address: Optional[str],
+        user_agent: Optional[str],
+        now: _datetime.datetime,
+    ) -> "PatientSession":
+        """Opens the session of a patient who has JUST proved who they are. Its only callers are the two patient sign-ins."""
+        self._execute(
+            "UPDATE patient_logins SET failed_login_attempts = 0, locked_until = NULL, updated_at = %s "
+            "WHERE patient_login_id = %s AND org_id = %s",
+            (now, patient_login_id, org_id),
+        )
+
+        if self._tenant_mode != "legacy":
+            self._execute(
+                "UPDATE patient_logins SET auth_verified_at = now() WHERE patient_login_id = %s AND org_id = %s",
+                (patient_login_id, org_id),
+            )
+            _raw, token_text, minted = self._mint_token_session(
+                "SELECT public.mint_patient_session(%s, %s, %s, %s, %s, %s::inet, %s)",
+                (patient_login_id, org_id),
+                ip_address,
+                user_agent,
+            )
+            return PatientSession(
+                session_id=minted,
+                patient_login_id=patient_login_id,
+                patient_id=patient_id,
+                org_id=org_id,
+                token=token_text,
+            )
+
+        session_id = uuid.uuid4()
+        self._execute(
+            "INSERT INTO patient_sessions (session_id, patient_login_id, patient_id, org_id, created_at, "
+            "                              expires_at, last_activity_at, idle_timeout_minutes, ip_address, "
+            "                              user_agent) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                session_id,
+                patient_login_id,
+                patient_id,
+                org_id,
+                now,
+                now + _datetime.timedelta(hours=SESSION_ABSOLUTE_HOURS),
+                now,
+                SESSION_IDLE_MINUTES,
+                ip_address,
+                user_agent,
+            ),
+        )
+        return PatientSession(
+            session_id=session_id,
+            patient_login_id=patient_login_id,
+            patient_id=patient_id,
+            org_id=org_id,
+        )
+
+    @auditable(
+        action={
+            "success": "patient_login_succeeded",
+            "error": "patient_login_failed",
+            "denied": "patient_login_failed",
+        },
+        resource_type="patient_session",
+        resource_id_from_result=lambda result: result.session_id if result else None,
+        resource_id_transform=session_audit_ref,
+        requires_session=False,
+        details_builder=lambda params, result: {
+            "session_ref": session_audit_ref(result.session_id) if result else None,
+            "patient_login_id": str(result.patient_login_id) if result else None,
+            "verified_by": params.get("provider"),
+        },
+        # DBP-01: NOT atomic, for the same reason as login(): the refusal's audit row must survive the refusal.
+        atomic=False,
+    )
+    @transactional
+    def patient_login_verified_email(
+        self,
+        email: str,
+        provider: str,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> "PatientSession":
+        """
+        Sign in a patient whose address an identity provider has verified (Google or Microsoft).
+
+        THE CALLER MUST HAVE PROVED THE ADDRESS (`clinical.federated_login.verified_email`): no password is checked here.
+        Nothing is created. The session opens only if exactly ONE credential with that address is usable: its own switch
+        and its hospital's are on and it is not locked. None, or accounts in two hospitals, is the generic refusal;
+        nobody is chosen for the person, who can still sign in with their password.
+        """
+        now = self._clock.now()
+        address = email.strip() if isinstance(email, str) else ""
+        if not (0 < len(address) <= 320) or "\x00" in address:
+            raise AuthenticationError()
+        candidates = self._query(
+            "SELECT l.patient_login_id, l.patient_id, l.org_id, l.locked_until, l.disabled, o.status, o.disabled "
+            "FROM patient_logins l JOIN organisations o ON o.org_id = l.org_id "
+            "WHERE lower(btrim(l.email)) = lower(%s) ORDER BY l.org_id, l.patient_login_id LIMIT %s",
+            (address, LOGIN_RESOLUTION_BUDGET + 1),
+        )
+        usable = [
+            c
+            for c in candidates
+            if not c[4] and c[5] == "active" and not c[6] and not (c[3] is not None and c[3] > now)
+        ]
+        if len(usable) != 1 or len(candidates) > LOGIN_RESOLUTION_BUDGET:
+            reason = "ambiguous_identity" if len(usable) > 1 else "no_usable_patient_login"
+            self.log_failed_login(address, None, ip_address, reason=reason)
+            raise AuthenticationError()
+        patient_login_id, patient_id, org_id = usable[0][:3]
+        return self._open_patient_session(patient_login_id, patient_id, org_id, ip_address, user_agent, now)
+
+    @auditable(
+        action="patient_login_succeeded",
+        resource_type="patient_session",
+        requires_session=False,
+        auditable=False,
+        audit_denials_only=True,
+        reason="the success row is written by `patient_login`, which this method always ends in; every failure row is written by `log_failed_login`",
+    )
+    @transactional
+    def patient_login_resolving(
+        self,
+        email: Any,
+        password: Any,
+        org_id: Optional[uuid.UUID] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> "PatientSession":
+        """
+        PATIENT LOGIN WITHOUT KNOWING THE ORGANISATION: the patient mirror of `login_resolving`. The address is matched
+        case-insensitively with surrounding space ignored. Both paths end in `patient_login` with the STORED spelling, so the
+        session is bound to exactly one credential row, its patient and its organisation.
+
+          * with `org_id` (the answer to a choice offered below) the organisation narrows the lookup and `patient_login` decides;
+          * without it the candidates are the credentials with that address, at most `LOGIN_RESOLUTION_BUDGET`, and EXACTLY that many
+            bcrypt verifications are spent whatever the candidates are, so their number is not visible in latency;
+          * every refusal before the password is proven is the one generic `AuthenticationError`;
+          * if the SAME password opens credentials in several active organisations nothing is chosen for the person:
+            `OrganisationChoiceRequiredError` names those organisations. Identities are never merged;
+          * a failed attempt is counted only when no candidate matched, against the candidates whose real hash was compared.
+        """
+        address = email.strip() if isinstance(email, str) else ""
+        if not (0 < len(address) <= 320) or "\x00" in address:
+            address = ""
+        pw = password if isinstance(password, str) else ""
+
+        if org_id is not None:
+            spellings = self._query(
+                "SELECT email FROM patient_logins WHERE org_id = %s AND lower(btrim(email)) = lower(%s) LIMIT 2",
+                (org_id, address),
+            )
+            stored = spellings[0][0] if len(spellings) == 1 else address
+            return self.patient_login(stored, org_id, pw, ip_address, user_agent)
+
+        now = self._clock.now()
+        candidates: List[tuple] = []
+        if address:
+            candidates = self._query(
+                "SELECT l.patient_login_id, l.org_id, l.password_hash, l.failed_login_attempts, l.locked_until, l.disabled, "
+                "       l.email, o.name, o.status, o.disabled "
+                "FROM patient_logins l JOIN organisations o ON o.org_id = l.org_id "
+                "WHERE lower(btrim(l.email)) = lower(%s) ORDER BY l.org_id, l.patient_login_id LIMIT %s",
+                (address, LOGIN_RESOLUTION_BUDGET + 1),
+            )
+        if len(candidates) > LOGIN_RESOLUTION_BUDGET:
+            for _slot in range(LOGIN_RESOLUTION_BUDGET):
+                self._equalise_password_work(pw)
+            self.log_failed_login(address, None, ip_address, reason="organisation_required")
+            raise AuthenticationError()
+
+        verdicts: List[Optional[bool]] = []
+        for slot in range(LOGIN_RESOLUTION_BUDGET):
+            c = candidates[slot] if slot < len(candidates) else None
+            if c is None or (c[4] is not None and c[4] > now) or c[8] != "active" or c[9]:
+                self._equalise_password_work(pw)
+                verdicts.append(None)
+            else:
+                verdicts.append(bool(self._hasher.verify(pw, c[2])))
+
+        matched = [c for c, v in zip(candidates, verdicts) if v]
+        if not matched:
+            if not candidates:
+                self.log_failed_login(address, None, ip_address, reason="unknown_patient_login")
+            for c, verdict in zip(candidates, verdicts):
+                if verdict is None:
+                    locked = c[4] is not None and c[4] > now
+                    self.log_failed_login(address, c[1], ip_address, reason="locked_out" if locked else "organisation_disabled")
+                else:
+                    self._register_failed_patient_attempt(c[0], c[1], c[3], now)
+                    self.log_failed_login(address, c[1], ip_address, reason="invalid_password")
+            raise AuthenticationError()
+
+        eligible = []
+        for c in matched:
+            if c[5]:  # `disabled` is only consulted after the password was proven
+                self.log_failed_login(address, c[1], ip_address, reason="patient_login_disabled")
+            else:
+                eligible.append(c)
+        if not eligible:
+            raise AuthenticationError()
+        if len(eligible) > 1:
+            same_organisation = len({c[1] for c in eligible}) != len(eligible)
+            self.log_failed_login(
+                address, None, ip_address, reason="ambiguous_identity" if same_organisation else "organisation_choice_required"
+            )
+            self.__connection.commit()  # the row above must survive the refusal
+            if same_organisation:
+                # two credentials of ONE organisation (spellings differing only in case, same password): no choice the person
+                # could make would separate them, so nobody is signed in and staff must correct the records
+                raise AuthenticationError()
+            raise OrganisationChoiceRequiredError([{"org_id": c[1], "name": c[7]} for c in eligible])
+        return self.patient_login(eligible[0][6], eligible[0][1], pw, ip_address, user_agent)
 
     @auditable(
         action="patient_session_validated",

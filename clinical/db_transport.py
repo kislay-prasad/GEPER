@@ -22,6 +22,8 @@ import os
 import sys
 from typing import Mapping, Optional, Tuple
 
+from clinical import secret_files
+
 POLICY_ENV = "CLINICAL_DB_TLS"
 OFF_VALUE = "off"
 # The tenant service's DSNs. The platform service passes ITS DSN variable's name in (from `tenancy`), because the tenant app must never read the platform
@@ -73,7 +75,11 @@ def configuration_problems(environ: Optional[Mapping[str, str]] = None, variable
         return ()
     problems = []
     for name in variables:
-        value = str(env.get(name, "")).strip()
+        try:
+            value = str(secret_files.read(name, env) or "").strip()  # BE-015: a DSN may be in a mounted file, not in the environment
+        except secret_files.SecretFileError as exc:
+            problems.append(f"{name} cannot be read: {exc}")
+            continue
         if not value:
             continue
         problem = dsn_problem(value)

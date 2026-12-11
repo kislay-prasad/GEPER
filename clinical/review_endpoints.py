@@ -975,6 +975,7 @@ def final_report_renderer_status(
     responses={
         **_COMMON,
         400: {"model": ErrorResponse, "description": "Not approved, retracted, or its seal no longer verifies"},
+        409: {"model": CodedErrorResponse, "description": "The signing clinician's printed identity is incomplete (code signing_identity_incomplete)"},
         502: {"model": CodedErrorResponse, "description": "The renderer failed (code final_report_render_failed)"},
         503: {"model": CodedErrorResponse, "description": "No renderer here (code final_report_renderer_unavailable)"},
     },
@@ -996,6 +997,13 @@ def finalise_report(
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={"detail": str(exc), "code": "final_report_renderer_unavailable"},
+        )
+    except IncompleteClinicianIdentityError as exc:
+        # R10: the signing clinician's name, registration number and hospital must all be on file before a report is rendered. This is a
+        # condition the caller can put right (an Administrator sets the identity), not a server fault: a coded 409, never a bare 500.
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={"detail": str(exc), "code": "signing_identity_incomplete"},
         )
     except FinalReportRenderFailed as exc:
         return JSONResponse(

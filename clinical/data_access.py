@@ -17602,7 +17602,9 @@ class DataAccess:
             get_retracted_final_report_for_audit (RPT-13: the audit-only
             reader serves ONLY a retracted report's original bytes) and
             get_report_render_gate (India readiness: the gate that decides
-            whether a report may be shown to a patient or a clinician).
+            whether a report may be shown to a patient or a clinician) and
+            seal_patient_summary (option B1: no patient summary is sealed for
+            a report that has been retracted).
           - `_read_retracted`, which runs its own SELECT on purpose: it must see
             MORE THAN ONE row in order to refuse a report carrying two
             retractions, and `_query_one` here would hide the second.

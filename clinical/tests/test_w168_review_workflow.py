@@ -695,6 +695,8 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
         # and declared (POST).
         "/review/data-principal-request-periods": (("GET",), ("PUT",)),
         "/review/breach-incidents": (("GET",), ("POST",)),
+        # Migration 0040 (option B1): preview/read (GET) and seal (POST) of a report's plain-language patient summary.
+        "/review/reports/{report_id}/patient-summary": (("GET",), ("POST",)),
     }
 
     def test_each_is_served_once_with_the_declared_method_and_the_staff_dependency(self):
@@ -731,8 +733,8 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
             )
         ]
         assert (
-            len(handlers) == 50
-        )  # 50: 48 + the two BE-011 read routes (due-soon, evidence-bundle); five writes and the three reads, plus the overnight-sprint routes (RPT-06/21/11/01, RPT-04, RPT-01) and RPT-13's audit read, plus the report-render gate and the three DPDP Data Principal request routes (migration 0027)
+            len(handlers) == 52
+        )  # 52: 50 + the two option-B1 patient-summary routes (migration 0040: preview, seal); 50: 48 + the two BE-011 read routes (due-soon, evidence-bundle); five writes and the three reads, plus the overnight-sprint routes (RPT-06/21/11/01, RPT-04, RPT-01) and RPT-13's audit read, plus the report-render gate and the three DPDP Data Principal request routes (migration 0027)
         for handler in handlers:
             calls = [
                 n

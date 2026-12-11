@@ -406,6 +406,8 @@ EXPECTED_HELPER_CALLERS = {
     "get_retracted_final_report_for_audit",
     # India readiness (report-render gate): the gate that decides whether a report may be shown to a patient or a clinician composes retraction here.
     "get_report_render_gate",
+    # Migration 0040 (option B1): no patient summary is sealed for a retracted report.
+    "seal_patient_summary",
 }
 
 

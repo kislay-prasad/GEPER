@@ -59,6 +59,7 @@ BUSINESS_UNIQUE = frozenset(
         ("organisations", "organisations_platform_name_unique"),
         ("patient_logins", "patient_logins_one_per_patient"),
         ("patient_logins", "patient_logins_org_email_unique"),
+        ("patient_report_summaries", "patient_report_summaries_one_per_report"),  # migration 0040: one sealed patient summary per report
         ("patient_sessions", "patient_sessions_token_hash"),
         ("platform_operators", "platform_operators_email_unique"),
         ("platform_sessions", "platform_sessions_token_hash_unique"),

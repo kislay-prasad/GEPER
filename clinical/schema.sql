@@ -7832,6 +7832,35 @@ CREATE POLICY tenant_bound ON idempotency_keys FOR ALL TO clinical_web, clinical
 CREATE POLICY auth_all ON idempotency_keys FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
 CREATE POLICY tenant_bound_retention ON idempotency_keys FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
 
+-- ── from 0039_order_cancellation_requests.sql ──
+-- clinical/migrations/0039_order_cancellation_requests.sql
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- A PATIENT CAN ASK FOR A TEST ORDER TO BE CANCELLED, AND STAFF DECIDE. The request is one more kind of Data Principal request (migration
+-- 0027): the same record, the same acknowledged / resolved / rejected history, the same published response period. It adds one kind,
+-- `order_cancellation`, and one nullable column, `order_id`, that names the order the patient is asking about. Submitting a request cancels
+-- nothing: a member of staff reviews it and, if they agree, cancels the order through the existing staff route and then resolves the request.
+-- ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+-- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('data_principal_requests') AND attname = 'order_id' AND NOT attisdropped)
+-- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'data_principal_requests_order_matches_kind')
+
+ALTER TABLE data_principal_requests ADD COLUMN order_id UUID;
+
+ALTER TABLE data_principal_requests DROP CONSTRAINT data_principal_requests_kind_check;
+ALTER TABLE data_principal_requests ADD CONSTRAINT data_principal_requests_kind_check
+    CHECK (kind IN ('grievance', 'access', 'correction', 'erasure', 'consent_withdrawal', 'nomination', 'other', 'order_cancellation'));
+
+-- an order cancellation names its order; no other kind does
+ALTER TABLE data_principal_requests ADD CONSTRAINT data_principal_requests_order_matches_kind
+    CHECK ((kind = 'order_cancellation') = (order_id IS NOT NULL));
+ALTER TABLE data_principal_requests ADD CONSTRAINT data_principal_requests_order_fk
+    FOREIGN KEY (org_id, order_id) REFERENCES orders (org_id, order_id);
+CREATE INDEX data_principal_requests_by_order ON data_principal_requests (org_id, order_id) WHERE order_id IS NOT NULL;
+
+ALTER TABLE data_principal_request_period_versions DROP CONSTRAINT data_principal_request_period_versions_kind_check;
+ALTER TABLE data_principal_request_period_versions ADD CONSTRAINT data_principal_request_period_versions_kind_check
+    CHECK (kind IN ('grievance', 'access', 'correction', 'erasure', 'consent_withdrawal', 'nomination', 'other', 'order_cancellation'));
+
 -- ─── schema_migrations ───────────────────────────────────────────────────────
 --
 -- THE ONE OBJECT THIS FILE GAINS FOR THE MIGRATION MECHANISM (w126m), and the
@@ -7923,4 +7952,5 @@ INSERT INTO schema_migrations (version, name, checksum) VALUES
     (35, 'sample_qc_failure_is_final', '9d7e775d4c976709ff55842388c331808ce0be61ba78874030e091ede725346c'),
     (36, 'patient_duplicate_decisions', '58ba728f8edecb45dd0a0d394eda5e67ac36a1ea6340f74dd1d05f6712aafacc'),
     (37, 'organisation_timezone', '240529789f179f1b665ff17246621a21778ab1c791712aac370697fca7b0c122'),
-    (38, 'idempotent_writes', 'bdd90dbd2a5a2b983bebf3fda58f5d7bc58cecbfec9fbd3da7ad46a1271de14a');
+    (38, 'idempotent_writes', 'bdd90dbd2a5a2b983bebf3fda58f5d7bc58cecbfec9fbd3da7ad46a1271de14a'),
+    (39, 'order_cancellation_requests', '0aac9db02475f6d284af7f81f64d329cb77a3da88cdf120cbdfc8f5697bfd5ee');

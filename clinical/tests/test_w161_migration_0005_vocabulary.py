@@ -362,7 +362,7 @@ class TestTheMigrationIsOnDiskAndNothingFrozenMoved:
         # capped at 90 days, the other kinds are not). It is admitted explicitly and fenced as narrowly as the others: exactly one DROP, of exactly
         # that constraint, re-added in the same migration as `data_principal_requests_due_window` (checked below), never a table, column,
         # index or function.
-        assert dropping == {VOCABULARY_VERSION, 20, 23, 30}, dropping
+        assert dropping == {VOCABULARY_VERSION, 20, 23, 30, 39}, dropping
         body_0030 = "\n".join(
             line
             for line in next(m for m in migrate.discover() if m.version == 30).sql.splitlines()

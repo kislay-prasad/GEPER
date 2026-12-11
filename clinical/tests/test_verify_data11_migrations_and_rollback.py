@@ -134,7 +134,7 @@ def _columns_now(conn):
 class TestFreshApplyEqualsSchemaSql:
     def test_every_migration_has_its_checksum_stamped_in_schema_sql_and_a_rollback_from_0014(self):
         migrations = migrate.discover()
-        assert [m.version for m in migrations] == list(range(1, 39))  # 0033: BE-011 incident fields; 0032: BE-008 shared rate limits; 0028: audit-log anchoring (QA-FINDING-003); 0029-0031: INDIA COMPLIANCE ENGINEERING (guardian consent, request periods, breach ledger); 0025: ONB-41 + ONB-51 (24 -> 25); 0026: genomic result documents (26); 0027: DPDP Data Principal requests (27); 0034-0037 (QA-OBS-004 client context, QA-BUG-010 failed QC final, QA-BUG-002 duplicate decisions, India DOB timezone) follow 0033; 0038 (BE-019 idempotency keys) follows 0037
+        assert [m.version for m in migrations] == list(range(1, 40))  # 0033: BE-011 incident fields; 0032: BE-008 shared rate limits; 0028: audit-log anchoring (QA-FINDING-003); 0029-0031: INDIA COMPLIANCE ENGINEERING (guardian consent, request periods, breach ledger); 0025: ONB-41 + ONB-51 (24 -> 25); 0026: genomic result documents (26); 0027: DPDP Data Principal requests (27); 0034-0037 (QA-OBS-004 client context, QA-BUG-010 failed QC final, QA-BUG-002 duplicate decisions, India DOB timezone) follow 0033; 0038 (BE-019 idempotency keys) follows 0037; 0039 (patient order-cancellation requests) follows 0038
         schema = re.sub(
             r"\s+", " ", (ROOT / "clinical" / "schema.sql").read_text(encoding="utf-8")
         )  # the stamp block is column-aligned
@@ -160,12 +160,12 @@ class TestFreshApplyEqualsSchemaSql:
         with scratch_database("v1_fresh") as dsn, connect(dsn) as c:
             applied = migrate.migrate(c)
             c.commit()
-            assert applied == tuple(range(1, 39)), applied  # 0038 (BE-019 idempotency keys) follows 0037
+            assert applied == tuple(range(1, 40)), applied  # 0038 (BE-019 idempotency keys) follows 0037; 0039 (patient order-cancellation requests) follows 0038
             snap_migrated = catalogue_snapshot(c)
             hist_migrated = history(c)
             differences = diff(snap_schema, snap_migrated)
             assert differences == {}, differences
-            assert hist_schema == hist_migrated and len(hist_migrated) == 38  # 0038 (BE-019 idempotency keys) follows 0037
+            assert hist_schema == hist_migrated and len(hist_migrated) == 39  # 0038 (BE-019 idempotency keys) follows 0037; 0039 (patient order-cancellation requests) follows 0038
             assert [(v, n, ck) for v, n, ck in hist_migrated] == [
                 (m.version, m.name, m.checksum) for m in migrate.discover()
             ]

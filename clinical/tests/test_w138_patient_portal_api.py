@@ -997,6 +997,9 @@ class TestThePatientSurfaceIsSixRoutesAndAcceptsNoPatientIdentifier:
             # which the row above asserts.
             "/portal/me/reports",
             "/portal/me/reports/{report_id}",
+            # Migration 0039. The patient asks for ONE of their own orders to be cancelled. `order_id` is a RESOURCE identifier bound to the
+            # session's patient and organisation (isolation rows: test_order_cancellation_requests.py); no patient identifier in any channel.
+            "/portal/me/tests/{order_id}/cancellation-requests",
             # w136. The report SERIES. No identifier in any channel, and no
             # classification in the body -- it is deliberately not the held
             # `/patients/{patient_id}/variant-trends`, which the row above

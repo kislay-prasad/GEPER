@@ -1277,7 +1277,14 @@ class TestNoPublicPatientSelfRegistration:
         # DPDP (migration 0027): `/portal/me/requests` is the fourth. It is NOT a registration route either: it needs a live patient session, takes no
         # patient identifier (the patient comes from the session), and writes only a request record about that patient's own data (a grievance, a
         # correction or erasure request, ...). It creates no credential and no patient.
-        assert portal_writes == ["/portal/login", "/portal/logout", "/portal/me/requests", "/portal/password"], portal_writes
+        # Migration 0039: asking for an own order to be cancelled needs a live patient session and is not a registration route either.
+        assert portal_writes == [
+            "/portal/login",
+            "/portal/logout",
+            "/portal/me/requests",
+            "/portal/me/tests/{order_id}/cancellation-requests",
+            "/portal/password",
+        ], portal_writes
 
 
 # ═══════════════════════════════════════════════════════════════════════════

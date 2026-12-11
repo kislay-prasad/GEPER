@@ -370,7 +370,13 @@ class TestData16NoPortalRouteCanEmitAWithdrawnReportOrAnArtefact:
         every = set().union(*serving.values())
         # `/portal/me/request-timelines` publishes the organisation's per-type deadlines for patient requests: policy text, no report and no
         # patient record (its own file, test_india_request_deadlines.py, proves it is served only to a patient session).
-        assert every <= self.ROUTES | {"/portal/password", "/portal/me/request-timelines"}, (
+        # `/portal/me/tests/{order_id}/cancellation-requests` (migration 0039) records the patient's request to cancel one of their own orders: it
+        # returns the request record, never a report or an artefact (its own file, test_order_cancellation_requests.py, proves the isolation).
+        assert every <= self.ROUTES | {
+            "/portal/password",
+            "/portal/me/request-timelines",
+            "/portal/me/tests/{order_id}/cancellation-requests",
+        }, (
             f"a patient route this file does not cover: {sorted(every - self.ROUTES)}"
         )
         # the artefact routes are staff routes: none of them is in the patient set

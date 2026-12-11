@@ -467,7 +467,10 @@ def _portal_read_details(surface: str):
     return build
 
 # ── INDIA-READINESS / DPDP: Data Principal requests (migration 0027) ──
-DATA_PRINCIPAL_REQUEST_KINDS = ("grievance", "access", "correction", "erasure", "consent_withdrawal", "nomination", "other")
+DATA_PRINCIPAL_REQUEST_KINDS = ("grievance", "access", "correction", "erasure", "consent_withdrawal", "nomination", "other", "order_cancellation")
+# Migration 0039: `order_cancellation` is a request about ONE order and is recorded only through its own act (it names the order), never by the
+# generic submit with a free-text kind. Asking cancels nothing: staff review it, cancel the order through the staff route, and then resolve it.
+DATA_PRINCIPAL_ORDER_KIND = "order_cancellation"
 DATA_PRINCIPAL_REQUEST_EVENTS = ("acknowledged", "resolved", "rejected")
 # DPDP Rules 2025, Rule 14(3): a GRIEVANCE is answered "within a reasonable period ... not exceeding ninety days". That is the only numeric
 # period the Rules were found to give (docs/india_readiness/20). It is a CEILING for grievances, enforced by the database, not a default for
@@ -484,6 +487,7 @@ DATA_PRINCIPAL_REQUEST_DEFAULT_DAYS = {
     "consent_withdrawal": 30,
     "nomination": 30,
     "other": 30,
+    "order_cancellation": 30,  # an engineering default, not a statutory period; the organisation sets its own (migration 0030)
 }
 DATA_PRINCIPAL_REQUEST_MAX_NON_STATUTORY_DAYS = 365
 DATA_PRINCIPAL_REQUEST_TEXT_MAX = 4000
@@ -575,9 +579,10 @@ class DataPrincipalRequestError(ValueError):
     """A data-principal request act was refused (closed already, acknowledged already, or too many open requests)."""
 
 
-def _validate_dpr(kind: Any, details: Any) -> tuple[str, str]:
-    if kind not in DATA_PRINCIPAL_REQUEST_KINDS:
-        raise ValueError(f"kind must be one of {', '.join(DATA_PRINCIPAL_REQUEST_KINDS)}")
+def _validate_dpr(kind: Any, details: Any, *, order_request: bool = False) -> tuple[str, str]:
+    if kind not in DATA_PRINCIPAL_REQUEST_KINDS or (kind == DATA_PRINCIPAL_ORDER_KIND and not order_request):
+        allowed = [k for k in DATA_PRINCIPAL_REQUEST_KINDS if k != DATA_PRINCIPAL_ORDER_KIND]
+        raise ValueError(f"kind must be one of {', '.join(allowed)}")
     if not isinstance(details, str) or not details.strip():
         raise ValueError("Please describe the request.")
     details = details.strip()
@@ -8834,6 +8839,54 @@ class DataAccess:
         return self._insert_dpr(patient_session.org_id, patient_session.patient_id, kind, details, "portal", None)
 
     @auditable(
+        action="portal_order_cancellation_requested",
+        resource_type="data_principal_request",
+        requires_session=False,
+        resource_id_from_result=lambda result: str(result["request_id"]) if isinstance(result, dict) else None,
+        details_builder=lambda params, result: {
+            "surface": "order_cancellation_request",
+            "actor": f"patient_login:{getattr(params.get('patient_session'), 'patient_login_id', None)}",
+            "patient_id": str(getattr(params.get("patient_session"), "patient_id", None)),
+            "order_id": str(params.get("order_id")),
+            "correlation_id": params.get("correlation_id"),
+        },
+    )
+    @transactional
+    def submit_my_order_cancellation_request(
+        self, patient_session: "PatientSession", order_id: uuid.UUID, reason: Optional[str] = None, correlation_id: Optional[str] = None
+    ) -> dict[str, Any]:
+        """The authenticated patient asks for ONE of their own orders to be cancelled. Cancels NOTHING: it records a request that staff
+        review (acknowledge, then cancel the order and resolve, or reject with a reason). The order is looked up through the patient's own
+        id and organisation, so an unknown order and another patient's order are the same NotFoundError. One open request per order. The
+        reason is optional free text, stored in the request and never copied into the audit log."""
+        self._require_patient_session(patient_session)
+        order = self._query_one(
+            "SELECT o.cancelled_at FROM orders o WHERE o.org_id = %s AND o.order_id = %s AND o.patient_id = %s",
+            (patient_session.org_id, order_id, patient_session.patient_id),
+        )
+        if order is None:
+            raise NotFoundError("order not found")
+        if order[0] is not None:
+            raise DataPrincipalRequestError("This order has already been cancelled.")
+        text = (reason or "").strip() or "The patient asks for this order to be cancelled."
+        _, text = _validate_dpr(DATA_PRINCIPAL_ORDER_KIND, text, order_request=True)
+        self._guardian_gate(patient_session.org_id, patient_session.patient_id, None, self._clock.now())
+        self._query_one(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"dpr-order:{patient_session.org_id}:{order_id}",)
+        )
+        already = self._query_one(
+            "SELECT 1 FROM data_principal_requests q WHERE q.org_id = %s AND q.order_id = %s AND q.kind = %s AND NOT EXISTS ("
+            " SELECT 1 FROM data_principal_request_events e WHERE e.org_id = q.org_id AND e.request_id = q.request_id"
+            " AND e.event IN ('resolved', 'rejected'))",
+            (patient_session.org_id, order_id, DATA_PRINCIPAL_ORDER_KIND),
+        )
+        if already is not None:
+            raise DataPrincipalRequestError("A request to cancel this order is already open.")
+        return self._insert_dpr(
+            patient_session.org_id, patient_session.patient_id, DATA_PRINCIPAL_ORDER_KIND, text, "portal", None, order_id
+        )
+
+    @auditable(
         action="portal_data_principal_requests_read",
         resource_type="patient",
         requires_session=False,
@@ -8847,7 +8900,7 @@ class DataAccess:
         """The authenticated patient's own requests with their status and history. Staff identities are not shown to the patient."""
         self._require_patient_session(patient_session)
         rows = self._query(
-            "SELECT request_id, patient_id, kind, channel, details, submitted_at, submitted_by_user, due_by "
+            "SELECT request_id, patient_id, kind, channel, details, submitted_at, submitted_by_user, due_by, order_id "
             "FROM data_principal_requests WHERE org_id = %s AND patient_id = %s ORDER BY submitted_at, request_id",
             (patient_session.org_id, patient_session.patient_id),
         )
@@ -20149,7 +20202,14 @@ class DataAccess:
         return [{"patient_id": r[0], "basis": r[1]} for r in rows]
 
     def _insert_dpr(
-        self, org_id: uuid.UUID, patient_id: uuid.UUID, kind: str, details: str, channel: str, user_id: Optional[uuid.UUID]
+        self,
+        org_id: uuid.UUID,
+        patient_id: uuid.UUID,
+        kind: str,
+        details: str,
+        channel: str,
+        user_id: Optional[uuid.UUID],
+        order_id: Optional[uuid.UUID] = None,
     ) -> dict[str, Any]:
         found = self._query_one("SELECT 1 FROM patients WHERE org_id = %s AND patient_id = %s", (org_id, patient_id))
         if found is None:
@@ -20159,17 +20219,17 @@ class DataAccess:
         due_by = now + _datetime.timedelta(days=self._request_periods(org_id)[kind]["due_days"])
         self._execute(
             "INSERT INTO data_principal_requests (org_id, request_id, patient_id, kind, channel, details, submitted_at, "
-            "submitted_by_user, due_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (org_id, request_id, patient_id, kind, channel, details, now, user_id, due_by),
+            "submitted_by_user, due_by, order_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (org_id, request_id, patient_id, kind, channel, details, now, user_id, due_by, order_id),
         )
         return {"request_id": request_id, "patient_id": patient_id, "kind": kind, "channel": channel, "submitted_at": now,
-                "due_by": due_by, "status": "submitted"}
+                "due_by": due_by, "status": "submitted", "order_id": order_id}
 
     def _dpr_rows(
         self, org_id: uuid.UUID, patient_id: Optional[uuid.UUID], request_id: Optional[uuid.UUID]
     ) -> list[dict[str, Any]]:
         rows = self._query(
-            "SELECT request_id, patient_id, kind, channel, details, submitted_at, submitted_by_user, due_by "
+            "SELECT request_id, patient_id, kind, channel, details, submitted_at, submitted_by_user, due_by, order_id "
             "FROM data_principal_requests WHERE org_id = %s AND (%s::uuid IS NULL OR patient_id = %s) "
             "AND (%s::uuid IS NULL OR request_id = %s) ORDER BY submitted_at, request_id",
             (org_id, patient_id, patient_id, request_id, request_id),
@@ -20205,6 +20265,7 @@ class DataAccess:
                     "submitted_at": r[5],
                     "submitted_by_user": r[6],
                     "due_by": r[7],
+                    "order_id": r[8],
                     "status": status,
                     "overdue": status in ("submitted", "acknowledged") and now > r[7],
                     "events": evs,
@@ -20724,6 +20785,16 @@ class DataAccess:
             raise DataPrincipalRequestError(f"The request is already closed ({status}).")
         if event == "acknowledged" and status == "acknowledged":
             raise DataPrincipalRequestError("The request has already been acknowledged.")
+        if event == "resolved" and current[0]["kind"] == DATA_PRINCIPAL_ORDER_KIND:
+            # Resolving says the patient's ask was carried out. For an order cancellation that is true only once the order IS cancelled
+            # (through the staff route); otherwise the patient would be told it was done while the order was still going ahead.
+            cancelled = self._query_one(
+                "SELECT cancelled_at FROM orders WHERE org_id = %s AND order_id = %s", (session.org_id, current[0]["order_id"])
+            )
+            if cancelled is None or cancelled[0] is None:
+                raise DataPrincipalRequestError(
+                    "The order has not been cancelled. Cancel the order first, or reject the request with a note giving the reason."
+                )
         self._execute(
             "INSERT INTO data_principal_request_events (org_id, event_id, request_id, event, actor_id, recorded_at, note) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s)",

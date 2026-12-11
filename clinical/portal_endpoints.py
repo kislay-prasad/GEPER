@@ -274,6 +274,13 @@ class PortalStage(BaseModel):
     state: str
 
 
+class PortalProgress(BaseModel):
+    current_stage: str
+    situation: str
+    message: str
+    attention: str
+
+
 class PortalOrderItem(BaseModel):
     """
     One of the patient's test orders.
@@ -302,6 +309,12 @@ class PortalOrderItem(BaseModel):
     placed_at: Optional[str] = None
     cancelled_at: Optional[str] = None
     stages: List[PortalStage] = []
+    # Where the order is, in plain words, derived from `stages` alone (`describe_order_progress`): the stage it is waiting at, which fixed
+    # sentence applies, the sentence, and whether it has stopped for a reason the patient must be told about. No record's free text is in it.
+    progress: Optional[PortalProgress] = None
+    # The two milestone times that are recorded as such (None until they exist): the first sample's arrival and the last QC verdict.
+    sample_received_at: Optional[str] = None
+    qc_recorded_at: Optional[str] = None
 
 
 class PortalReportItem(BaseModel):
@@ -557,6 +570,9 @@ def list_my_tests(
             # derivation here would be a second answer to maintain, and the two
             # would disagree the first time one of them was edited.
             stages=[PortalStage(stage=s["stage"], state=s["state"]) for s in o["stages"]],
+            progress=PortalProgress(**o["progress"]),
+            sample_received_at=o["sample_received_at"].isoformat() if o["sample_received_at"] else None,
+            qc_recorded_at=o["qc_recorded_at"].isoformat() if o["qc_recorded_at"] else None,
         )
         for o in orders
     ]

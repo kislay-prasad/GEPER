@@ -11535,6 +11535,14 @@ class DataAccess:
             ),
         )
 
+    @auditable(
+        action="patient_login_phone_read",
+        resource_type="patient_login",
+        requires_session=False,
+        auditable=False,
+        reason="the sign-in step reads the patient's own verified number on the authenticator connection, before any session exists; "
+        "the sign-in itself is audited by patient_login_resolving, and setting or removing the number is audited by set_own_patient_phone",
+    )
     def patient_login_phone(self, patient_login_id: uuid.UUID, org_id: uuid.UUID) -> Optional[str]:
         """The VERIFIED mobile number of this patient login, or None. Authenticator connection only."""
         self._require_authenticator("patient_login_phone")
@@ -11579,8 +11587,8 @@ class DataAccess:
         action="portal_account_read",
         resource_type="patient_login",
         requires_session=False,
-        auditable=False,
-        reason="see get_my_patient_record -- the same open ruling covers this method",
+        resource_id_from_result=lambda result: None,
+        details_builder=_portal_read_details("account"),
     )
     @transactional
     def get_my_account(self, patient_session: "PatientSession") -> dict[str, Any]:
@@ -11606,8 +11614,8 @@ class DataAccess:
         action="portal_order_details_read",
         resource_type="order",
         requires_session=False,
-        auditable=False,
-        reason="see get_my_patient_record -- the same open ruling covers this method",
+        resource_id_from_result=lambda result: None,
+        details_builder=_portal_read_details("test_details"),
     )
     @transactional
     def list_my_test_details(self, patient_session: "PatientSession") -> list[dict[str, Any]]:
@@ -11654,8 +11662,8 @@ class DataAccess:
         action="portal_consents_read",
         resource_type="consent",
         requires_session=False,
-        auditable=False,
-        reason="see get_my_patient_record -- the same open ruling covers this method",
+        resource_id_from_result=lambda result: None,
+        details_builder=_portal_read_details("consents"),
     )
     @transactional
     def list_my_consents(self, patient_session: "PatientSession") -> list[dict[str, Any]]:

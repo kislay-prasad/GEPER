@@ -689,7 +689,7 @@ class TestTheWrongSourceProducesNothing:
         # apart.
         order = response.json()[0]
         assert set(order) == {
-            "order_id", "created_at", "placed_at", "cancelled_at", "stages",
+            "order_id", "created_at", "placed_at", "cancelled_at", "cancellation_reason", "stages",
             "progress", "sample_received_at", "qc_recorded_at",
         }, order
 

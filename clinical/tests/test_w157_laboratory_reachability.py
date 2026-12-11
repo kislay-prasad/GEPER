@@ -1795,7 +1795,8 @@ class TestTheRouteCensusGrewByExactlyTwo:
         # 140: 118 + 22 for INDIA COMPLIANCE ENGINEERING (declared by name in test_w132_structural_guards.py::TestTheRouteCensus).
         # 148: 147 + 1 for migration 0039 (the patient asks for one of their own orders to be cancelled).
         # 151: 148 + 3 for migration 0040 (the sealed patient summary: one portal GET, and a staff GET and POST on `review_endpoints.py`).
-        assert len(served_routes(app)) == 151, served_routes(app)
+        # 163: 151 + 12 for the patient portal port (account, test-details, consents; the sign-in code GET and POST; the outside sign-in providers, start and callback; the phone routes).
+        assert len(served_routes(app)) == 163, served_routes(app)
         sites = {path for path, _ in _call_sites("_release_report")}
         assert sites & modules == set(), sites
         # The needle's single origin, proved rather than asserted.

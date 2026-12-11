@@ -51,6 +51,12 @@ EXEMPT = {
     "/clinic/tests": "the organisation's test CATALOGUE: no patient and no person",
     "/admin/organisation/retention-policy": "the organisation's retention SETTINGS; no patient and no person",
     "/review/final-report/renderer-status": "whether the PDF renderer is installed; a service capability, no data",
+    # the patient portal port: the sign-in steps that come BEFORE a session exists have no organisation to write a row in; each answers by a signed cookie
+    "/portal/login/code": "whether a sign-in code is waiting, by the signed challenge cookie; no patient data",
+    "/portal/oauth/providers": "which outside sign-ins the deployment offers; no data",
+    "/portal/oauth/{provider}/start": "redirect to the outside provider; no data, no session yet",
+    "/portal/oauth/{provider}/callback": "the way back from the outside provider; its sign-in outcome is recorded by the login itself",
+    "/portal/phone": "the patient's own sign-in phone state: a masked hint and whether a code is waiting; no report and no other person",
 }
 QUERY = {"/exceptions/worklist": "?owner=orderer"}
 SUBSTITUTE = {"name": "1", "kind": "results-json", "analysis_type": "pathways"}

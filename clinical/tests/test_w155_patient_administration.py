@@ -1280,10 +1280,15 @@ class TestNoPublicPatientSelfRegistration:
         # Migration 0039: asking for an own order to be cancelled needs a live patient session and is not a registration route either.
         assert portal_writes == [
             "/portal/login",
+            # The patient portal port: the e-mailed sign-in code is redeemed (it answers a challenge cookie, mints nothing new), and the patient's own
+            # mobile number is saved and confirmed (a live patient session; it writes nothing but that credential's phone columns).
+            "/portal/login/code",
             "/portal/logout",
             "/portal/me/requests",
             "/portal/me/tests/{order_id}/cancellation-requests",
             "/portal/password",
+            "/portal/phone",
+            "/portal/phone/confirm",
         ], portal_writes
 
 

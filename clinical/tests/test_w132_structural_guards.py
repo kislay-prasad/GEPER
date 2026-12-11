@@ -444,6 +444,8 @@ class TestTheRouteCensus:
             ("/portal/me/requests", ("POST",)),
             # Migration 0039: the patient asks for ONE of their own orders to be cancelled (a resource id bound to the session's patient); staff decide.
             ("/portal/me/tests/{order_id}/cancellation-requests", ("POST",)),
+            # Migration 0040 (option B1): the sealed plain-language summary of ONE released report of the patient's own (a resource id; off by default).
+            ("/portal/me/reports/{report_id}/summary", ("GET",)),
             # w136. The patient's own released reports AS A SERIES. It takes NO
             # identifier at all — it is deliberately NOT the held
             # `GET /patients/{patient_id}/variant-trends`, which is a STAFF
@@ -688,6 +690,9 @@ class TestTheRouteCensus:
             ("/review/breach-reports/{report_id}/submission", ("POST",)),
             ("/review/data-principal-request-periods", ("GET",)),
             ("/review/data-principal-request-periods", ("PUT",)),
+            # Migration 0040 (option B1): preview/read, and seal, the plain-language patient summary of a report (Approver who signed seals; no text is supplied).
+            ("/review/reports/{report_id}/patient-summary", ("GET",)),
+            ("/review/reports/{report_id}/patient-summary", ("POST",)),
             ("/review/reports/{report_id}/presented-artifacts", ("POST",)),
             ("/review/reports/{report_id}/presented-artifacts/verification", ("POST",)),
             ("/review/retraction-notifications", ("GET",)),
@@ -824,8 +829,8 @@ class TestTheRouteCensus:
         # 118: 111 with MIGRATION 0026 (the two analysis-layer result GETs) plus 7 for INDIA-READINESS (data-summary, the DPDP data-principal requests, MIGRATION 0027: two portal routes and three review routes, and the report render gate).
         # 142: 140 + 2 read-only routes from BE-011 (`GET /review/breach-incidents/due-soon`, `GET .../{incident_id}/evidence-bundle`).
         # 140: 118 + 22 for INDIA COMPLIANCE ENGINEERING (guardian consent +8, request periods +2, published timelines +1, breach ledger +11).
-        # 148: 147 + 1 for migration 0039 (the patient asks for one of their own orders to be cancelled).
-        assert len(census) == 148, census
+        # 151: 148 + 3 for migration 0040 (the sealed patient summary: one portal GET, and a staff GET and POST).
+        assert len(census) == 151, census
         assert all(path and path.startswith("/") for path, _ in census), census
         assert all(methods for _, methods in census), census
 

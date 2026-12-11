@@ -278,7 +278,12 @@ class TestASuppliedPatientIdCannotOverrideTheSession:
         parameterised = {p for p in paths if "{" in p}
         # Migration 0039 added `/portal/me/tests/{order_id}/cancellation-requests`; its isolation rows (an unknown, a malformed and another
         # patient's order are one identical refusal; no session is refused) are in test_order_cancellation_requests.py.
-        assert parameterised == {"/portal/me/reports/{report_id}", "/portal/me/tests/{order_id}/cancellation-requests"}, (
+        # Migration 0040 added `/portal/me/reports/{report_id}/summary`; its refusal rows are in test_patient_report_summary.py.
+        assert parameterised == {
+            "/portal/me/reports/{report_id}",
+            "/portal/me/reports/{report_id}/summary",
+            "/portal/me/tests/{order_id}/cancellation-requests",
+        }, (
             f"the set of portal routes taking a path parameter changed: {parameterised}. "
             "Each one is an addressable resource and needs its own isolation rows."
         )

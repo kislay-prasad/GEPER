@@ -376,6 +376,9 @@ class TestData16NoPortalRouteCanEmitAWithdrawnReportOrAnArtefact:
             "/portal/password",
             "/portal/me/request-timelines",
             "/portal/me/tests/{order_id}/cancellation-requests",
+            # Migration 0040 (option B1): the sealed plain-language summary of one released report. Fixed sentences only, off by default, one
+            # anonymous refusal for every miss, and a withdrawn report is refused (test_patient_report_summary.py proves each).
+            "/portal/me/reports/{report_id}/summary",
         }, (
             f"a patient route this file does not cover: {sorted(every - self.ROUTES)}"
         )

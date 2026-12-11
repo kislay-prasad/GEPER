@@ -59,6 +59,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, 
 
 from clinical.retention import resolve_vcf_retention_days
 from clinical import genomic_results as _genomic_results
+from clinical import patient_summary as _patient_summary
 from clinical import password_policy as _password_policy
 from clinical import request_context
 from clinical.password_policy import MAX_PASSWORD_BYTES, InvalidPasswordError
@@ -733,6 +734,14 @@ def patient_registration_lock_key(org_id: Any, dob: "_datetime.date", sex: str, 
 
 
 _DOB_ORG_TIMEZONE_ENV = "CLINICAL_DOB_USE_ORG_TIMEZONE"
+
+# Option B1 (docs/india_readiness/50_...): the patient summary is served only when this deployment switch is ON. DEFAULT OFF, and anything other than an
+# explicit on-value is off. Switching it on is a clinical and legal decision (Q1-Q4, Q8 of the options paper), not an engineering one.
+PATIENT_SUMMARY_ENV = "CLINICAL_PATIENT_SUMMARY_ENABLED"
+
+
+def patient_summary_enabled() -> bool:
+    return os.environ.get(PATIENT_SUMMARY_ENV, "").strip().lower() in ("1", "true", "yes", "on")
 #: An organisation whose own timezone is not configured but whose country is India is treated as this zone (the organisation-timezone rule is on by default).
 INDIA_DEFAULT_TIMEZONE = "Asia/Kolkata"
 
@@ -9253,6 +9262,140 @@ class DataAccess:
             self._audit_portal_withdrawn_reads(patient_session, [row[0]], "detail")
             return {"status": PORTAL_REPORT_WITHDRAWN, "report_id": row[0], "released_at": row[2], "withdrawn_at": row[8]}
         return {"report_id": row[0], "order_id": row[1], "released_at": row[2], "is_retracted": row[4]}
+
+    _REPORT_LIVE_RESULT_DOCS_SQL = (
+        "SELECT g.analysis_type, g.section_state, g.validation_state "
+        "FROM reports rep "
+        "JOIN interpretations i ON i.org_id = rep.org_id AND i.id = rep.interpretation_id "
+        "JOIN vcfs v ON v.org_id = i.org_id AND v.id = i.vcf_id "
+        "JOIN genomic_result_documents g ON g.org_id = v.org_id AND g.sequencing_run_id = v.sequencing_run_id "
+        "WHERE rep.org_id = %s AND rep.id = %s "
+        "  AND NOT EXISTS (SELECT 1 FROM genomic_result_documents n WHERE n.org_id = g.org_id AND n.supersedes_id = g.id) "
+        "ORDER BY g.analysis_type"
+    )
+
+    def _build_patient_summary_body(self, session: Session, report_id: uuid.UUID) -> dict[str, Any]:
+        """The B1 body for one report, from its LIVE result documents' states only. ValueError when there is nothing to summarise."""
+        rows = self._query(self._REPORT_LIVE_RESULT_DOCS_SQL, (session.org_id, report_id))
+        return _patient_summary.build_summary((r[0], r[1], r[2]) for r in rows)
+
+    PATIENT_SUMMARY_READ_ROLES = ("Interpreter", "Approver")
+
+    @auditable(
+        action="patient_summary_read",
+        resource_type="report",
+        resource_id_param="report_id",
+        requires_session=True,
+        auditable=True,
+        reason="B1: a clinician previews the exact patient summary, or reads the sealed one",
+        details_builder=lambda params, result: {
+            "report_id": str(params.get("report_id")),
+            "sealed": bool(result.get("sealed")) if isinstance(result, dict) else None,
+        },
+    )
+    @transactional
+    def get_report_patient_summary(self, session: Session, report_id: uuid.UUID) -> dict[str, Any]:
+        """The sealed patient summary of a report if there is one, otherwise the PREVIEW of what sealing would store. Nothing is written."""
+        self._require_any_role(session, self.PATIENT_SUMMARY_READ_ROLES)
+        if self._query_one("SELECT 1 FROM reports WHERE id = %s AND org_id = %s", (report_id, session.org_id)) is None:
+            raise NotFoundError(f"Report {report_id} not found")
+        sealed = self._query_one(
+            "SELECT body, body_sha256, report_content_hash, sealed_at FROM patient_report_summaries WHERE org_id = %s AND report_id = %s",
+            (session.org_id, report_id),
+        )
+        if sealed is not None:
+            body = sealed[0] if isinstance(sealed[0], dict) else json.loads(sealed[0])
+            return {"sealed": True, "body": body, "body_sha256": sealed[1], "sealed_at": sealed[3]}
+        body = self._build_patient_summary_body(session, report_id)
+        return {"sealed": False, "body": body, "body_sha256": _patient_summary.body_digest(body), "sealed_at": None}
+
+    @auditable(
+        action="patient_summary_sealed",
+        resource_type="report",
+        resource_id_param="report_id",
+        requires_session=True,
+        auditable=True,
+        reason="B1: the Approver who signed seals the exact plain-language summary a patient may be shown, bound to the approved report's hash",
+        details_builder=lambda params, result: {
+            "report_id": str(params.get("report_id")),
+            "template_version": result.get("template_version") if isinstance(result, dict) else None,
+            "body_sha256": result.get("body_sha256") if isinstance(result, dict) else None,
+        },
+    )
+    @transactional
+    def seal_patient_summary(self, session: Session, report_id: uuid.UUID) -> dict[str, Any]:
+        """
+        Seal the patient summary of an APPROVED (or released) report. Only the Approver who signed it may. The text is built here from fixed sentences and
+        the states of the report's live result documents (clinical/patient_summary.py); the caller supplies nothing but the report id. One per report,
+        never replaced: a second call is refused. Sealing does NOT release anything and does not make the summary visible: that needs the deployment
+        switch and the report's own release to the portal.
+        """
+        self._require_role(session, "Approver")
+        report = self._query_one(
+            "SELECT state, approver_id, content_hash FROM reports WHERE id = %s AND org_id = %s FOR UPDATE",
+            (report_id, session.org_id),
+        )
+        if report is None:
+            raise NotFoundError(f"Report {report_id} not found")
+        state, approver_id, content_hash = report
+        if state not in ("approved", "released") or not content_hash:
+            raise ValueError(f"Report is in '{state}' state: the patient summary is sealed after approval.")
+        if approver_id != session.user_id:
+            raise AuthorizationError("Only the Approver who signed the report can seal its patient summary.")
+        if self._read_retraction_row(session, report_id) is not None:
+            raise ValueError("A retracted report's patient summary cannot be sealed.")
+        if self._query_one(
+            "SELECT 1 FROM patient_report_summaries WHERE org_id = %s AND report_id = %s", (session.org_id, report_id)
+        ) is not None:
+            raise ValueError("The patient summary of this report is already sealed.")
+        body = self._build_patient_summary_body(session, report_id)
+        digest = _patient_summary.body_digest(body)
+        self._execute(
+            "INSERT INTO patient_report_summaries (org_id, report_id, template_version, report_content_hash, body, body_sha256, sealed_by, sealed_at) "
+            "VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s)",
+            (session.org_id, report_id, body["template_version"], content_hash, json.dumps(body), digest, session.user_id, self._clock.now()),
+        )
+        return {"sealed": True, "template_version": body["template_version"], "body": body, "body_sha256": digest}
+
+    @auditable(
+        action="portal_report_summary_read",
+        resource_type="report",
+        requires_session=False,
+        resource_id_param="report_id",
+        details_builder=_portal_read_details("summary"),
+        denied_on=(NotFoundError,),
+        denied_details=True,
+    )
+    @transactional
+    def get_my_report_summary(
+        self, patient_session: "PatientSession", report_id: uuid.UUID, correlation_id: Optional[str] = None
+    ) -> dict[str, Any]:
+        """
+        The sealed plain-language summary of ONE of the authenticated patient's own RELEASED, NOT-WITHDRAWN reports. Every miss is the same
+        NotFoundError as `get_my_released_report`: the switch is off, the report is not the caller's, unreleased, withdrawn or retracted, no summary
+        was sealed, the sealed hash no longer matches the report's approved hash, or the stored row is not exactly what the template could have built.
+        """
+        self._require_patient_session(patient_session)
+        if not patient_summary_enabled():
+            raise NotFoundError(REPORT_NOT_FOUND)
+        row = self._query_one(
+            self._MY_RELEASED_REPORTS_SQL + " AND rep.id = %s",
+            (patient_session.patient_id, patient_session.org_id, report_id),
+        )
+        if row is None or row[8] is not None or row[4]:
+            raise NotFoundError(REPORT_NOT_FOUND)
+        sealed = self._query_one(
+            "SELECT s.body, s.body_sha256, s.report_content_hash, r.content_hash FROM patient_report_summaries s "
+            "JOIN reports r ON r.org_id = s.org_id AND r.id = s.report_id "
+            "WHERE s.org_id = %s AND s.report_id = %s",
+            (patient_session.org_id, report_id),
+        )
+        if sealed is None:
+            raise NotFoundError(REPORT_NOT_FOUND)
+        body = sealed[0] if isinstance(sealed[0], dict) else json.loads(sealed[0])
+        if sealed[2] != sealed[3] or not _patient_summary.is_well_formed(body) or _patient_summary.body_digest(body) != sealed[1]:
+            raise NotFoundError(REPORT_NOT_FOUND)
+        return {"report_id": row[0], "released_at": row[2], "summary": body}
 
     def _audit_portal_withdrawn_reads(self, patient_session: "PatientSession", report_ids: list[Any], surface: str) -> None:
         """

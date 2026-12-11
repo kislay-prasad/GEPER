@@ -997,6 +997,9 @@ class TestThePatientSurfaceIsSixRoutesAndAcceptsNoPatientIdentifier:
             # which the row above asserts.
             "/portal/me/reports",
             "/portal/me/reports/{report_id}",
+            # Migration 0040 (option B1). The sealed plain-language summary of ONE of the patient's own released reports; `report_id` is a RESOURCE
+            # identifier, the patient is bound from the session, and every miss is the anonymous refusal (test_patient_report_summary.py).
+            "/portal/me/reports/{report_id}/summary",
             # Migration 0039. The patient asks for ONE of their own orders to be cancelled. `order_id` is a RESOURCE identifier bound to the
             # session's patient and organisation (isolation rows: test_order_cancellation_requests.py); no patient identifier in any channel.
             "/portal/me/tests/{order_id}/cancellation-requests",

@@ -110,7 +110,7 @@ from typing import List, Literal, Optional, Union
 
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from clinical import password_policy as _password_policy
 from clinical.data_access import (
@@ -317,6 +317,32 @@ class PortalOrderItem(BaseModel):
     # The two milestone times that are recorded as such (None until they exist): the first sample's arrival and the last QC verdict.
     sample_received_at: Optional[str] = None
     qc_recorded_at: Optional[str] = None
+
+
+class PortalSummaryItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    analysis_type: str
+    title: str
+    state: str
+    text: str
+
+
+class PortalReportSummary(BaseModel):
+    """
+    Option B1: the sealed plain-language summary of ONE released report. Fixed sentences only (clinical/patient_summary.py): no gene, no variant, no
+    classification, no clinician or approver name, no hash. Served only when the deployment switch is on and the sealed text still matches the report
+    that was approved; every other case is the same anonymous refusal as an unknown report.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    report_id: str
+    released_at: str
+    template_version: str
+    items: List[PortalSummaryItem]
+    next_steps: str
+    limits: str
 
 
 class PortalReportItem(BaseModel):
@@ -696,6 +722,38 @@ def get_my_report(
         order_id=str(report["order_id"]),
         released_at=report["released_at"].isoformat(),
         is_retracted=report["is_retracted"],
+    )
+
+
+@router.get(
+    "/me/reports/{report_id}/summary",
+    response_model=PortalReportSummary,
+    summary="The sealed plain-language summary of one RELEASED report of the authenticated patient's own (one anonymous refusal for every miss)",
+)
+def get_my_report_summary(
+    report_id: str,
+    request: Request,
+    patient_session: PatientSession = Depends(_get_patient_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> PortalReportSummary:
+    """Option B1. `report_id` is a resource identifier parsed here (as `get_my_report`), never an identity; the patient comes from the session alone.
+    Switch off, unknown, foreign, unreleased, withdrawn, retracted, never sealed, hash mismatch: ONE answer, the anonymous refusal."""
+    try:
+        wanted = uuid.UUID(report_id)
+    except ValueError:
+        raise _anonymous_refusal()
+    try:
+        result = dao.get_my_report_summary(patient_session, wanted, correlation_id=_correlation_id(request))
+    except (NotFoundError, AuthorizationError):
+        raise _anonymous_refusal()
+    body = result["summary"]
+    return PortalReportSummary(
+        report_id=str(result["report_id"]),
+        released_at=result["released_at"].isoformat(),
+        template_version=body["template_version"],
+        items=[PortalSummaryItem(**i) for i in body["items"]],
+        next_steps=body["next_steps"],
+        limits=body["limits"],
     )
 
 

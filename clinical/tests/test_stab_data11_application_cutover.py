@@ -1649,8 +1649,9 @@ class TestTheWiringIsPinned:
     def test_the_login_routes_use_the_authenticator_dependency_and_nothing_else_does(self):
         auth_source = (ROOT / "clinical/auth_endpoints.py").read_text(encoding="utf-8")
         assert (
+            # 9 with the patient portal port: plus the Google / Microsoft sign-in callback (it opens the patient session on the authenticator connection).
             # 4 with AUTH-15: the two login routes and the two first-enrolment routes (all four are unauthenticated credential routes); 8 with HOSPITAL ONBOARDING (0024, WP4): plus the four token routes (`/auth/activate/*`, `/auth/password-reset/complete`)
-            auth_source.count("Depends(_get_auth_data_access)") == 8 and "Depends(_get_data_access)" not in auth_source
+            auth_source.count("Depends(_get_auth_data_access)") == 9 and "Depends(_get_data_access)" not in auth_source
         )
         for name in (
             "endpoints.py",
@@ -1671,7 +1672,7 @@ class TestTheWiringIsPinned:
 
     def test_the_session_cookie_value_is_the_token_when_there_is_one(self):
         source = (ROOT / "clinical/auth_endpoints.py").read_text(encoding="utf-8")
-        assert source.count("session.token or session.session_id") == 3  # two logins and (AUTH-15) the enrolment-complete route
+        assert source.count("session.token or session.session_id") == 5  # two logins and (AUTH-15) the enrolment-complete route; the patient port adds the sign-in-code hold and the outside sign-in callback
 
     def test_a_worker_refuses_to_start_without_its_own_dsn(self, monkeypatch, capsys):
         from clinical import tenancy
@@ -1738,7 +1739,8 @@ SECRET_COLUMNS = {
         "mfa_recovery_requested_by",
         "mfa_recovery_requested_at",
     },
-    "patient_logins": {"password_hash", "auth_verified_at"},
+    # MIGRATION 0042 adds the sign-in phone and its confirmation time: authenticator only, like the password hash.
+    "patient_logins": {"password_hash", "auth_verified_at", "phone", "phone_verified_at"},
 }
 
 
@@ -1797,9 +1799,10 @@ class TestTheNewRolesHoldWhatTheLegacyRoleHeld:
                 "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'patient_logins'"
             )
         }
-        for column in login_columns - {"auth_verified_at"}:
+        for column in login_columns - {"auth_verified_at", "phone", "phone_verified_at"}:
             assert ("patient_logins", "r", column, "UPDATE") in held, column
         assert ("patient_logins", "r", "auth_verified_at", "UPDATE") not in held
+        assert ("patient_logins", "r", "phone", "UPDATE") not in held and ("patient_logins", "r", "phone_verified_at", "UPDATE") not in held  # 0042
         # MIGRATION 0024 (hospital onboarding): organisations -- column-level SELECT on everything but the operator-only columns, no INSERT, and UPDATE (disabled)
         # for the request role only (the one write `disable_organisation` makes)
         org_columns = {
@@ -1865,7 +1868,9 @@ class TestTheNewRolesHoldWhatTheLegacyRoleHeld:
                 continue  # MIGRATION 0040 (option B1): a NEW append-only table: read and insert, never UPDATE or DELETE
             if relname == "idempotency_keys" and attname is None and privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
                 continue  # MIGRATION 0038 (BE-019): a NEW table (not in the snapshot): the bookkeeping for retried writes; row-level security binds it to the organisation
-            if relname == "patient_logins" and attname is not None and attname != "auth_verified_at" and privilege == "UPDATE":
+            if (relname, attname, privilege) == ("orders", "cancellation_reason", "UPDATE"):
+                continue  # MIGRATION 0041: a NEW column (not in the snapshot): the reason is set by the cancellation, by the request and background roles
+            if relname == "patient_logins" and attname is not None and attname not in ("auth_verified_at", "phone", "phone_verified_at") and privilege == "UPDATE":
                 continue  # V1 finding: the column-level replacement for the table-wide UPDATE (the mark is excluded: it IS an extra if present)
             extra.add((relname, attname, privilege))
         assert extra == set(), sorted(extra)

@@ -4,7 +4,7 @@
 -- writes these columns (column grants below); the request and worker roles never see them.
 -- ROLLBACK: clinical/migrations_rollback/0042_patient_login_phone.rollback.sql
 --
--- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'patient_logins' AND column_name = 'phone')
+-- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('patient_logins') AND attname = 'phone' AND NOT attisdropped)
 -- MIGRATION-ASSERT: has_column_privilege('clinical_auth', 'patient_logins', 'phone', 'UPDATE')
 -- MIGRATION-ASSERT: NOT has_column_privilege('clinical_web', 'patient_logins', 'phone', 'SELECT')
 -- MIGRATION-ASSERT: NOT has_column_privilege('clinical_web', 'patient_logins', 'phone', 'UPDATE')

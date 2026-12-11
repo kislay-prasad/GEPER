@@ -577,11 +577,11 @@ class TestTheAuthenticatorReachIsExactlyWhatTheMigrationGave:
     }  # fmt: skip
     LOGINS_SELECT = {
         "patient_login_id", "patient_id", "org_id", "email", "password_hash", "password_reset_required", "failed_login_attempts",
-        "locked_until", "disabled",
+        "locked_until", "disabled", "phone", "phone_verified_at",  # 0042: the sign-in phone, authenticator only
     }  # fmt: skip
     LOGINS_UPDATE = {
         "password_hash", "password_changed_at", "password_reset_required", "failed_login_attempts", "locked_until", "updated_at",
-        "auth_verified_at",
+        "auth_verified_at", "phone", "phone_verified_at",
     }  # fmt: skip
     EXPECTED_TABLE_PRIVILEGES = {
         "users": {f"SELECT({c})" for c in USERS_SELECT} | {f"UPDATE({c})" for c in USERS_UPDATE},

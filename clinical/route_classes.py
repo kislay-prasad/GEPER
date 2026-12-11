@@ -9,7 +9,7 @@ The handlers themselves stay plain functions.
 from __future__ import annotations
 
 
-from fastapi import Request, Response, status
+from fastapi import HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
@@ -48,5 +48,32 @@ class NoEchoRoute(BoundedBodyRoute):
                 return JSONResponse(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, content={"detail": problems}, headers={"Cache-Control": "no-store"}
                 )
+
+        return handler
+
+
+# What every answer on the patient surface carries, refusals included: it is private to one person, so nothing may store it.
+# Only the caching rule. The security headers stay the reverse proxy's job (AUTH-11, docs/DEPLOYMENT_SECURITY_HEADERS.md).
+PRIVATE_RESPONSE_HEADERS = {"Cache-Control": "no-store"}
+
+
+class PrivateRoute(NoEchoRoute):
+    """
+    The patient surface's route class: `NoEchoRoute` (a malformed login or password change must never echo the password back) plus
+    `PRIVATE_RESPONSE_HEADERS` on every answer, whether the handler returned it or a dependency refused. A route class, not
+    middleware (AUTH-11).
+    """
+
+    def get_route_handler(self):
+        original = super().get_route_handler()
+
+        async def handler(request: Request) -> Response:
+            try:
+                response = await original(request)
+            except HTTPException as exc:
+                exc.headers = {**(exc.headers or {}), **PRIVATE_RESPONSE_HEADERS}
+                raise
+            response.headers.update(PRIVATE_RESPONSE_HEADERS)
+            return response
 
         return handler

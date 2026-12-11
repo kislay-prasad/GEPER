@@ -7913,7 +7913,7 @@ CREATE POLICY tenant_bound_retention ON patient_report_summaries FOR ALL TO clin
 -- written for them, and it can be set only by the cancellation itself and never changed afterwards.
 -- ROLLBACK: clinical/migrations_rollback/0041_order_cancellation_reason.rollback.sql
 --
--- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'cancellation_reason')
+-- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('orders') AND attname = 'cancellation_reason' AND NOT attisdropped)
 -- MIGRATION-ASSERT: has_column_privilege('clinical_web', 'orders', 'cancellation_reason', 'UPDATE')
 -- MIGRATION-ASSERT: NOT has_column_privilege('clinical_web', 'orders', 'order_id', 'UPDATE')
 
@@ -7964,7 +7964,7 @@ $$ LANGUAGE plpgsql;
 -- writes these columns (column grants below); the request and worker roles never see them.
 -- ROLLBACK: clinical/migrations_rollback/0042_patient_login_phone.rollback.sql
 --
--- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'patient_logins' AND column_name = 'phone')
+-- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('patient_logins') AND attname = 'phone' AND NOT attisdropped)
 -- MIGRATION-ASSERT: has_column_privilege('clinical_auth', 'patient_logins', 'phone', 'UPDATE')
 -- MIGRATION-ASSERT: NOT has_column_privilege('clinical_web', 'patient_logins', 'phone', 'SELECT')
 -- MIGRATION-ASSERT: NOT has_column_privilege('clinical_web', 'patient_logins', 'phone', 'UPDATE')
@@ -8069,5 +8069,5 @@ INSERT INTO schema_migrations (version, name, checksum) VALUES
     (38, 'idempotent_writes', 'bdd90dbd2a5a2b983bebf3fda58f5d7bc58cecbfec9fbd3da7ad46a1271de14a'),
     (39, 'order_cancellation_requests', '0aac9db02475f6d284af7f81f64d329cb77a3da88cdf120cbdfc8f5697bfd5ee'),
     (40, 'patient_report_summaries', 'db67acce37999ecd5270b4fc9ba4416205929459d94509b9ab1bd5e3ebe9d855'),
-    (41, 'order_cancellation_reason', '5f7f131f787d06ae223d23785b8353ea8cffc076d389af80197c07e9b886d8ca'),
-    (42, 'patient_login_phone', 'e87df76d2037a8e74fb95efa466d4dde6d65d361fbf0d20edae67e72601e8aa4');
+    (41, 'order_cancellation_reason', '6782e75fff5fa7283b51bd3c93713dbbb5f76483c30331d77974aa8d493a20da'),
+    (42, 'patient_login_phone', 'b95e504f1a5664f66bec87e9f2e52c3a8f4aa9e510ba28e3a1511b067fc91275');

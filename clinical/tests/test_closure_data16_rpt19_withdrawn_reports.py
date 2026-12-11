@@ -153,8 +153,10 @@ def _assert_no_clinical_content(raw, *extra):
     text = raw.decode() if isinstance(raw, bytes) else raw
     for needle in FORBIDDEN_TEXT + tuple(str(e) for e in extra):
         assert needle not in text, f"{needle!r} reached a patient response: {text}"
+    # `cancellation_reason` is the words the hospital chose for the patient when it cancelled an ORDER (migration 0041): not a retraction reason.
+    scanned = text.lower().replace("cancellation_reason", "")
     for word in FORBIDDEN_WORDS:
-        assert word not in text.lower(), f"{word!r} appears in a patient response: {text}"
+        assert word not in scanned, f"{word!r} appears in a patient response: {text}"
 
 
 def _clinical_ids(conn, org, report_id):
@@ -318,6 +320,9 @@ class TestData16NoPortalRouteCanEmitAWithdrawnReportOrAnArtefact:
         "/portal/me/trends",
         "/portal/me/tests",
         "/portal/me",
+        "/portal/me/account",
+        "/portal/me/test-details",
+        "/portal/me/consents",
         "/portal/logout",
         "/portal/me/genome/chromosomes",
         "/portal/me/genome/chromosomes/{name}",
@@ -379,6 +384,9 @@ class TestData16NoPortalRouteCanEmitAWithdrawnReportOrAnArtefact:
             # Migration 0040 (option B1): the sealed plain-language summary of one released report. Fixed sentences only, off by default, one
             # anonymous refusal for every miss, and a withdrawn report is refused (test_patient_report_summary.py proves each).
             "/portal/me/reports/{report_id}/summary",
+            # The patient's own mobile number for text-message sign-in codes: a credential route like `/portal/password`; no report, no artefact.
+            "/portal/phone",
+            "/portal/phone/confirm",
         }, (
             f"a patient route this file does not cover: {sorted(every - self.ROUTES)}"
         )

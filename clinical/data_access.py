@@ -12141,7 +12141,7 @@ class DataAccess:
             )
 
         if self._query_one(
-            "SELECT 1 FROM patient_logins WHERE org_id = %s AND email = %s",
+            "SELECT 1 FROM patient_logins WHERE org_id = %s AND lower(btrim(email)) = lower(btrim(%s))",
             (session.org_id, email),
         ):
             # AUTH-10: checked here, inside the same transaction as the insert, so the common case is a clean refusal and the

@@ -382,6 +382,58 @@ def derive_order_stages(
     ]
 
 
+# Patient-facing progress wording. FIXED TEXT, one string per situation, chosen by `describe_order_progress` from the derived stages only. No
+# free text from any record (a QC reason, a note, a name) can reach a patient through it. The wording is a proposed default for the
+# operator and the hospital's clinical lead to approve; changing a sentence here changes nothing else.
+PORTAL_PROGRESS_MESSAGES = {
+    "cancelled": "This test was cancelled.",
+    "preparing": "Your doctor is preparing this test order.",
+    "awaiting_sample": "We are waiting for your sample to reach the laboratory.",
+    "qc_failed": "The laboratory could not use your sample. The laboratory or your doctor will contact you.",
+    "qc_running": "Your sample has arrived and is being checked.",
+    "awaiting_analysis": "Your sample passed its checks. Analysis comes next.",
+    "in_review": "The analysis is complete and is being reviewed by the clinical team.",
+    "awaiting_release": "Your report has been approved and is waiting to be released to you.",
+    "ready": "Your report is ready.",
+}
+
+
+def describe_order_progress(stages: list[dict[str, str]]) -> dict[str, Any]:
+    """
+    WHERE THE ORDER IS, in one place, from the six derived stages and nothing else (a PURE FUNCTION: no session, no clock, no row).
+
+    `current_stage` is the stage the order is waiting at (or stopped at); `situation` names which fixed sentence applies; `message` is that
+    sentence; `attention` is `failed` or `cancelled` when the order has stopped for a reason the patient should be told about, else `none`.
+    Where the derived stages do not support a distinction (sample and analysis are never `in_progress`) this does not invent one: the sentence
+    says what comes next, not that it is running.
+    """
+    state = {s["stage"]: s["state"] for s in stages}
+    if state["order"] == "cancelled":
+        return {"current_stage": "order", "situation": "cancelled", "message": PORTAL_PROGRESS_MESSAGES["cancelled"], "attention": "cancelled"}
+    if state["order"] != "completed":
+        situation, stage = "preparing", "order"
+    elif state["sample"] != "completed":
+        situation, stage = "awaiting_sample", "sample"
+    elif state["qc"] == "failed":
+        situation, stage = "qc_failed", "qc"
+    elif state["qc"] != "completed":
+        situation, stage = "qc_running", "qc"
+    elif state["analysis"] != "completed":
+        situation, stage = "awaiting_analysis", "analysis"
+    elif state["review"] != "completed":
+        situation, stage = "in_review", "review"
+    elif state["report"] != "completed":
+        situation, stage = "awaiting_release", "report"
+    else:
+        situation, stage = "ready", "report"
+    return {
+        "current_stage": stage,
+        "situation": situation,
+        "message": PORTAL_PROGRESS_MESSAGES[situation],
+        "attention": "failed" if situation == "qc_failed" else "none",
+    }
+
+
 # ─── Errors ──────────────────────────────────────────────────────────────────
 
 
@@ -8861,7 +8913,7 @@ class DataAccess:
         self._require_patient_session(patient_session)
         rows = self._query(
             "SELECT o.order_id, o.created_at, o.placed_at, o.cancelled_at, "
-            "       sm.total, sm.qc_pending, sm.qc_passed, sm.qc_failed, "
+            "       sm.total, sm.qc_pending, sm.qc_passed, sm.qc_failed, sm.first_received_at, sm.last_qc_at, "
             "       an.interpretations, an.reports_total, an.reports_signed_off, an.reports_released "
             "FROM orders o "
             "JOIN patients p ON p.patient_id = o.patient_id AND p.org_id = o.org_id "
@@ -8869,7 +8921,9 @@ class DataAccess:
             "    SELECT count(*) AS total, "
             "           count(*) FILTER (WHERE s.qc_status = 'pending') AS qc_pending, "
             "           count(*) FILTER (WHERE s.qc_status = 'passed')  AS qc_passed, "
-            "           count(*) FILTER (WHERE s.qc_status = 'failed')  AS qc_failed "
+            "           count(*) FILTER (WHERE s.qc_status = 'failed')  AS qc_failed, "
+            "           min(s.received_at) AS first_received_at, "
+            "           max(s.qc_recorded_at) FILTER (WHERE s.qc_status <> 'pending') AS last_qc_at "
             "      FROM samples s "
             "     WHERE s.org_id = o.org_id AND s.order_id = o.order_id"
             ") sm ON TRUE "
@@ -8896,27 +8950,35 @@ class DataAccess:
             "ORDER BY o.created_at",
             (patient_session.patient_id, patient_session.org_id),
         )
-        return [
-            {
-                "order_id": r[0],
-                "created_at": r[1],
-                "placed_at": r[2],
-                "cancelled_at": r[3],
-                "stages": derive_order_stages(
-                    placed_at=r[2],
-                    cancelled_at=r[3],
-                    sample_count=r[4] or 0,
-                    qc_pending=r[5] or 0,
-                    qc_passed=r[6] or 0,
-                    qc_failed=r[7] or 0,
-                    interpretation_count=r[8] or 0,
-                    report_count=r[9] or 0,
-                    reports_signed_off=r[10] or 0,
-                    reports_released=r[11] or 0,
-                ),
-            }
-            for r in rows
-        ]
+        out = []
+        for r in rows:
+            stages = derive_order_stages(
+                placed_at=r[2],
+                cancelled_at=r[3],
+                sample_count=r[4] or 0,
+                qc_pending=r[5] or 0,
+                qc_passed=r[6] or 0,
+                qc_failed=r[7] or 0,
+                interpretation_count=r[10] or 0,
+                report_count=r[11] or 0,
+                reports_signed_off=r[12] or 0,
+                reports_released=r[13] or 0,
+            )
+            out.append(
+                {
+                    "order_id": r[0],
+                    "created_at": r[1],
+                    "placed_at": r[2],
+                    "cancelled_at": r[3],
+                    "stages": stages,
+                    "progress": describe_order_progress(stages),
+                    # The two times a patient can be told that are recorded as such: when the first sample arrived and when its last
+                    # QC verdict was recorded (None until then). No time is inferred for a stage that has none.
+                    "sample_received_at": r[8],
+                    "qc_recorded_at": r[9] if not (r[5] or 0) else None,
+                }
+            )
+        return out
 
     # ── w135: the patient's own RELEASED reports ─────────────────────────────
     #

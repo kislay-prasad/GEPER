@@ -118,7 +118,8 @@ class TestStructure:
         # 126: 104 + 22 for INDIA COMPLIANCE ENGINEERING: guardian consent (+8 on `clinic_endpoints.py`), request timelines (+1 on `portal_endpoints.py`),
         # request periods (+2 on `review_endpoints.py`) and the breach ledger (+11 on `review_endpoints.py`).
         # 133: 128 (master: 126 + 2 BE-011 read handlers) + 5 for QA-BUG-010 (+3 on `workflow_endpoints.py`) and QA-BUG-002 (+2 on `clinic_endpoints.py`).
-        assert count == 133, f"the census of route handlers changed: {count} (was 133)"
+        # 134: 133 + 1 for migration 0039 (`request_my_order_cancellation` on `portal_endpoints.py`).
+        assert count == 134, f"the census of route handlers changed: {count} (was 134)"
 
 
 class TestTheHandlerReallyRunsOffTheLoop:

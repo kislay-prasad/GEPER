@@ -90,19 +90,21 @@ class TestFreshApplyAndTheLedger:
         from clinical.tests.migration_db import connect, scratch_database
 
         with scratch_database("onb_fresh") as dsn, connect(dsn) as c:
-            assert migrate.migrate(c) == tuple(range(1, 29))  # 0028 (hospital directory) is the 28th
+            assert migrate.migrate(c) == tuple(range(1, 31))  # 0030 (patient login phone) is the 30th
             c.commit()
             ledger = history(c)
             files = migrate.discover()
             assert [(m.version, m.name, m.checksum) for m in files] == ledger
-            assert ledger[-5][:2] == (24, "platform_operators_and_onboarding")
-            assert ledger[-4][:2] == (25, "platform_credential_verifier_and_onboarding_audit")
-            assert ledger[-3][:2] == (26, "patient_facing_reports")
-            assert ledger[-2][:2] == (27, "patient_report_provenance")
-            assert ledger[-1][:2] == (28, "hospital_directory")
+            assert ledger[-7][:2] == (24, "platform_operators_and_onboarding")
+            assert ledger[-6][:2] == (25, "platform_credential_verifier_and_onboarding_audit")
+            assert ledger[-5][:2] == (26, "patient_facing_reports")
+            assert ledger[-4][:2] == (27, "patient_report_provenance")
+            assert ledger[-3][:2] == (28, "hospital_directory")
+            assert ledger[-2][:2] == (29, "order_cancellation_reason")
+            assert ledger[-1][:2] == (30, "patient_login_phone")
             # the checksum is the LF-normalised SHA-256 of the file's bytes
             raw = MIGRATION.read_bytes()
-            assert ledger[-5][2] == hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest() == migrate.checksum_of(raw)
+            assert ledger[-7][2] == hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest() == migrate.checksum_of(raw)
             state = migrate.inspect_state(c)
             assert state.ok and not state.pending and state.current_version == max(m.version for m in files), (
                 state
@@ -207,7 +209,7 @@ class TestUpgradeFromTheStateAfter0023:
         with scratch_database("onb_upgrade") as dsn, connect(dsn) as c:
             migrate.migrate(c, _upto(23))
             c.commit()
-            assert migrate.inspect_state(c).pending == (24, 25, 26, 27, 28)
+            assert migrate.inspect_state(c).pending == (24, 25, 26, 27, 28, 29, 30)
             active, disabled = _world_at_0023(c)
             columns = _preexisting_columns(c)
             before = data_digest(c, columns)

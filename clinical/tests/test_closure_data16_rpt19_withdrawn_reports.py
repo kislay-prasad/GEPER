@@ -323,6 +323,7 @@ class TestData16NoPortalRouteCanEmitAWithdrawnReportOrAnArtefact:
         "/portal/me/consents",
         # The patient's report download: its withdrawn, isolation and integrity cases are in `test_portal_report_download.py`.
         "/portal/me/reports/{report_id}/document",
+        "/portal/me/reports/{report_id}/summary",
         "/portal/logout",
         "/portal/me/genome/chromosomes",
         "/portal/me/genome/chromosomes/{name}",

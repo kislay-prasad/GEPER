@@ -6902,6 +6902,55 @@ GRANT EXECUTE ON FUNCTION public.directory_logo(UUID, BOOLEAN) TO clinical_direc
 GRANT EXECUTE ON FUNCTION public.directory_locations(BOOLEAN) TO clinical_directory;
 
 
+-- ── from 0029_order_cancellation_reason.sql ──
+ALTER TABLE orders ADD COLUMN cancellation_reason TEXT
+    CONSTRAINT orders_cancellation_reason_length CHECK (cancellation_reason IS NULL OR char_length(btrim(cancellation_reason)) BETWEEN 1 AND 300);
+ALTER TABLE orders ADD CONSTRAINT orders_reason_only_when_cancelled CHECK (cancellation_reason IS NULL OR state = 'cancelled');
+GRANT UPDATE (cancellation_reason) ON orders TO clinical_web, clinical_worker;
+
+CREATE OR REPLACE FUNCTION enforce_order_transitions() RETURNS TRIGGER AS $$
+DECLARE
+    old_rank INTEGER;
+    new_rank INTEGER;
+BEGIN
+    IF NEW.order_id IS DISTINCT FROM OLD.order_id
+       OR NEW.org_id IS DISTINCT FROM OLD.org_id
+       OR NEW.patient_id IS DISTINCT FROM OLD.patient_id
+       OR NEW.test_id IS DISTINCT FROM OLD.test_id
+       OR NEW.required_scope IS DISTINCT FROM OLD.required_scope
+       OR NEW.consent_id IS DISTINCT FROM OLD.consent_id
+       OR NEW.ordered_by IS DISTINCT FROM OLD.ordered_by
+       OR NEW.created_at IS DISTINCT FROM OLD.created_at
+    THEN
+        RAISE EXCEPTION 'orders: identity and provenance columns are immutable (order %)', OLD.order_id;
+    END IF;
+    IF OLD.state = 'cancelled' AND NEW.cancellation_reason IS DISTINCT FROM OLD.cancellation_reason THEN
+        RAISE EXCEPTION 'orders: the reason a cancelled order was cancelled cannot change (order %)', OLD.order_id;
+    END IF;
+    IF NEW.state IS DISTINCT FROM OLD.state THEN
+        IF OLD.state IN ('reported', 'closed', 'cancelled') THEN
+            RAISE EXCEPTION 'orders: a % order cannot change state (order %)', OLD.state, OLD.order_id;
+        END IF;
+        IF NEW.state <> 'cancelled' THEN
+            old_rank := CASE OLD.state WHEN 'draft' THEN 0 WHEN 'placed' THEN 1 WHEN 'sample_awaited' THEN 2 WHEN 'in_progress' THEN 3 ELSE 4 END;
+            new_rank := CASE NEW.state WHEN 'draft' THEN 0 WHEN 'placed' THEN 1 WHEN 'sample_awaited' THEN 2 WHEN 'in_progress' THEN 3 ELSE 4 END;
+            IF new_rank < old_rank THEN
+                RAISE EXCEPTION 'orders: state cannot move backwards, % -> % (order %)', OLD.state, NEW.state, OLD.order_id;
+            END IF;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+-- ── from 0030_patient_login_phone.sql ──
+ALTER TABLE patient_logins ADD COLUMN phone TEXT
+    CONSTRAINT patient_logins_phone_e164 CHECK (phone IS NULL OR phone ~ '^\+[1-9][0-9]{7,14}$');
+ALTER TABLE patient_logins ADD COLUMN phone_verified_at TIMESTAMPTZ;
+ALTER TABLE patient_logins ADD CONSTRAINT patient_logins_phone_verified_together CHECK ((phone IS NULL) = (phone_verified_at IS NULL));
+GRANT SELECT (phone, phone_verified_at), UPDATE (phone, phone_verified_at) ON patient_logins TO clinical_auth;
+
+
 -- ─── schema_migrations ───────────────────────────────────────────────────────
 --
 -- THE ONE OBJECT THIS FILE GAINS FOR THE MIGRATION MECHANISM (w126m), and the
@@ -6985,4 +7034,6 @@ INSERT INTO schema_migrations (version, name, checksum) VALUES
     (25, 'platform_credential_verifier_and_onboarding_audit', '162fb77c4de5474e92bf0e82751fe718756ea52f409c8e47a882b996b280c629'),
     (26, 'patient_facing_reports', '631e2a1845e9079155b1ba99b29636271e617ff36bb46294b57038c8457060cc'),
     (27, 'patient_report_provenance', 'fbee79475f77c401d627aabc3243f4c685ed45a8821999b7f35ddf5b09f61947'),
-    (28, 'hospital_directory', '9e27068753b9fd9beaf78a52650726130e10d5961954144974d901008518d040');
+    (28, 'hospital_directory', '9e27068753b9fd9beaf78a52650726130e10d5961954144974d901008518d040'),
+    (29, 'order_cancellation_reason', '09e74db7197cd2e6d6a5515ecf47534904183fbed78128048b70a7021c865e24'),
+    (30, 'patient_login_phone', 'a175ae06f7eab639e6b08d93271eb076866905dadc4b5592e0bdd3efc1d7a5db');

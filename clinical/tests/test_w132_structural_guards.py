@@ -304,7 +304,9 @@ class TestCookiePolicyLivesInExactlyOneModule:
                 and call.func.attr == "set_cookie"
             ]
             if direct:
-                assert node.name == "_set_session_cookie", (
+                # The Google / Microsoft sign-in's ten-minute state cookie is not a session and cannot be `strict`.
+                # So are the two of the e-mailed sign-in code (the waiting code, the trusted device).
+                assert node.name in ("_set_session_cookie", "_set_sign_in_state_cookie", "_set_second_step_cookie"), (
                     f"{node.name} sets a cookie directly instead of going through "
                     "_set_session_cookie -- that is how two cookie policies begin"
                 )
@@ -447,8 +449,17 @@ class TestTheRouteCensus:
             ("/portal/me/consents", ("GET",)),
             # Product decision: the patient downloads the signed PDF of their own released report.
             ("/portal/me/reports/{report_id}/document", ("GET",)),
+            # The same approved patient report as text, so the portal can show it and read it aloud. Same checks.
+            ("/portal/me/reports/{report_id}/summary", ("GET",)),
             ("/auth/login", ("POST",)),
             ("/portal/login", ("POST",)),
+            # "Continue with Google / Microsoft", patients only: which are offered, the way out, and the way back.
+            ("/portal/oauth/providers", ("GET",)),
+            # The e-mailed sign-in code: is one waiting, and here it is.
+            ("/portal/login/code", ("GET",)),
+            ("/portal/login/code", ("POST",)),
+            ("/portal/oauth/{provider}/start", ("GET",)),
+            ("/portal/oauth/{provider}/callback", ("GET",)),
             # w132c. The two logout routes. They are NOT on the auth router:
             # logout consumes a session, so each lives in the module that owns
             # its principal's dependency — /auth/logout on a second, unprefixed
@@ -706,6 +717,11 @@ class TestTheRouteCensus:
             # lockout. Every one is behind a session dependency; none takes an organisation.
             ("/auth/password", ("POST",)),
             ("/portal/password", ("POST",)),
+            # the patient's own mobile number for text-message sign-in codes (clinical/credential_endpoints.py): status, ask-for-a-code, forget
+            ("/portal/phone", ("DELETE",)),
+            ("/portal/phone", ("GET",)),
+            ("/portal/phone", ("POST",)),
+            ("/portal/phone/confirm", ("POST",)),
             ("/admin/users", ("POST",)),
             ("/admin/users/{user_id}/password", ("POST",)),
             ("/admin/users/{user_id}/unlock", ("POST",)),
@@ -787,7 +803,8 @@ class TestTheRouteCensus:
         # 112 with the patient portal rebuild: `GET /portal/me/account`, `/portal/me/test-details` and `/portal/me/consents`.
         # 113 with the patient's report download.
         # 122 with the patient-facing report (migration 0026): nine staff routes on the review surface.
-        assert len(census) == 122, census
+        # 123 with the patient report as text: `GET /portal/me/reports/{report_id}/summary`.
+        assert len(census) == 132, census
         assert all(path and path.startswith("/") for path, _ in census), census
         assert all(methods for _, methods in census), census
 
@@ -1157,4 +1174,4 @@ class TestTheLoginModuleStillMintsAndDoesNotConsume:
     def test_the_twin_the_scan_sees_the_login_routes_that_are_there(self):
         decorators = self._decorators()
         assert sum("/auth/login" in d for d in decorators) == 1, decorators
-        assert sum("/portal/login" in d for d in decorators) == 1, decorators
+        assert sum("'/portal/login'" in d for d in decorators) == 1, decorators  # not the code step under it

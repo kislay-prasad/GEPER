@@ -527,6 +527,15 @@ class TestListItem(BaseModel):
     genes: list[str]
 
 
+class CancelOrderRequest(BaseModel):
+    """The OPTIONAL body of `POST /clinic/orders/{order_id}/cancellation`. `reason` is shown to the patient, so write it for them
+    (at most 300 characters; checked by `cancel_order` after the role gate, not here, for the reason `OrderRequest` gives)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: Optional[str] = None
+
+
 class OrderRequest(BaseModel):
     """The body of `POST /clinic/orders`. `patient_id`, `test_id` and
     `consent_id` are strings parsed with `_target` so a malformed value takes
@@ -665,12 +674,13 @@ def place_order(
 )
 def cancel_order(
     order_id: str,
+    payload: Optional[CancelOrderRequest] = None,
     session: Session = Depends(_get_session),
     dao: DataAccess = Depends(_get_data_access),
 ) -> Response:
     target = _target(order_id)
     try:
-        dao.cancel_order(session, target)
+        dao.cancel_order(session, target, payload.reason if payload else None)
     except AuthorizationError:
         raise _forbidden()
     except NotFoundError:

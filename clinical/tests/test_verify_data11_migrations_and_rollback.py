@@ -134,7 +134,7 @@ def _columns_now(conn):
 class TestFreshApplyEqualsSchemaSql:
     def test_every_migration_has_its_checksum_stamped_in_schema_sql_and_a_rollback_from_0014(self):
         migrations = migrate.discover()
-        assert [m.version for m in migrations] == list(range(1, 29))  # 0028: hospital directory (27 -> 28 migrations)
+        assert [m.version for m in migrations] == list(range(1, 31))  # 0030: patient login phone (29 -> 30 migrations)
         schema = re.sub(
             r"\s+", " ", (ROOT / "clinical" / "schema.sql").read_text(encoding="utf-8")
         )  # the stamp block is column-aligned
@@ -160,12 +160,12 @@ class TestFreshApplyEqualsSchemaSql:
         with scratch_database("v1_fresh") as dsn, connect(dsn) as c:
             applied = migrate.migrate(c)
             c.commit()
-            assert applied == tuple(range(1, 29)), applied
+            assert applied == tuple(range(1, 31)), applied
             snap_migrated = catalogue_snapshot(c)
             hist_migrated = history(c)
             differences = diff(snap_schema, snap_migrated)
             assert differences == {}, differences
-            assert hist_schema == hist_migrated and len(hist_migrated) == 28
+            assert hist_schema == hist_migrated and len(hist_migrated) == 30
             assert [(v, n, ck) for v, n, ck in hist_migrated] == [
                 (m.version, m.name, m.checksum) for m in migrate.discover()
             ]
@@ -300,7 +300,9 @@ class TestDataSurvivesAndTheRollbackRestoresTheCatalogue:
             migrate.migrate(c)
             c.commit()
             assert not c.execute("SELECT has_table_privilege('clinical_app', 'samples', 'SELECT')").fetchone()[0]
-            c.execute((ROLLBACKS / "0028_hospital_directory.rollback.sql").read_text(encoding="utf-8"))  # newest first
+            c.execute((ROLLBACKS / "0030_patient_login_phone.rollback.sql").read_text(encoding="utf-8"))  # newest first
+            c.execute((ROLLBACKS / "0029_order_cancellation_reason.rollback.sql").read_text(encoding="utf-8"))
+            c.execute((ROLLBACKS / "0028_hospital_directory.rollback.sql").read_text(encoding="utf-8"))
             c.execute(
                 (ROLLBACKS / "0025_platform_credential_verifier_and_onboarding_audit.rollback.sql").read_text(encoding="utf-8")
             )  # 0025 sits on top of 0024: it is rolled back first

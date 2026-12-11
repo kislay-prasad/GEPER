@@ -257,6 +257,8 @@ def conn(request):
         cur.execute(SCHEMA_PATH.read_text(encoding="utf-8"))
         if precutover(request):
             # newest first: 0028 references `platform_operators`, which 0024 creates
+            cur.execute(ROLLBACK_0024.with_name("0030_patient_login_phone.rollback.sql").read_text(encoding="utf-8"))
+            cur.execute(ROLLBACK_0024.with_name("0029_order_cancellation_reason.rollback.sql").read_text(encoding="utf-8"))
             cur.execute(ROLLBACK_0024.with_name("0028_hospital_directory.rollback.sql").read_text(encoding="utf-8"))
             cur.execute(ROLLBACK_0024.read_text(encoding="utf-8"))
             cur.execute(ROLLBACK_0023.read_text(encoding="utf-8"))

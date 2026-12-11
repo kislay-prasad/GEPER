@@ -204,6 +204,8 @@ class PortalOrderItem(BaseModel):
     created_at: str
     placed_at: Optional[str] = None
     cancelled_at: Optional[str] = None
+    # Why the hospital cancelled it, in the words it recorded; None when it recorded none (the portal then says it is not sure).
+    cancellation_reason: Optional[str] = None
     stages: List[PortalStage] = []
 
 
@@ -455,6 +457,7 @@ def list_my_tests(
             created_at=o["created_at"].isoformat(),
             placed_at=o["placed_at"].isoformat() if o["placed_at"] else None,
             cancelled_at=o["cancelled_at"].isoformat() if o["cancelled_at"] else None,
+            cancellation_reason=o["cancellation_reason"],
             # PASSED THROUGH, NOT RE-DERIVED. The derivation happens once, in
             # the data layer, beside the census that justifies it. A second
             # derivation here would be a second answer to maintain, and the two
@@ -632,6 +635,85 @@ def download_my_report_document(
         content=document["data"],
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+class PortalSummaryFinding(BaseModel):
+    gene: str
+    classification: str
+    conditions: List[str]
+    condition_statement: Optional[str] = None
+
+
+class PortalSummarySection(BaseModel):
+    heading: str
+    meaning: str
+    significance: str
+    limitations: str
+    follow_up: str
+    findings: List[PortalSummaryFinding]
+
+
+class PortalReportSummary(BaseModel):
+    """The approved patient report as text. `synthetic` marks test data that carries no clinical approval."""
+
+    report_id: str
+    test_name: str
+    synthetic: bool
+    introduction: str
+    condition_label: str
+    sections: List[PortalSummarySection]
+    follow_up: str
+    limitations: str
+    general_guidance: str
+
+
+@router.get(
+    "/me/reports/{report_id}/summary",
+    response_model=PortalReportSummary,
+    summary="The approved patient report, as text, of one RELEASED report of the authenticated patient's own",
+    responses={
+        404: {"description": "The caller's own report has no approved patient report"},
+        410: {"model": PortalWithdrawnReportItem, "description": "The report has been withdrawn: the notice, no wording"},
+        503: {"description": "The approved wording cannot be verified now; nothing is served"},
+    },
+)
+def get_my_report_summary(
+    report_id: str,
+    request: Request,
+    patient_session: PatientSession = Depends(_get_patient_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> Union[PortalReportSummary, JSONResponse]:
+    """The same identifier rules and refusals as the download, for the same document."""
+    try:
+        wanted = uuid.UUID(report_id)
+    except ValueError:
+        raise _anonymous_refusal()
+
+    try:
+        found = dao.get_my_report_summary(patient_session, wanted, correlation_id=_correlation_id(request))
+    except (NotFoundError, AuthorizationError):
+        raise _anonymous_refusal()
+    except ReportDocumentUnavailableError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=REPORT_DOCUMENT_NOT_AVAILABLE)
+    except FinalReportIntegrityError:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=REPORT_DOCUMENT_TEMPORARILY_UNAVAILABLE)
+
+    if portal_report_is_withdrawn(found):
+        return JSONResponse(status_code=status.HTTP_410_GONE, content=_withdrawn_item(found).model_dump(mode="json"))
+
+    content = found["content"]
+    frame = content["frame"]
+    return PortalReportSummary(
+        report_id=str(wanted),
+        test_name=content["test"]["name"],
+        synthetic=bool(content.get("synthetic")),
+        introduction=frame["introduction"],
+        condition_label=frame["condition_label"],
+        sections=[PortalSummarySection.model_validate(section) for section in content["sections"]],
+        follow_up=frame["follow_up"],
+        limitations=frame["limitations"],
+        general_guidance=frame["general_guidance"],
     )
 
 

@@ -978,3 +978,72 @@ class TestHoldsAndRetentionCoverThePatientFile:
         owner_conn.commit()
         assert self._file(owner_conn, report_id, memory_store).retain_until > before
 
+
+def _summary_path(report_id):
+    return f"/portal/me/reports/{report_id}/summary"
+
+
+@pytest.mark.bound_tenancy
+class TestTheSummaryIsTheApprovedWording:
+    """`GET /portal/me/reports/{id}/summary`: the same document as the download, as text, under the same conditions."""
+
+    def test_nothing_until_approved_then_exactly_the_approved_wording(self, bound_http, orgs, owner_conn, vcf, renderer):
+        a = orgs["a"]
+        report_id = _report(a, owner_conn, vcf)
+        _approved_templates(a, owner_conn)
+        draft = _patient_report(a, owner_conn, report_id, approve=False)
+        _signed_in(bound_http, "a")
+        assert _answer(bound_http.get(_summary_path(report_id))) == NOT_AVAILABLE
+
+        a["dao"].approve_patient_report(a["approver"], report_id, draft["content_sha256"])
+        owner_conn.commit()
+        response = bound_http.get(_summary_path(report_id))
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        body = response.json()
+        assert body["report_id"] == str(report_id)
+        assert body["introduction"] == "Test wording: frame introduction."
+        assert [s["meaning"] for s in body["sections"]] == ["Test wording: pathogenic meaning."]
+        assert body["sections"][0]["findings"][0]["gene"] == "BRCA1"
+        # the details printed for a doctor stay in the PDF
+        assert sorted(body["sections"][0]["findings"][0]) == ["classification", "condition_statement", "conditions", "gene"]
+        read = _audit(owner_conn, "portal_report_summary_read", report_id)[-1]
+        assert read[0] == "success" and read[1]["patient_report_version"] == 1
+
+    def test_a_withdrawn_patient_report_has_no_summary(self, bound_http, orgs, owner_conn, vcf, renderer):
+        a = orgs["a"]
+        report_id = _report(a, owner_conn, vcf)
+        _approved_templates(a, owner_conn)
+        _patient_report(a, owner_conn, report_id)
+        a["dao"].withdraw_patient_report(a["approver"], report_id, "Wording to be corrected")
+        owner_conn.commit()
+        _signed_in(bound_http, "a")
+        assert _answer(bound_http.get(_summary_path(report_id))) == NOT_AVAILABLE
+
+    def test_a_retracted_report_gives_the_notice_and_no_wording(self, bound_http, orgs, owner_conn, vcf, renderer):
+        a = orgs["a"]
+        report_id = _report(a, owner_conn, vcf)
+        _approved_templates(a, owner_conn)
+        _patient_report(a, owner_conn, report_id)
+        _signed_in(bound_http, "a")
+        _retract(a["dao"], owner_conn, a, report_id)
+        response = bound_http.get(_summary_path(report_id))
+        assert response.status_code == 410, response.text
+        assert b"Test wording" not in response.content
+
+    def test_every_miss_is_the_one_refusal(self, bound_http, orgs, owner_conn, vcf, renderer):
+        a, b = orgs["a"], orgs["b"]
+        _approved_templates(a, owner_conn)
+        _approved_templates(b, owner_conn)
+        mine = _report(a, owner_conn, vcf)
+        same_hospital = _report(a, owner_conn, vcf, patient="first_patient")
+        other_hospital = _report(b, owner_conn, vcf)
+        for org, report_id in ((a, mine), (a, same_hospital), (b, other_hospital)):
+            _patient_report(org, owner_conn, report_id)
+        _signed_in(bound_http, "a")
+        for target in (same_hospital, other_hospital, "0" * 32, "not-a-uuid"):
+            response = bound_http.get(_summary_path(target))
+            assert (response.status_code, response.content) == THE_REFUSAL, target
+        bound_http.cookies.clear()
+        response = bound_http.get(_summary_path(mine))
+        assert (response.status_code, response.content) == THE_REFUSAL

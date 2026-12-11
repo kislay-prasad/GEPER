@@ -399,7 +399,7 @@ def _portal_read_details(surface: str):
             out["report_count"] = len(ids)
             out["report_ids"] = ids[:PORTAL_AUDIT_LIST_IDS_CAP]
             out["report_ids_truncated"] = len(ids) > PORTAL_AUDIT_LIST_IDS_CAP
-        elif surface in ("detail", "document") and isinstance(result, dict):
+        elif surface in ("detail", "document", "summary") and isinstance(result, dict):
             out["withdrawn_notice_served"] = result.get("status") == PORTAL_REPORT_WITHDRAWN
             if "patient_report_version" in result:
                 out["patient_report_version"] = result["patient_report_version"]
@@ -4378,6 +4378,46 @@ class DataAccess:
                 (now, session.user_id, target_patient_login_id, session.org_id),
             )
 
+    def patient_login_phone(self, patient_login_id: uuid.UUID, org_id: uuid.UUID) -> Optional[str]:
+        """The VERIFIED mobile number of this patient login, or None. Authenticator connection only."""
+        self._require_authenticator("patient_login_phone")
+        row = self._query_one(
+            "SELECT phone FROM patient_logins WHERE patient_login_id = %s AND org_id = %s AND phone_verified_at IS NOT NULL "
+            "AND NOT disabled",
+            (patient_login_id, org_id),
+        )
+        return row[0] if row else None
+
+    @auditable(
+        action="patient_phone_set",
+        resource_type="patient_login",
+        resource_id_from_result=True,
+        requires_session=False,
+        # The number itself is not copied into the audit trail: only that one was set or removed.
+        details_builder=lambda params, result: {
+            "self_service": True,
+            "removed": params.get("phone") is None,
+            "org_id": str(getattr(params.get("patient_session"), "org_id", None)),
+        },
+    )
+    @transactional
+    def set_own_patient_phone(self, patient_session: "PatientSession", phone: Optional[str]) -> uuid.UUID:
+        """
+        Saves (or, with None, removes) the number of the patient the session belongs to. The caller has ALREADY confirmed the
+        number with a code sent to it (`clinical/phone_verify.py`); this method trusts that and checks only the format.
+        """
+        self._require_authenticator("set_own_patient_phone")
+        self._require_patient_session(patient_session)
+        if phone is not None and not re.fullmatch(r"\+[1-9][0-9]{7,14}", phone):
+            raise ValueError("The phone number must be international, like +919876543210.")
+        now = self._clock.now()
+        self._execute(
+            "UPDATE patient_logins SET phone = %s, phone_verified_at = %s, updated_at = %s "
+            "WHERE patient_login_id = %s AND org_id = %s",
+            (phone, now if phone else None, now, patient_session.patient_login_id, patient_session.org_id),
+        )
+        return patient_session.patient_login_id
+
     @auditable(
         action="patient_password_changed",
         resource_type="patient_login",
@@ -7387,14 +7427,19 @@ class DataAccess:
         resource_type="order",
         resource_id_param="order_id",
         requires_session=True,
+        # The reason's TEXT is not copied into the audit trail (it is free text); only whether one was given.
         details_builder=lambda params, result: {
             "order_id": str(params.get("order_id")),
+            "reason_recorded": bool(str(params.get("reason") or "").strip()),
         },
     )
     @transactional
-    def cancel_order(self, session: Session, order_id: uuid.UUID) -> None:
+    def cancel_order(self, session: Session, order_id: uuid.UUID, reason: Optional[str] = None) -> None:
         """
         Cancel an order.
+
+        `reason`: optional, at most 300 characters, in words fit for the PATIENT to read -- the portal shows it to them,
+        and where there is none it says it does not know why. It is stored with the cancellation and never changed.
 
         Requires the Orderer role (w129 phase B). Withdrawal is the third and
         last of the ordering operations this file defines -- counted by
@@ -7414,11 +7459,15 @@ class DataAccess:
         if order[1] in ("reported", "closed", "cancelled"):
             raise ValueError(f"Cannot cancel order in '{order[1]}' state")
 
+        written = (reason or "").strip() or None
+        if written is not None and len(written) > 300:
+            raise ValueError("The reason must be at most 300 characters")
+
         now = self._clock.now()
         self._execute(
-            "UPDATE orders SET state = %s, cancelled_at = %s WHERE order_id = %s AND org_id = %s "
+            "UPDATE orders SET state = %s, cancelled_at = %s, cancellation_reason = %s WHERE order_id = %s AND org_id = %s "
             "AND state NOT IN ('reported', 'closed', 'cancelled')",
-            ("cancelled", now, order_id, session.org_id),
+            ("cancelled", now, written, order_id, session.org_id),
         )
 
     # ── the test catalogue (stage 2) ─────────────────────────────────────────
@@ -7969,7 +8018,7 @@ class DataAccess:
         self._require_patient_session(patient_session)
         rows = self._query(
             "SELECT o.order_id, o.created_at, o.placed_at, o.cancelled_at, "
-            "       sm.total, sm.qc_pending, sm.qc_passed, sm.qc_failed, "
+            "       o.cancellation_reason, sm.total, sm.qc_pending, sm.qc_passed, sm.qc_failed, "
             "       an.interpretations, an.reports_total, an.reports_signed_off, an.reports_released "
             "FROM orders o "
             "JOIN patients p ON p.patient_id = o.patient_id AND p.org_id = o.org_id "
@@ -8010,17 +8059,18 @@ class DataAccess:
                 "created_at": r[1],
                 "placed_at": r[2],
                 "cancelled_at": r[3],
+                "cancellation_reason": r[4],
                 "stages": derive_order_stages(
                     placed_at=r[2],
                     cancelled_at=r[3],
-                    sample_count=r[4] or 0,
-                    qc_pending=r[5] or 0,
-                    qc_passed=r[6] or 0,
-                    qc_failed=r[7] or 0,
-                    interpretation_count=r[8] or 0,
-                    report_count=r[9] or 0,
-                    reports_signed_off=r[10] or 0,
-                    reports_released=r[11] or 0,
+                    sample_count=r[5] or 0,
+                    qc_pending=r[6] or 0,
+                    qc_passed=r[7] or 0,
+                    qc_failed=r[8] or 0,
+                    interpretation_count=r[9] or 0,
+                    report_count=r[10] or 0,
+                    reports_signed_off=r[11] or 0,
+                    reports_released=r[12] or 0,
                 ),
             }
             for r in rows
@@ -8390,7 +8440,6 @@ class DataAccess:
             return {"status": PORTAL_REPORT_WITHDRAWN, "report_id": row[0], "released_at": row[2], "withdrawn_at": row[8]}
 
         from clinical import artifact_store as astore
-        from clinical import deployment_environment
 
         # ONLY the approved patient report is served here. The signed clinical report is never offered to a patient by this route.
         # bound to the session's patient again here, not only by the statement above
@@ -8413,6 +8462,77 @@ class DataAccess:
         version, content_hash, key, version_id, sha256, size, sealed_hash, provenance, approved_by = record
         if content_hash != sealed_hash:
             raise FinalReportIntegrityError("the patient report was made from other content than the approved report")
+        self._require_patient_report_releasable(patient_session, provenance, approved_by)
+        store, _days = self._artifact_settings()
+        try:
+            data = astore.verified_read(store, key, version_id, sha256, int(size))
+        except (astore.ArtifactObjectCorrupt, astore.ArtifactObjectMissing) as exc:
+            raise FinalReportIntegrityError("the patient report file is missing or does not match its recorded hash") from exc
+        return {"data": data, "released_at": row[2], "patient_report_version": version}
+
+    @auditable(
+        action="portal_report_summary_read",
+        resource_type="report",
+        requires_session=False,
+        resource_id_param="report_id",
+        details_builder=_portal_read_details("summary"),
+        denied_on=(NotFoundError,),
+        denied_details=True,
+    )
+    @transactional
+    def get_my_report_summary(
+        self, patient_session: "PatientSession", report_id: uuid.UUID, correlation_id: Optional[str] = None
+    ) -> dict[str, Any]:
+        """
+        The wording of the APPROVED patient report, as data, so that the portal can show it and read it aloud.
+
+        It is the same document as the download, under the same conditions: released, mine, not withdrawn, approved and
+        eligible. Nothing is written, shortened or rephrased here. The content is checked against the hash the Approver
+        approved before any of it leaves. The technical details printed for a doctor are not included.
+        """
+        self._require_patient_session(patient_session)
+        row = self._query_one(
+            self._MY_RELEASED_REPORTS_SQL + " AND rep.id = %s",
+            (patient_session.patient_id, patient_session.org_id, report_id),
+        )
+        if row is None:
+            raise NotFoundError(REPORT_NOT_FOUND)
+        if row[8] is not None:
+            self._audit_portal_withdrawn_reads(patient_session, [row[0]], "summary")
+            return {"status": PORTAL_REPORT_WITHDRAWN, "report_id": row[0], "released_at": row[2], "withdrawn_at": row[8]}
+
+        from clinical import patient_report
+
+        record = self._query_one(
+            "SELECT pr.version, pr.content_hash, pr.content, pr.content_sha256, rep.content_hash, "
+            "pr.data_provenance, pr.approved_by "
+            "FROM patient_reports pr "
+            "JOIN reports rep ON rep.org_id = pr.org_id AND rep.id = pr.report_id "
+            "JOIN interpretations i ON i.org_id = rep.org_id AND i.id = rep.interpretation_id "
+            "JOIN vcfs v ON v.org_id = i.org_id AND v.id = i.vcf_id "
+            "JOIN sequencing_runs sr ON sr.org_id = v.org_id AND sr.id = v.sequencing_run_id "
+            "JOIN samples s ON s.org_id = sr.org_id AND s.sample_id = sr.sample_id "
+            "JOIN orders o ON o.org_id = s.org_id AND o.order_id = s.order_id "
+            "WHERE o.patient_id = %s AND pr.org_id = %s AND pr.report_id = %s "
+            "AND pr.status = 'approved' AND pr.tombstoned_at IS NULL",
+            (patient_session.patient_id, patient_session.org_id, report_id),
+        )
+        if record is None:
+            raise ReportDocumentUnavailableError("no approved patient report")
+        version, content_hash, content, content_sha256, sealed_hash, provenance, approved_by = record
+        if content_hash != sealed_hash:
+            raise FinalReportIntegrityError("the patient report was made from other content than the approved report")
+        if patient_report.sha256_of(content) != content_sha256:
+            raise FinalReportIntegrityError("the patient report wording does not match what was approved")
+        self._require_patient_report_releasable(patient_session, provenance, approved_by)
+        return {"content": content, "released_at": row[2], "patient_report_version": version}
+
+    def _require_patient_report_releasable(
+        self, patient_session: "PatientSession", provenance: Any, approved_by: Any
+    ) -> None:
+        """An approved patient report reaches its patient only from verified records (or where synthetic data is allowed)."""
+        from clinical import deployment_environment
+
         marked = self._database_marked_non_production()
         if deployment_environment.database_problem(marked) or not (
             deployment_environment.synthetic_data_allowed(marked)
@@ -8424,12 +8544,6 @@ class DataAccess:
             )
         ):
             raise ReportDocumentUnavailableError("the patient report is not eligible for release")
-        store, _days = self._artifact_settings()
-        try:
-            data = astore.verified_read(store, key, version_id, sha256, int(size))
-        except (astore.ArtifactObjectCorrupt, astore.ArtifactObjectMissing) as exc:
-            raise FinalReportIntegrityError("the patient report file is missing or does not match its recorded hash") from exc
-        return {"data": data, "released_at": row[2], "patient_report_version": version}
 
     def _audit_portal_withdrawn_reads(self, patient_session: "PatientSession", report_ids: list[Any], surface: str) -> None:
         """
@@ -10374,6 +10488,18 @@ class DataAccess:
             self.log_failed_login(email, org_id, ip_address, reason="patient_login_disabled")
             raise AuthenticationError()
 
+        return self._open_patient_session(patient_login_id, patient_id, org_id, ip_address, user_agent, now)
+
+    def _open_patient_session(
+        self,
+        patient_login_id: uuid.UUID,
+        patient_id: uuid.UUID,
+        org_id: uuid.UUID,
+        ip_address: Optional[str],
+        user_agent: Optional[str],
+        now: _datetime.datetime,
+    ) -> "PatientSession":
+        """Opens the session of a patient who has JUST proved who they are. Its only callers are the two patient sign-ins."""
         self._execute(
             "UPDATE patient_logins SET failed_login_attempts = 0, locked_until = NULL, updated_at = %s "
             "WHERE patient_login_id = %s AND org_id = %s",
@@ -10424,6 +10550,62 @@ class DataAccess:
             patient_id=patient_id,
             org_id=org_id,
         )
+
+    @auditable(
+        action={
+            "success": "patient_login_succeeded",
+            "error": "patient_login_failed",
+            "denied": "patient_login_failed",
+        },
+        resource_type="patient_session",
+        resource_id_from_result=lambda result: result.session_id if result else None,
+        resource_id_transform=session_audit_ref,
+        requires_session=False,
+        details_builder=lambda params, result: {
+            "session_ref": session_audit_ref(result.session_id) if result else None,
+            "patient_login_id": str(result.patient_login_id) if result else None,
+            "verified_by": params.get("provider"),
+        },
+        # DBP-01: NOT atomic, for the same reason as login(): the refusal's audit row must survive the refusal.
+        atomic=False,
+    )
+    @transactional
+    def patient_login_verified_email(
+        self,
+        email: str,
+        provider: str,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> "PatientSession":
+        """
+        Sign in a patient whose address an identity provider has verified (Google or Microsoft).
+
+        THE CALLER MUST HAVE PROVED THE ADDRESS (`clinical.federated_login.verified_email`): no password is checked here.
+        Nothing is created. The session opens only if exactly ONE credential with that address is usable: its own switch
+        and its hospital's are on and it is not locked. None, or accounts in two hospitals, is the generic refusal;
+        nobody is chosen for the person, who can still sign in with their password.
+        """
+        now = self._clock.now()
+        address = email.strip() if isinstance(email, str) else ""
+        if not (0 < len(address) <= 320) or "\x00" in address:
+            raise AuthenticationError()
+        candidates = self._query(
+            "SELECT l.patient_login_id, l.patient_id, l.org_id, l.locked_until, l.disabled, o.status, o.disabled "
+            "FROM patient_logins l JOIN organisations o ON o.org_id = l.org_id "
+            "WHERE lower(btrim(l.email)) = lower(%s) ORDER BY l.org_id, l.patient_login_id LIMIT %s",
+            (address, LOGIN_RESOLUTION_BUDGET + 1),
+        )
+        usable = [
+            c
+            for c in candidates
+            if not c[4] and c[5] == "active" and not c[6] and not (c[3] is not None and c[3] > now)
+        ]
+        if len(usable) != 1 or len(candidates) > LOGIN_RESOLUTION_BUDGET:
+            reason = "ambiguous_identity" if len(usable) > 1 else "no_usable_patient_login"
+            self.log_failed_login(address, None, ip_address, reason=reason)
+            raise AuthenticationError()
+        patient_login_id, patient_id, org_id = usable[0][:3]
+        return self._open_patient_session(patient_login_id, patient_id, org_id, ip_address, user_agent, now)
 
     @auditable(
         action="patient_login_succeeded",

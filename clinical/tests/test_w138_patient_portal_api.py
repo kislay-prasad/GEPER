@@ -1001,6 +1001,8 @@ class TestThePatientSurfaceIsSixRoutesAndAcceptsNoPatientIdentifier:
             "/portal/me/consents",
             # Product decision: the signed PDF of the caller's OWN released report. A resource id, as on the single read.
             "/portal/me/reports/{report_id}/document",
+            # The same document as text.
+            "/portal/me/reports/{report_id}/summary",
         }, served
 
     def test_no_administrative_operation_is_reachable_from_a_NON_administrative_module(self):

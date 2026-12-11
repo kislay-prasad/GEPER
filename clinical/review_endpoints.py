@@ -969,6 +969,52 @@ def final_report_renderer_status(
     return JSONResponse(content={"available": bool(available)})
 
 
+@router.get(
+    "/reports/{report_id}/patient-summary",
+    summary="The sealed patient summary of a report, or the preview of what sealing would store (nothing is written)",
+    responses={**_COMMON, 400: {"model": ErrorResponse, "description": "The report has no result document to summarise"}},
+)
+def get_patient_summary(
+    report_id: str,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    """`DataAccess.get_report_patient_summary`, and nothing else. The body is built only from fixed sentences (clinical/patient_summary.py)."""
+    target = _target(report_id)
+    try:
+        record = dao.get_report_patient_summary(session, target)
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return JSONResponse(status_code=status.HTTP_200_OK, content=jsonable_encoder(record))
+
+
+@router.post(
+    "/reports/{report_id}/patient-summary",
+    summary="Seal the patient summary of an approved report (the Approver who signed). It is shown to the patient only if the deployment switch is on",
+    responses={**_COMMON, 400: {"model": ErrorResponse, "description": "Not approved, retracted, already sealed, or no result document to summarise"}},
+)
+def seal_patient_summary(
+    report_id: str,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    """`DataAccess.seal_patient_summary`, and nothing else. The caller supplies no text: the body is built by the server."""
+    target = _target(report_id)
+    try:
+        record = dao.seal_patient_summary(session, target)
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return JSONResponse(status_code=status.HTTP_201_CREATED, content=jsonable_encoder(record))
+
+
 @router.post(
     "/reports/{report_id}/final-report",
     summary="Generate and store the final signed report of an approved report (the Approver who signed)",

@@ -1062,7 +1062,8 @@ class TestEveryOrganisationScopedTable:
         # MIGRATIONS 0029-0031 (India compliance engineering): 44 -> 55; guardian consent (4: guardian_consent_policy_versions, guardians, guardian_authorisations,
         # guardian_authorisation_events), request periods (1: data_principal_request_period_versions) and the breach ledger (6: breach_incidents, breach_evidence,
         # breach_reports, breach_report_events, breach_affected_persons, breach_notice_deliveries)
-        assert len(tables) == 59 and {"staff_invitations", "genomic_result_documents", "data_principal_requests", "data_principal_request_events", *INDIA_ENGINEERING_TABLES} <= set(tables), tables
+        # MIGRATION 0040 (option B1): 59 -> 60; the new one is `patient_report_summaries`
+        assert len(tables) == 60 and {"staff_invitations", "genomic_result_documents", "data_principal_requests", "data_principal_request_events", *INDIA_ENGINEERING_TABLES} <= set(tables), tables
         with_b = [
             t
             for t in tables
@@ -1103,7 +1104,7 @@ class TestEveryOrganisationScopedTable:
         # (`genomic_result_documents`, MIGRATION 0026, and the two DPDP request tables, MIGRATION 0027, are read by both roles)
         # + the 11 India-engineering tables of MIGRATIONS 0029-0031, read by both roles
         # + MIGRATION 0038 (BE-019): `idempotency_keys`, read by both roles (= 56 / 55)
-        assert readable == (56 if role == "web" else 55)  # MIGRATIONS 0035 and 0036: three more tables read by both roles; 0038 one more
+        assert readable == (57 if role == "web" else 56)  # MIGRATIONS 0035 and 0036: three more tables read by both roles; 0038 and 0040 one each
 
     @pytest.mark.parametrize("role", ["web", "worker"])
     def test_bound_to_a_no_table_accepts_an_update_a_delete_or_an_insert_for_b(
@@ -1860,6 +1861,8 @@ class TestTheNewRolesHoldWhatTheLegacyRoleHeld:
                 continue  # MIGRATION 0035 (QA-BUG-010): two NEW append-only tables: read and insert, never UPDATE or DELETE
             if relname in INDIA_ENGINEERING_TABLES and attname is None and privilege in ("SELECT", "INSERT"):
                 continue  # MIGRATIONS 0029-0031: eleven NEW append-only tables: read and insert, never UPDATE or DELETE
+            if relname == "patient_report_summaries" and attname is None and privilege in ("SELECT", "INSERT"):
+                continue  # MIGRATION 0040 (option B1): a NEW append-only table: read and insert, never UPDATE or DELETE
             if relname == "idempotency_keys" and attname is None and privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
                 continue  # MIGRATION 0038 (BE-019): a NEW table (not in the snapshot): the bookkeeping for retried writes; row-level security binds it to the organisation
             if relname == "patient_logins" and attname is not None and attname != "auth_verified_at" and privilege == "UPDATE":

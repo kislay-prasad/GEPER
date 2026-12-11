@@ -120,7 +120,8 @@ class TestStructure:
         # 133: 128 (master: 126 + 2 BE-011 read handlers) + 5 for QA-BUG-010 (+3 on `workflow_endpoints.py`) and QA-BUG-002 (+2 on `clinic_endpoints.py`).
         # 134: 133 + 1 for migration 0039 (`request_my_order_cancellation` on `portal_endpoints.py`).
         # 137: 134 + 3 for migration 0040 (`get_my_report_summary`, `get_patient_summary`, `seal_patient_summary`).
-        assert count == 137, f"the census of route handlers changed: {count} (was 137)"
+        # 138: 137 + 1 for `data_principal_request_inbox` (the read-only staff inbox of waiting requests).
+        assert count == 138, f"the census of route handlers changed: {count} (was 138)"
 
 
 class TestTheHandlerReallyRunsOffTheLoop:

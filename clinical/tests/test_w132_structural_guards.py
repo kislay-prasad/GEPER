@@ -664,6 +664,7 @@ class TestTheRouteCensus:
             # INDIA-READINESS / DPDP (migration 0027): staff record, list and close data-principal requests (Legal and Privacy closes).
             ("/review/data-principal-requests", ("GET",)),
             ("/review/data-principal-requests", ("POST",)),
+            ("/review/data-principal-requests/inbox", ("GET",)),  # the staff inbox of waiting requests (read-only; docs/india_readiness/53)
             ("/review/data-principal-requests/{request_id}/events", ("POST",)),
             # INDIA COMPLIANCE ENGINEERING (migrations 0029-0031): guardian consent, per-kind request periods and the published timelines, the breach ledger.
             ("/clinic/guardian-authorisations/{authorisation_id}/verification", ("POST",)),
@@ -830,7 +831,8 @@ class TestTheRouteCensus:
         # 142: 140 + 2 read-only routes from BE-011 (`GET /review/breach-incidents/due-soon`, `GET .../{incident_id}/evidence-bundle`).
         # 140: 118 + 22 for INDIA COMPLIANCE ENGINEERING (guardian consent +8, request periods +2, published timelines +1, breach ledger +11).
         # 151: 148 + 3 for migration 0040 (the sealed patient summary: one portal GET, and a staff GET and POST).
-        assert len(census) == 151, census
+        # 152: 151 + 1 for the read-only staff inbox of waiting Data Principal requests (`GET /review/data-principal-requests/inbox`).
+        assert len(census) == 152, census
         assert all(path and path.startswith("/") for path, _ in census), census
         assert all(methods for _, methods in census), census
 

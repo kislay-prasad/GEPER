@@ -69,7 +69,8 @@ class TestDefaults:
             assert made["due_by"] - made["submitted_at"] == DATA_PRINCIPAL_REQUEST_DEFAULT_DAYS[kind] * DAY
             break
         staff = world["a"]["staff"]  # staff recording has no per-patient open cap
-        for kind in DATA_PRINCIPAL_REQUEST_KINDS[1:]:
+        # `order_cancellation` is recorded only through its own act (it names an order; migration 0039), never by the generic staff path
+        for kind in [k for k in DATA_PRINCIPAL_REQUEST_KINDS[1:] if k != "order_cancellation"]:
             made = dao.record_data_principal_request(staff, world["a"]["first_patient"], kind, f"{kind} by phone")
             assert made["due_by"] - made["submitted_at"] == DATA_PRINCIPAL_REQUEST_DEFAULT_DAYS[kind] * DAY
 

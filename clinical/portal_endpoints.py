@@ -230,6 +230,8 @@ class PortalDataPrincipalRequest(BaseModel):
     status: str
     overdue: bool
     events: List[PortalDataPrincipalRequestEvent]
+    # Only an `order_cancellation` request names an order (migration 0039); null for every other kind.
+    order_id: Optional[str] = None
 
 
 PORTAL_DATA_PRINCIPAL_REQUEST_NOTICE = (
@@ -833,6 +835,7 @@ def _portal_dpr(r: dict) -> PortalDataPrincipalRequest:
             PortalDataPrincipalRequestEvent(event=e["event"], recorded_at=e["recorded_at"].isoformat(), note=e["note"])
             for e in r.get("events", [])
         ],
+        order_id=str(r["order_id"]) if r.get("order_id") else None,
     )
 
 
@@ -866,6 +869,51 @@ def submit_my_data_principal_request(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     created["details"] = body.details.strip()
+    return _portal_dpr(created)
+
+
+class PortalOrderCancellationBody(BaseModel):
+    """An optional reason, in the patient's own words. Nothing else: the order comes from the path, the patient from the session."""
+
+    reason: Optional[str] = None
+
+
+@router.post(
+    "/me/tests/{order_id}/cancellation-requests",
+    status_code=status.HTTP_201_CREATED,
+    response_model=PortalDataPrincipalRequest,
+    summary="Ask for one of the patient's own test orders to be cancelled (staff review it; nothing is cancelled by asking)",
+)
+def request_my_order_cancellation(
+    order_id: str,
+    request: Request,
+    body: PortalOrderCancellationBody = PortalOrderCancellationBody(),
+    patient_session: PatientSession = Depends(_get_patient_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> PortalDataPrincipalRequest:
+    """`order_id` is a RESOURCE identifier that can only pick among the caller's own orders (the lookup is bound to the session's patient and
+    organisation). An unknown id, a malformed id and another patient's order are the same anonymous refusal. A second request while one is open,
+    or for an order already cancelled, is a 409. A minor without a valid guardian authorisation is a 403, as for every portal request."""
+    try:
+        target = uuid.UUID(order_id)
+    except ValueError:
+        raise _anonymous_refusal()
+    try:
+        created = dao.submit_my_order_cancellation_request(
+            patient_session, target, body.reason, correlation_id=_correlation_id(request)
+        )
+    except (NotFoundError, AuthorizationError):
+        raise _anonymous_refusal()
+    except DataPrincipalRequestError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except GuardianConsentRequired:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Requests for a patient under 18 are made by their parent or guardian through the hospital's data protection contact.",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    created["details"] = (body.reason or "").strip() or "The patient asks for this order to be cancelled."
     return _portal_dpr(created)
 
 

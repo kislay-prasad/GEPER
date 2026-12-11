@@ -2362,6 +2362,7 @@ ORG_SCOPED_TABLES = (
     "sample_qc_correction_requests",
     "sample_qc_correction_decisions",
     "patient_duplicate_decisions",
+    "patient_report_summaries",  # migration 0040 (option B1)
 )
 
 
@@ -9384,11 +9385,9 @@ class DataAccess:
         )
         if row is None or row[8] is not None or row[4]:
             raise NotFoundError(REPORT_NOT_FOUND)
+        # Bound to the session's patient and organisation AGAIN (the chain from `patients`), not only through the id the first statement proved.
         sealed = self._query_one(
-            "SELECT s.body, s.body_sha256, s.report_content_hash, r.content_hash FROM patient_report_summaries s "
-            "JOIN reports r ON r.org_id = s.org_id AND r.id = s.report_id "
-            "WHERE s.org_id = %s AND s.report_id = %s",
-            (patient_session.org_id, report_id),
+            self._MY_REPORT_SUMMARY_SQL, (patient_session.patient_id, patient_session.org_id, report_id)
         )
         if sealed is None:
             raise NotFoundError(REPORT_NOT_FOUND)
@@ -11223,6 +11222,16 @@ class DataAccess:
         ") sup ON TRUE "
         "WHERE p.patient_id = %s AND p.org_id = %s "
         "  AND rep.state = 'released'"
+    )
+
+    # The sealed summary of ONE of the session's own reports: anchored on `patients` (patient and organisation bound from the session) and walked down
+    # the same chain as every portal read; `prs` is the summary row (the chain already uses `s` for samples).
+    _MY_REPORT_SUMMARY_SQL = (
+        "SELECT prs.body, prs.body_sha256, prs.report_content_hash, rep.content_hash, p.patient_id AS anchor_patient_id "
+        + _PATIENT_INTERPRETATION_CHAIN
+        + "JOIN reports rep ON rep.org_id = i.org_id AND rep.interpretation_id = i.id "
+        "JOIN patient_report_summaries prs ON prs.org_id = rep.org_id AND prs.report_id = rep.id "
+        "WHERE p.patient_id = %s AND p.org_id = %s AND rep.id = %s"
     )
 
     @auditable(

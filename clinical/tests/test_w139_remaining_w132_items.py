@@ -324,6 +324,9 @@ AUTHENTICATED_STAFF_ROUTES = (
     ("GET", "/review/final-report/renderer-status", None),
     ("POST", f"/review/reports/{_UNKNOWN_UUID}/final-report", None),
     ("GET", f"/review/reports/{_UNKNOWN_UUID}/final-report-record", None),
+    # Migration 0040 (option B1): preview/read and seal of a report's plain-language patient summary.
+    ("GET", f"/review/reports/{_UNKNOWN_UUID}/patient-summary", None),
+    ("POST", f"/review/reports/{_UNKNOWN_UUID}/patient-summary", None),
     ("GET", f"/review/reports/{_UNKNOWN_UUID}/final-report/{_UNKNOWN_UUID}", None),
     ("GET", f"/review/reports/{_UNKNOWN_UUID}/retracted-final-report/{_UNKNOWN_UUID}", None),  # RPT-13: audit-only read of a retracted report
     # D-07: five more staff routes (legal holds and the final-artefact reconciliation).
@@ -1828,7 +1831,7 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 97: 93 with MIGRATION 0026 (the two analysis-layer result routes) plus the report render gate and the three DPDP list, record and event routes (MIGRATION 0027).
         # 118: 97 + 21 STAFF routes of INDIA COMPLIANCE ENGINEERING (the 22nd, GET /portal/me/request-timelines, is a patient route).
         # 125: 120 (118 + the two BE-011 read routes) + 5 for QA-BUG-010 (3 QC-correction routes) and QA-BUG-002 (2 duplicate-decision routes).
-        assert len(AUTHENTICATED_STAFF_ROUTES) == 125, "a staff route left the list without being probed"
+        assert len(AUTHENTICATED_STAFF_ROUTES) == 127, "a staff route left the list without being probed"
         assert any(path.startswith("/auth/logout") for _, path, _ in AUTHENTICATED_STAFF_ROUTES), (
             "the logout route left the list -- it is the entire reason this class exists"
         )
@@ -1863,7 +1866,7 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 728 with ONB-53 (option C): the two retention-policy probes (91 x 8).
         # 776 (97 x 8): the analysis-layer result routes, the report-render gate probe and the three Data Principal request routes.
         # 944 (118 x 8): the 21 staff routes of INDIA COMPLIANCE ENGINEERING (guardian consent, request periods, breach ledger).
-        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 1000, observed  # 125 x 8
+        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 1016, observed  # 127 x 8 (127 = 125 + the two option-B1 patient-summary routes, migration 0040)
         assert len(set(observed.values())) == 1, {k: (s, b[:120]) for k, (s, b) in observed.items()}
         assert set(observed.values()) == {THE_REFUSAL}, observed
 

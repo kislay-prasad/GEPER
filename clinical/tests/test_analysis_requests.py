@@ -297,6 +297,37 @@ class TestOutcomes:
         assert dao.record_analysis_request_outcome(system, made["request_id"], "retry", error_code="bij_ai_timeout")
         assert _row(conn, made["request_id"])[:3] == ("queued", 1, "bij_ai_timeout")
 
+    def test_a_service_failure_stays_dispatched_and_a_later_completion_clears_it(self, dao, conn, world):
+        org = world["a"]
+        _, sample_id, _ = _sample(dao, org)
+        made = _ask(dao, org["staff"], sample_id)
+        system = _system(dao, org)
+        dao.claim_due_analysis_requests(system)
+        assert not dao.record_analysis_request_outcome(system, made["request_id"], "service_failed", error_code="bij_ai_run_failed")
+        assert dao.record_analysis_request_outcome(system, made["request_id"], "dispatched", submission_id="sub-1")
+        assert dao.record_analysis_request_outcome(system, made["request_id"], "service_failed", error_code="bij_ai_run_failed")
+        assert _row(conn, made["request_id"])[:3] == ("dispatched", 1, "bij_ai_run_failed")
+        [listed] = dao.list_dispatched_analysis_requests(system)
+        assert listed["last_error_code"] == "bij_ai_run_failed" and listed["stale"] is False
+        interpretation_id = uuid.uuid4()
+        assert dao.record_analysis_request_outcome(system, made["request_id"], "completed", interpretation_id=interpretation_id)
+        assert _row(conn, made["request_id"]) == ("completed", 1, None, "sub-1", interpretation_id)
+
+    def test_a_dispatched_request_is_stale_only_after_the_wait(self, dao, conn, world):
+        org = world["a"]
+        _, sample_id, _ = _sample(dao, org)
+        made = _ask(dao, org["staff"], sample_id)
+        system = _system(dao, org)
+        dao.claim_due_analysis_requests(system)
+        dao.record_analysis_request_outcome(system, made["request_id"], "dispatched", submission_id="sub-1")
+        assert [d["stale"] for d in dao.list_dispatched_analysis_requests(system, stale_after_seconds=3600)] == [False]
+        assert [d["stale"] for d in dao.list_dispatched_analysis_requests(system)] == [False]  # no wait given: never stale
+        with conn.cursor() as cur:
+            cur.execute("UPDATE analysis_requests SET updated_at = updated_at - interval '2 hours' WHERE request_id = %s", (made["request_id"],))
+        conn.commit()
+        assert [d["stale"] for d in dao.list_dispatched_analysis_requests(system, stale_after_seconds=3600)] == [True]
+        assert [d["stale"] for d in dao.list_dispatched_analysis_requests(system)] == [False]
+
     def test_completed_cannot_skip_dispatched(self, dao, conn, world):
         org = world["a"]
         _, sample_id, _ = _sample(dao, org)
@@ -313,6 +344,7 @@ class TestOutcomes:
             ("completed", {}),
             ("failed", {}),
             ("retry", {}),
+            ("service_failed", {}),
             ("failed", {"error_code": "Has Spaces"}),
         ],
     )

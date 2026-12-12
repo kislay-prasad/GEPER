@@ -17,8 +17,13 @@ One pass, per active organisation that has an API key configured:
      is a REPLAY on the service (200), never a second run. 202/200 -> dispatched. 400 (the service refused the VCF path or the
      body) and 409 (the key is on file with different work) -> failed, with a clinical exception on the order. 401/403 -> retry
      (a key problem an operator fixes; the attempts still run out). 5xx, 429 or no answer -> retry;
-  3. for each dispatched request, `GET /interpretations/{id}`: `complete` with an interpretation id -> completed; `failed` or
-     `cancelled` -> failed (the service's own worker records the clinical exception for a failed run, so this does not add one).
+  3. for each dispatched request, `GET /interpretations/{id}`: `complete` with an interpretation id -> completed; `cancelled` ->
+     failed. `failed` is NOT final on the service (its retry scheduler can put the same submission back in the queue once the clinical
+     exception is resolved), so the request STAYS dispatched with `bij_ai_run_failed` noted, and a later `complete` is still linked
+     (the service's own worker records the clinical exception for a failed run, so this does not add one). 404 (the service no
+     longer knows the submission) -> failed, with a clinical exception on the order. A request with no change for
+     ANALYSIS_SENDER_MAX_WAIT_HOURS (default 168, a week) -> failed as `bij_ai_no_result`, with a clinical exception, so a request
+     the service never finishes cannot block its sample for ever.
 
 Configuration (nothing has a default that sends anything):
   BIJ_AI_API_URL                      the service's base URL. https, or http only with ANALYSIS_SENDER_ALLOW_HTTP=1 (a local stack).
@@ -27,6 +32,7 @@ Configuration (nothing has a default that sends anything):
   GEPER_ANALYSIS_SENDER_DATA_CLASS    must be "synthetic" (see above).
   CLINICAL_WORKER_DSN(_FILE)          the clinical database, as the other workers.
   ANALYSIS_SENDER_POLL_INTERVAL       seconds between passes (default 30).
+  ANALYSIS_SENDER_MAX_WAIT_HOURS      hours a dispatched request may go without any change before it is failed (default 168).
 """
 
 from __future__ import annotations
@@ -50,6 +56,9 @@ DATA_CLASS_ENV = "GEPER_ANALYSIS_SENDER_DATA_CLASS"
 API_URL_ENV = "BIJ_AI_API_URL"
 API_KEYS_ENV = "ANALYSIS_SENDER_API_KEYS"
 ALLOW_HTTP_ENV = "ANALYSIS_SENDER_ALLOW_HTTP"
+MAX_WAIT_ENV = "ANALYSIS_SENDER_MAX_WAIT_HOURS"
+DEFAULT_MAX_WAIT_SECONDS = 168 * 3600
+RUN_FAILED_CODE = "bij_ai_run_failed"
 _HTTP_TIMEOUT_SECONDS = 30
 _SYSTEM_SESSION_REUSE_SECONDS = 12 * 3600  # as exception_retry_worker (IDN-13)
 _DB_LOSS_LIMIT = 3
@@ -110,13 +119,35 @@ def parse_api_keys(value: Optional[str]) -> Dict[uuid.UUID, str]:
     return keys
 
 
+def parse_max_wait_seconds(value: Optional[str]) -> int:
+    """ANALYSIS_SENDER_MAX_WAIT_HOURS -> seconds. Unset is the default; anything but a whole number of hours, at least 1, is refused."""
+    raw = (value or "").strip()
+    if not raw:
+        return DEFAULT_MAX_WAIT_SECONDS
+    try:
+        hours = int(raw)
+    except ValueError:
+        raise SenderConfigError(f"{MAX_WAIT_ENV} must be a whole number of hours") from None
+    if hours < 1:
+        raise SenderConfigError(f"{MAX_WAIT_ENV} must be at least 1")
+    return hours * 3600
+
+
 def submission_key(request_id: Any) -> str:
     return f"{SUBMISSION_KEY_PREFIX}{request_id}"
 
 
 class AnalysisRequestSender:
-    def __init__(self, data_access, base_url: str, api_keys: Dict[uuid.UUID, str], transport: Transport = urllib_transport):
+    def __init__(
+        self,
+        data_access,
+        base_url: str,
+        api_keys: Dict[uuid.UUID, str],
+        transport: Transport = urllib_transport,
+        max_wait_seconds: int = DEFAULT_MAX_WAIT_SECONDS,
+    ):
         self.data_access = data_access
+        self.max_wait_seconds = int(max_wait_seconds)
         self.base_url = base_url
         self.api_keys = dict(api_keys)
         self.transport = transport
@@ -161,7 +192,7 @@ class AnalysisRequestSender:
 
     def run_once(self) -> Dict[str, int]:
         """One pass over every active organisation with a key. Returns counts, for logs and tests."""
-        counts = {"dispatched": 0, "completed": 0, "failed": 0, "retry": 0}
+        counts = {"dispatched": 0, "completed": 0, "failed": 0, "retry": 0, "waiting": 0}
         for org_id in self.data_access.list_active_organisation_ids():
             key = self.api_keys.get(org_id)
             if key is None:
@@ -173,7 +204,9 @@ class AnalysisRequestSender:
                 session = self._session(org_id)
                 for request in self.data_access.claim_due_analysis_requests(session):
                     counts[self._send(session, key, request)] += 1
-                for request in self.data_access.list_dispatched_analysis_requests(session):
+                for request in self.data_access.list_dispatched_analysis_requests(
+                    session, stale_after_seconds=self.max_wait_seconds
+                ):
                     outcome = self._follow(session, key, request)
                     if outcome:
                         counts[outcome] += 1
@@ -222,20 +255,37 @@ class AnalysisRequestSender:
         try:
             status, answer = self.transport("GET", url, {"X-Api-Key": key}, None)
         except OSError:
-            return None
-        if status != 200 or not isinstance(answer, dict):
-            return None
-        state = answer.get("status")
+            status, answer = None, None
+        if status == 404:
+            # The service no longer knows the submission (its store was reset or the row was removed). Waiting would block the
+            # sample for ever: fail it, and tell a person.
+            self._record(session, request_id, "failed", error_code="bij_ai_submission_lost")
+            self._exception(session, request, "bij_ai_error_other", "The interpretation service no longer knows this request.")
+            return "failed"
+        state = answer.get("status") if status == 200 and isinstance(answer, dict) else None
         if state == "complete" and answer.get("interpretation_id"):
             try:
                 interpretation_id = uuid.UUID(str(answer["interpretation_id"]))
             except ValueError:
-                return None
-            self._record(session, request_id, "completed", interpretation_id=interpretation_id)
-            return "completed"
-        if state in ("failed", "cancelled"):
-            self._record(session, request_id, "failed", error_code=f"bij_ai_run_{state}")
+                interpretation_id = None
+            if interpretation_id is not None:
+                self._record(session, request_id, "completed", interpretation_id=interpretation_id)
+                return "completed"
+        if state == "cancelled":
+            self._record(session, request_id, "failed", error_code="bij_ai_run_cancelled")
             return "failed"
+        if request.get("stale"):
+            # Nothing changed for the whole wait (no answer, a run that stayed failed, or one that never finished).
+            self._record(session, request_id, "failed", error_code="bij_ai_no_result")
+            self._exception(
+                session, request, "bij_ai_error_other", "The interpretation service gave no result for this request in time."
+            )
+            return "failed"
+        if state == "failed":
+            # Not final: the service may retry this same submission. Note it once (re-noting would restart the wait every pass).
+            if request.get("last_error_code") != RUN_FAILED_CODE:
+                self._record(session, request_id, "service_failed", error_code=RUN_FAILED_CODE)
+            return "waiting"
         return None
 
     def _exception(self, session, request: Dict[str, Any], reason_code: str, message: str) -> None:
@@ -305,7 +355,12 @@ def main():
         sys.stderr.write(f"ERROR: refusing to start -- initialization failed: {type(exc).__name__}\n")
         sys.exit(1)
 
-    sender = AnalysisRequestSender(data_access, base_url, keys)
+    try:
+        max_wait_seconds = parse_max_wait_seconds(os.getenv(MAX_WAIT_ENV))
+    except SenderConfigError as exc:
+        sys.stderr.write(f"ERROR: refusing to start (analysis_request_sender) -- {exc}\n")
+        sys.exit(1)
+    sender = AnalysisRequestSender(data_access, base_url, keys, max_wait_seconds=max_wait_seconds)
     beat_file = heartbeat_path("analysis_request_sender")
 
     def beat() -> None:

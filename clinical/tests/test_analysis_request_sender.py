@@ -8,6 +8,7 @@ import uuid
 
 import pytest
 
+from clinical.data_access import AnalysisRequestRefusedError
 from clinical.tests.test_analysis_requests import VCF, _ask, _make_due, _row, _sample
 from clinical.tests.test_w135_patient_report_access import (  # noqa: F401  (fixtures are used by name)
     clinical_dsn,
@@ -17,9 +18,11 @@ from clinical.tests.test_w135_patient_report_access import (  # noqa: F401  (fix
 )
 from geper.api.analysis_request_sender import (
     AnalysisRequestSender,
+    DEFAULT_MAX_WAIT_SECONDS,
     SenderConfigError,
     load_config,
     parse_api_keys,
+    parse_max_wait_seconds,
     submission_key,
 )
 
@@ -53,6 +56,23 @@ def service():
 def _sender(dao, world, service, orgs=("a",)):
     keys = {world[tag]["org_id"]: f"synthetic-key-{tag}" for tag in orgs}
     return AnalysisRequestSender(dao, BASE, keys, transport=service)
+
+
+def _updated_at(conn, request_id):
+    with conn.cursor() as cur:
+        cur.execute("SELECT updated_at FROM analysis_requests WHERE request_id = %s", (request_id,))
+        value = cur.fetchone()[0]
+    conn.commit()
+    return value
+
+
+def _age(conn, request_id, seconds):
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE analysis_requests SET updated_at = updated_at - make_interval(secs => %s) WHERE request_id = %s",
+            (seconds, request_id),
+        )
+    conn.commit()
 
 
 def _exceptions(conn, order_id):
@@ -139,16 +159,102 @@ class TestFailures:
         assert [c[3]["submission_key"] for c in service.posts()] == [submission_key(made["request_id"])]
         assert _row(conn, made["request_id"])[:2] == ("dispatched", 2)
 
-    def test_a_failed_run_is_recorded_without_a_second_exception(self, dao, conn, world, service):
+    def test_a_failed_run_stays_dispatched_without_a_second_exception(self, dao, conn, world, service):
         org = world["a"]
         order_id, sample_id, _ = _sample(dao, org)
         made = _ask(dao, org["staff"], sample_id)
         sender = _sender(dao, world, service)
         sender.run_once()
         service.get_reply = (200, {"id": "sub-1", "status": "failed", "error_message": "synthetic"})
-        assert sender.run_once()["failed"] == 1
-        assert _row(conn, made["request_id"])[:3] == ("failed", 1, "bij_ai_run_failed")
+        assert sender.run_once()["waiting"] == 1
+        assert _row(conn, made["request_id"])[:3] == ("dispatched", 1, "bij_ai_run_failed")
         assert _exceptions(conn, order_id) == []  # the service's own worker records a failed run
+        # the sample stays blocked: the service may still retry this same submission
+        with pytest.raises(AnalysisRequestRefusedError):
+            _ask(dao, org["staff"], sample_id)
+
+    def test_a_failed_run_is_noted_once(self, dao, conn, world, service):
+        org = world["a"]
+        _, sample_id, _ = _sample(dao, org)
+        made = _ask(dao, org["staff"], sample_id)
+        sender = _sender(dao, world, service)
+        sender.run_once()
+        service.get_reply = (200, {"id": "sub-1", "status": "failed"})
+        sender.run_once()
+        first = _updated_at(conn, made["request_id"])
+        sender.run_once()
+        assert _updated_at(conn, made["request_id"]) == first  # re-noting would restart the wait on every pass
+
+    def test_a_run_the_service_retries_and_finishes_is_linked(self, dao, conn, world, service):
+        org = world["a"]
+        _, sample_id, _ = _sample(dao, org)
+        made = _ask(dao, org["staff"], sample_id)
+        sender = _sender(dao, world, service)
+        sender.run_once()
+        service.get_reply = (200, {"id": "sub-1", "status": "failed"})
+        sender.run_once()
+        service.get_reply = (200, {"id": "sub-1", "status": "queued"})  # the service's retry scheduler put it back
+        assert sender.run_once()["waiting"] == 0
+        interpretation_id = uuid.uuid4()
+        service.get_reply = (200, {"id": "sub-1", "status": "complete", "interpretation_id": str(interpretation_id)})
+        assert sender.run_once()["completed"] == 1
+        assert _row(conn, made["request_id"]) == ("completed", 1, None, "sub-1", interpretation_id)
+
+    def test_a_cancelled_run_fails(self, dao, conn, world, service):
+        org = world["a"]
+        _, sample_id, _ = _sample(dao, org)
+        made = _ask(dao, org["staff"], sample_id)
+        sender = _sender(dao, world, service)
+        sender.run_once()
+        service.get_reply = (200, {"id": "sub-1", "status": "cancelled"})
+        assert sender.run_once()["failed"] == 1
+        assert _row(conn, made["request_id"])[:3] == ("failed", 1, "bij_ai_run_cancelled")
+
+    def test_a_submission_the_service_lost_fails_with_a_clinical_exception(self, dao, conn, world, service):
+        org = world["a"]
+        order_id, sample_id, _ = _sample(dao, org)
+        made = _ask(dao, org["staff"], sample_id)
+        sender = _sender(dao, world, service)
+        sender.run_once()
+        service.get_reply = (404, {"detail": "Submission not found"})
+        assert sender.run_once()["failed"] == 1
+        assert _row(conn, made["request_id"])[:3] == ("failed", 1, "bij_ai_submission_lost")
+        assert _exceptions(conn, order_id) == ["bij_ai_error_other"]
+        assert _ask(dao, org["staff"], sample_id)["status"] == "queued"  # the sample is free again
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            (200, {"id": "sub-1", "status": "running"}),
+            (200, {"id": "sub-1", "status": "failed"}),
+            (503, None),
+            OSError("no answer"),
+        ],
+    )
+    def test_a_request_with_no_result_in_time_fails(self, dao, conn, world, service, reply):
+        org = world["a"]
+        order_id, sample_id, _ = _sample(dao, org)
+        made = _ask(dao, org["staff"], sample_id)
+        sender = _sender(dao, world, service)
+        sender.run_once()
+        service.get_reply = reply
+        sender.run_once()
+        assert _row(conn, made["request_id"])[0] == "dispatched"  # within the wait
+        _age(conn, made["request_id"], sender.max_wait_seconds + 60)
+        assert sender.run_once()["failed"] == 1
+        assert _row(conn, made["request_id"])[:3] == ("failed", 1, "bij_ai_no_result")
+        assert _exceptions(conn, order_id) == ["bij_ai_error_other"]
+
+    def test_a_late_completion_still_wins_over_the_wait(self, dao, conn, world, service):
+        org = world["a"]
+        _, sample_id, _ = _sample(dao, org)
+        made = _ask(dao, org["staff"], sample_id)
+        sender = _sender(dao, world, service)
+        sender.run_once()
+        _age(conn, made["request_id"], sender.max_wait_seconds + 60)
+        interpretation_id = uuid.uuid4()
+        service.get_reply = (200, {"id": "sub-1", "status": "complete", "interpretation_id": str(interpretation_id)})
+        assert sender.run_once()["completed"] == 1
 
 
 class TestConfiguration:
@@ -184,3 +290,10 @@ class TestConfiguration:
             with pytest.raises(SenderConfigError) as caught:
                 parse_api_keys(value)
             assert "secret-value-1" not in str(caught.value)
+
+    def test_the_wait_is_whole_hours_and_at_least_one(self):
+        assert parse_max_wait_seconds(None) == parse_max_wait_seconds("") == DEFAULT_MAX_WAIT_SECONDS == 168 * 3600
+        assert parse_max_wait_seconds("24") == 24 * 3600
+        for bad in ("0", "-3", "1.5", "a week"):
+            with pytest.raises(SenderConfigError):
+                parse_max_wait_seconds(bad)

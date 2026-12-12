@@ -7906,6 +7906,74 @@ ALTER TABLE patient_report_summaries ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant_bound ON patient_report_summaries FOR ALL TO clinical_web, clinical_worker USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
 CREATE POLICY auth_all ON patient_report_summaries FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
 CREATE POLICY tenant_bound_retention ON patient_report_summaries FOR ALL TO clinical_retention USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+-- ── from 0041_order_cancellation_reason.sql ──
+-- clinical/migrations/0041_order_cancellation_reason.sql
+-- Why an order was cancelled, in the words the hospital chose to record. ADDITIVE: no row changes (every existing cancellation has
+-- no reason, and the patient portal says so instead of guessing). The reason is shown to the patient it concerns, so it is
+-- written for them, and it can be set only by the cancellation itself and never changed afterwards.
+-- ROLLBACK: clinical/migrations_rollback/0041_order_cancellation_reason.rollback.sql
+--
+-- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('orders') AND attname = 'cancellation_reason' AND NOT attisdropped)
+-- MIGRATION-ASSERT: has_column_privilege('clinical_web', 'orders', 'cancellation_reason', 'UPDATE')
+-- MIGRATION-ASSERT: NOT has_column_privilege('clinical_web', 'orders', 'order_id', 'UPDATE')
+
+ALTER TABLE orders ADD COLUMN cancellation_reason TEXT
+    CONSTRAINT orders_cancellation_reason_length CHECK (cancellation_reason IS NULL OR char_length(btrim(cancellation_reason)) BETWEEN 1 AND 300);
+ALTER TABLE orders ADD CONSTRAINT orders_reason_only_when_cancelled CHECK (cancellation_reason IS NULL OR state = 'cancelled');
+GRANT UPDATE (cancellation_reason) ON orders TO clinical_web, clinical_worker;
+
+-- The reason is part of the record of the cancellation: once an order is cancelled it is not rewritten.
+CREATE OR REPLACE FUNCTION enforce_order_transitions() RETURNS TRIGGER AS $$
+DECLARE
+    old_rank INTEGER;
+    new_rank INTEGER;
+BEGIN
+    IF NEW.order_id IS DISTINCT FROM OLD.order_id
+       OR NEW.org_id IS DISTINCT FROM OLD.org_id
+       OR NEW.patient_id IS DISTINCT FROM OLD.patient_id
+       OR NEW.test_id IS DISTINCT FROM OLD.test_id
+       OR NEW.required_scope IS DISTINCT FROM OLD.required_scope
+       OR NEW.consent_id IS DISTINCT FROM OLD.consent_id
+       OR NEW.ordered_by IS DISTINCT FROM OLD.ordered_by
+       OR NEW.created_at IS DISTINCT FROM OLD.created_at
+    THEN
+        RAISE EXCEPTION 'orders: identity and provenance columns are immutable (order %)', OLD.order_id;
+    END IF;
+    IF OLD.state = 'cancelled' AND NEW.cancellation_reason IS DISTINCT FROM OLD.cancellation_reason THEN
+        RAISE EXCEPTION 'orders: the reason a cancelled order was cancelled cannot change (order %)', OLD.order_id;
+    END IF;
+    IF NEW.state IS DISTINCT FROM OLD.state THEN
+        IF OLD.state IN ('reported', 'closed', 'cancelled') THEN
+            RAISE EXCEPTION 'orders: a % order cannot change state (order %)', OLD.state, OLD.order_id;
+        END IF;
+        IF NEW.state <> 'cancelled' THEN
+            old_rank := CASE OLD.state WHEN 'draft' THEN 0 WHEN 'placed' THEN 1 WHEN 'sample_awaited' THEN 2 WHEN 'in_progress' THEN 3 ELSE 4 END;
+            new_rank := CASE NEW.state WHEN 'draft' THEN 0 WHEN 'placed' THEN 1 WHEN 'sample_awaited' THEN 2 WHEN 'in_progress' THEN 3 ELSE 4 END;
+            IF new_rank < old_rank THEN
+                RAISE EXCEPTION 'orders: state cannot move backwards, % -> % (order %)', OLD.state, NEW.state, OLD.order_id;
+            END IF;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+-- ── from 0042_patient_login_phone.sql ──
+-- clinical/migrations/0042_patient_login_phone.sql
+-- A patient's own mobile number for the text-message sign-in code. ADDITIVE and optional: nobody has one until they add it
+-- and confirm it with a code sent to it, and the portal works exactly as before without. Only the authenticator reads or
+-- writes these columns (column grants below); the request and worker roles never see them.
+-- ROLLBACK: clinical/migrations_rollback/0042_patient_login_phone.rollback.sql
+--
+-- MIGRATION-ASSERT: EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('patient_logins') AND attname = 'phone' AND NOT attisdropped)
+-- MIGRATION-ASSERT: has_column_privilege('clinical_auth', 'patient_logins', 'phone', 'UPDATE')
+-- MIGRATION-ASSERT: NOT has_column_privilege('clinical_web', 'patient_logins', 'phone', 'SELECT')
+-- MIGRATION-ASSERT: NOT has_column_privilege('clinical_web', 'patient_logins', 'phone', 'UPDATE')
+
+ALTER TABLE patient_logins ADD COLUMN phone TEXT
+    CONSTRAINT patient_logins_phone_e164 CHECK (phone IS NULL OR phone ~ '^\+[1-9][0-9]{7,14}$');
+ALTER TABLE patient_logins ADD COLUMN phone_verified_at TIMESTAMPTZ;
+ALTER TABLE patient_logins ADD CONSTRAINT patient_logins_phone_verified_together CHECK ((phone IS NULL) = (phone_verified_at IS NULL));
+GRANT SELECT (phone, phone_verified_at), UPDATE (phone, phone_verified_at) ON patient_logins TO clinical_auth;
 
 -- ─── schema_migrations ───────────────────────────────────────────────────────
 --
@@ -8000,4 +8068,6 @@ INSERT INTO schema_migrations (version, name, checksum) VALUES
     (37, 'organisation_timezone', '240529789f179f1b665ff17246621a21778ab1c791712aac370697fca7b0c122'),
     (38, 'idempotent_writes', 'bdd90dbd2a5a2b983bebf3fda58f5d7bc58cecbfec9fbd3da7ad46a1271de14a'),
     (39, 'order_cancellation_requests', '0aac9db02475f6d284af7f81f64d329cb77a3da88cdf120cbdfc8f5697bfd5ee'),
-    (40, 'patient_report_summaries', 'db67acce37999ecd5270b4fc9ba4416205929459d94509b9ab1bd5e3ebe9d855');
+    (40, 'patient_report_summaries', 'db67acce37999ecd5270b4fc9ba4416205929459d94509b9ab1bd5e3ebe9d855'),
+    (41, 'order_cancellation_reason', '6782e75fff5fa7283b51bd3c93713dbbb5f76483c30331d77974aa8d493a20da'),
+    (42, 'patient_login_phone', 'b95e504f1a5664f66bec87e9f2e52c3a8f4aa9e510ba28e3a1511b067fc91275');

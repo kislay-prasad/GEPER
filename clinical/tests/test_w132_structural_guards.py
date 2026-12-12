@@ -304,7 +304,9 @@ class TestCookiePolicyLivesInExactlyOneModule:
                 and call.func.attr == "set_cookie"
             ]
             if direct:
-                assert node.name == "_set_session_cookie", (
+                # The Google / Microsoft sign-in's ten-minute state cookie is not a session and cannot be `strict`.
+                # So are the two of the e-mailed sign-in code (the waiting code, the trusted device).
+                assert node.name in ("_set_session_cookie", "_set_sign_in_state_cookie", "_set_second_step_cookie"), (
                     f"{node.name} sets a cookie directly instead of going through "
                     "_set_session_cookie -- that is how two cookie policies begin"
                 )
@@ -452,8 +454,19 @@ class TestTheRouteCensus:
             # route on a staff router, and which this census would also catch
             # had anybody mounted it.
             ("/portal/me/trends", ("GET",)),
+            # Patient portal port. Read only, session-bound, no identifier of any kind.
+            ("/portal/me/account", ("GET",)),
+            ("/portal/me/test-details", ("GET",)),
+            ("/portal/me/consents", ("GET",)),
             ("/auth/login", ("POST",)),
             ("/portal/login", ("POST",)),
+            # "Continue with Google / Microsoft", patients only: which are offered, the way out, and the way back.
+            ("/portal/oauth/providers", ("GET",)),
+            # The e-mailed sign-in code: is one waiting, and here it is.
+            ("/portal/login/code", ("GET",)),
+            ("/portal/login/code", ("POST",)),
+            ("/portal/oauth/{provider}/start", ("GET",)),
+            ("/portal/oauth/{provider}/callback", ("GET",)),
             # w132c. The two logout routes. They are NOT on the auth router:
             # logout consumes a session, so each lives in the module that owns
             # its principal's dependency — /auth/logout on a second, unprefixed
@@ -749,6 +762,11 @@ class TestTheRouteCensus:
             # lockout. Every one is behind a session dependency; none takes an organisation.
             ("/auth/password", ("POST",)),
             ("/portal/password", ("POST",)),
+            # the patient's own mobile number for text-message sign-in codes (clinical/credential_endpoints.py): status, ask-for-a-code, forget
+            ("/portal/phone", ("DELETE",)),
+            ("/portal/phone", ("GET",)),
+            ("/portal/phone", ("POST",)),
+            ("/portal/phone/confirm", ("POST",)),
             ("/admin/users", ("POST",)),
             ("/admin/users/{user_id}/password", ("POST",)),
             ("/admin/users/{user_id}/unlock", ("POST",)),
@@ -830,9 +848,10 @@ class TestTheRouteCensus:
         # 118: 111 with MIGRATION 0026 (the two analysis-layer result GETs) plus 7 for INDIA-READINESS (data-summary, the DPDP data-principal requests, MIGRATION 0027: two portal routes and three review routes, and the report render gate).
         # 142: 140 + 2 read-only routes from BE-011 (`GET /review/breach-incidents/due-soon`, `GET .../{incident_id}/evidence-bundle`).
         # 140: 118 + 22 for INDIA COMPLIANCE ENGINEERING (guardian consent +8, request periods +2, published timelines +1, breach ledger +11).
+        # 163: 151 + 3 portal reads (`/portal/me/account`, `test-details`, `consents`) + 9 sign-in routes (code step 2, Google/Microsoft 3, phone 4).
         # 151: 148 + 3 for migration 0040 (the sealed patient summary: one portal GET, and a staff GET and POST).
         # 152: 151 + 1 for the read-only staff inbox of waiting Data Principal requests (`GET /review/data-principal-requests/inbox`).
-        assert len(census) == 152, census
+        assert len(census) == 164, census
         assert all(path and path.startswith("/") for path, _ in census), census
         assert all(methods for _, methods in census), census
 
@@ -1202,4 +1221,4 @@ class TestTheLoginModuleStillMintsAndDoesNotConsume:
     def test_the_twin_the_scan_sees_the_login_routes_that_are_there(self):
         decorators = self._decorators()
         assert sum("/auth/login" in d for d in decorators) == 1, decorators
-        assert sum("/portal/login" in d for d in decorators) == 1, decorators
+        assert sum("'/portal/login'" in d for d in decorators) == 1, decorators  # not the code step under it

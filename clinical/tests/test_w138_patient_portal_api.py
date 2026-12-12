@@ -1018,6 +1018,19 @@ class TestThePatientSurfaceIsSixRoutesAndAcceptsNoPatientIdentifier:
             "/portal/me/requests",
             # INDIA COMPLIANCE ENGINEERING: the published response period for each kind of request. Read-only, no identifier in any channel.
             "/portal/me/request-timelines",
+            # Patient portal port. Three read-only GETs bound from the session: no identifier in any channel.
+            "/portal/me/account",
+            "/portal/me/test-details",
+            "/portal/me/consents",
+            # The e-mailed sign-in code: is one waiting, and here it is. No identifier; the challenge is a signed cookie.
+            "/portal/login/code",
+            # "Continue with Google / Microsoft": which are offered, the way out, and the way back. Patients only.
+            "/portal/oauth/providers",
+            "/portal/oauth/{provider}/start",
+            "/portal/oauth/{provider}/callback",
+            # The patient's own mobile number for text-message sign-in codes: status, ask-for-a-code, confirm, forget.
+            "/portal/phone",
+            "/portal/phone/confirm",
         }, served
 
     def test_no_administrative_operation_is_reachable_from_a_NON_administrative_module(self):

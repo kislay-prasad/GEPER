@@ -38,6 +38,13 @@ PUBLIC = {
     ("POST", "/portal/login"): "patient sign-in",
     ("POST", "/auth/logout"): "clears a cookie; harmless without one",
     ("POST", "/portal/logout"): "clears a cookie; harmless without one",
+    # the patient portal port: the sign-in steps that come BEFORE a session exists. Each answers by a signed challenge cookie or an outside provider's
+    # redirect, never by a patient identifier, and each refuses a wrong or missing challenge.
+    ("GET", "/portal/login/code"): "is a sign-in code waiting (answers by the signed challenge cookie)",
+    ("POST", "/portal/login/code"): "redeems the e-mailed sign-in code (the challenge cookie is the credential)",
+    ("GET", "/portal/oauth/providers"): "which outside sign-ins are offered",
+    ("GET", "/portal/oauth/{provider}/start"): "starts an outside sign-in (redirect)",
+    ("GET", "/portal/oauth/{provider}/callback"): "the outside provider's way back (state cookie checked)",
     # authorised by a single-use token in the body, not by a session: the caller has no session yet
     ("POST", "/auth/activate/begin"): "invitation token",
     ("POST", "/auth/activate/complete"): "invitation token",

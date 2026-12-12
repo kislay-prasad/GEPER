@@ -7974,6 +7974,17 @@ ALTER TABLE patient_logins ADD COLUMN phone TEXT
 ALTER TABLE patient_logins ADD COLUMN phone_verified_at TIMESTAMPTZ;
 ALTER TABLE patient_logins ADD CONSTRAINT patient_logins_phone_verified_together CHECK ((phone IS NULL) = (phone_verified_at IS NULL));
 GRANT SELECT (phone, phone_verified_at), UPDATE (phone, phone_verified_at) ON patient_logins TO clinical_auth;
+-- ── from 0043_report_list_index.sql ──
+-- clinical/migrations/0043_report_list_index.sql
+-- Supports the staff report list (GET /review/reports): an organisation's reports, newest first, paged. ADDITIVE: one ordinary
+-- B-tree index, no data change and no grant change. Without it the list sorts every report of the organisation on each page.
+-- An operator with a large reports table can build the same index first with CREATE INDEX CONCURRENTLY under this name; the
+-- migration then fails on the duplicate name, so drop that prebuilt copy or record the migration by hand after checking it.
+-- ROLLBACK: clinical/migrations_rollback/0043_report_list_index.rollback.sql
+--
+-- MIGRATION-ASSERT: to_regclass('reports_org_created') IS NOT NULL
+
+CREATE INDEX reports_org_created ON reports (org_id, created_at DESC, id DESC);
 
 -- ─── schema_migrations ───────────────────────────────────────────────────────
 --
@@ -8070,4 +8081,5 @@ INSERT INTO schema_migrations (version, name, checksum) VALUES
     (39, 'order_cancellation_requests', '0aac9db02475f6d284af7f81f64d329cb77a3da88cdf120cbdfc8f5697bfd5ee'),
     (40, 'patient_report_summaries', 'db67acce37999ecd5270b4fc9ba4416205929459d94509b9ab1bd5e3ebe9d855'),
     (41, 'order_cancellation_reason', '6782e75fff5fa7283b51bd3c93713dbbb5f76483c30331d77974aa8d493a20da'),
-    (42, 'patient_login_phone', 'b95e504f1a5664f66bec87e9f2e52c3a8f4aa9e510ba28e3a1511b067fc91275');
+    (42, 'patient_login_phone', 'b95e504f1a5664f66bec87e9f2e52c3a8f4aa9e510ba28e3a1511b067fc91275'),
+    (43, 'report_list_index', '298818463dbfe35a52091f059a0506be2323ca6f3eee0488a6fac7595d38406f');

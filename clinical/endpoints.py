@@ -25,7 +25,7 @@ from __future__ import annotations
 import os
 import threading
 import uuid
-from typing import Iterator, Optional
+from typing import Iterator, List, Optional
 
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Response, status
 from fastapi.responses import JSONResponse
@@ -584,6 +584,30 @@ def staff_me(session: Session = Depends(_get_session)) -> CallerIdentity:
     `user_id` here (the login response has no body). There is no parameter, so it cannot be pointed
     at anybody else."""
     return CallerIdentity(user_id=str(session.user_id), org_id=str(session.org_id))
+
+
+class CallerAccess(BaseModel):
+    """The caller's OWN roles and the capabilities they grant. A hint for which screens to show: every route still checks the role itself,
+    and a role revoked mid-session disappears here on the next call."""
+
+    user_id: str
+    org_id: str
+    roles: List[str]
+    capabilities: List[str]
+
+
+@session_router.get(
+    "/auth/me/roles",
+    response_model=CallerAccess,
+    summary="The authenticated STAFF caller's own roles and what they may do",
+    responses={401: {"model": ErrorResponse, "description": "Not authenticated"}},
+)
+def staff_my_roles(session: Session = Depends(_get_session), dao: DataAccess = Depends(_get_data_access)) -> CallerAccess:
+    """`DataAccess.read_own_access`, and nothing else. No parameter and no body, so it cannot be pointed at anybody else."""
+    access = dao.read_own_access(session)
+    return CallerAccess(
+        user_id=str(access["user_id"]), org_id=str(access["org_id"]), roles=access["roles"], capabilities=access["capabilities"]
+    )
 
 
 @session_router.get(

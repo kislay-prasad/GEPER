@@ -1069,6 +1069,63 @@ def get_order(
     return _order_view(row)
 
 
+class OrderReportItem(BaseModel):
+    """One report reached from an order. `kind` is original, reanalysis or amendment; `superseded_by` names the
+    latest approved or released amendment of this report (a draft amendment supersedes nothing)."""
+
+    report_id: str
+    state: str
+    is_retracted: bool
+    created_at: str
+    approved_at: Optional[str] = None
+    released_at: Optional[str] = None
+    kind: str
+    superseded_by: Optional[str] = None
+
+
+class OrderReports(BaseModel):
+    order_id: str
+    reports: list[OrderReportItem]
+
+
+@router.get(
+    "/orders/{order_id}/reports",
+    response_model=OrderReports,
+    summary="The reports reached from one order of the caller's own organisation (Orderer, Lab technician, Interpreter, Approver, Auditor)",
+    responses=_DETAIL_RESPONSES,
+)
+def list_order_reports(
+    order_id: str,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> OrderReports:
+    """`DataAccess.list_order_reports`, and nothing else. An order with no report yet is an empty list; an unknown
+    or another organisation's order is 404. Read-only: states and dates, no report content."""
+    target = _target(order_id)
+    try:
+        rows = dao.list_order_reports(session, target)
+    except AuthorizationError:
+        raise _forbidden()
+    if rows is None:
+        raise _not_found()
+    return OrderReports(
+        order_id=str(target),
+        reports=[
+            OrderReportItem(
+                report_id=str(r["report_id"]),
+                state=r["state"],
+                is_retracted=r["is_retracted"],
+                created_at=_iso(r["created_at"]),
+                approved_at=_iso(r["approved_at"]),
+                released_at=_iso(r["released_at"]),
+                kind=r["kind"],
+                superseded_by=_text(r["superseded_by"]),
+            )
+            for r in rows
+        ],
+    )
+
+
 @router.get(
     "/patients/{patient_id}/consents",
     response_model=ConsentPage,

@@ -402,6 +402,7 @@ NO_RESOURCE_ID = {
     "list_patients",
     "list_orders",
     "list_samples",
+    "list_reports",  # the staff report list (GET /review/reports): a page of rows, like its siblings
     "list_staff_users",
     # Reads the caller's own organisation; the org is already recorded as the
     # audit row's org_id, and the return is a dict of fields, not an id.

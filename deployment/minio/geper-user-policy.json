@@ -35,6 +35,13 @@
       "Condition": {"Null": {"s3:object-lock-mode": ["true"]}}
     },
     {
+      "Sid": "NoReadWithoutAPinnedVersion",
+      "Effect": "Deny",
+      "Action": ["s3:GetObject", "s3:GetObjectVersion"],
+      "Resource": ["arn:aws:s3:::REPLACE_BUCKET/*"],
+      "Condition": {"Null": {"s3:versionid": ["true"]}}
+    },
+    {
       "Sid": "NeverDeleteNeverBypassNeverAdministerTheBucket",
       "Effect": "Deny",
       "Action": [

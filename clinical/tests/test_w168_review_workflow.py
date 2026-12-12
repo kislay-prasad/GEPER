@@ -675,6 +675,7 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
         # INDIA-READINESS / DPDP (migration 0027): a staff member closes or acknowledges a Data Principal request.
         "/review/data-principal-requests/{request_id}/events": ("POST",),
         "/review/data-principal-requests/inbox": ("GET",),  # the staff inbox of waiting requests (read-only)
+        "/review/reports": ("GET",),  # the staff report list (read-only)
         # INDIA-READINESS (migration 0031): the breach incident ledger and the regulator-report workflow. Nothing here transmits anything: a
         # person prepares a report, a different person decides it, and a person records that it was submitted elsewhere and later acknowledged.
         "/review/breach-incidents/due-soon": ("GET",),  # BE-011
@@ -734,8 +735,8 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
             )
         ]
         assert (
-            len(handlers) == 53
-        )  # 53: 51 + the staff cancel-request inbox (one read); 52: 50 + the two option-B1 patient-summary routes (migration 0040: preview, seal); 50: 48 + the two BE-011 read routes (due-soon, evidence-bundle); five writes and the three reads, plus the overnight-sprint routes (RPT-06/21/11/01, RPT-04, RPT-01) and RPT-13's audit read, plus the report-render gate and the three DPDP Data Principal request routes (migration 0027)
+            len(handlers) == 54
+        )  # 54: 53 + the staff report list (one read); 53: 51 + the staff cancel-request inbox (one read); 52: 50 + the two option-B1 patient-summary routes (migration 0040: preview, seal); 50: 48 + the two BE-011 read routes (due-soon, evidence-bundle); five writes and the three reads, plus the overnight-sprint routes (RPT-06/21/11/01, RPT-04, RPT-01) and RPT-13's audit read, plus the report-render gate and the three DPDP Data Principal request routes (migration 0027)
         for handler in handlers:
             calls = [
                 n

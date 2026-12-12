@@ -386,6 +386,10 @@ EXPECTED_RETRACTION_TABLE_READERS = {
     "data_access.py::_lock_retraction_for_review",
     "data_access.py::list_retraction_reviews",
     "data_access.py::get_retraction_review_history",
+    # The staff report lists (GET /review/reports, GET /clinic/orders/{id}/reports) show the retraction as a flag, from an EXISTS
+    # in their own statement. Screens, not delivery gates: nothing here hands content to a consumer.
+    "data_access.py::list_reports",
+    "data_access.py::list_order_reports",
 }
 
 # The four DataAccess methods that ask the retraction question through the

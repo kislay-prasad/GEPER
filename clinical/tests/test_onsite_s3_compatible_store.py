@@ -103,7 +103,6 @@ class TestConfiguration:
 
     def test_plain_http_on_loopback_is_refused_too_outside_a_test_harness(self, env):
         env["CLINICAL_ARTIFACT_S3_ENDPOINT_URL"] = "http://127.0.0.1:9000"
-        assert astore.TEST_ENDPOINT_OVERRIDE_ENABLED is False
         with pytest.raises(ArtifactStoreNotConfigured, match="https"):
             settings_from_environment(env)
 

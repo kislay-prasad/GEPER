@@ -94,6 +94,17 @@ STAFF_SAMPLE_QC_REASON_ROLES = ("Lab technician", "Orderer", "Interpreter", "App
 # policy is reviewed in one place.
 STAFF_REPORT_LIST_ROLES = ("Interpreter", "Approver", "Auditor")
 STAFF_REPORT_CLINICAL_ROLES = ("Interpreter", "Approver")
+# Staff UI route 4 (migration 0044): who may ask for a QC-passed sample's VCF to be analysed by the Bij AI service, and who may read those
+# requests. NOT FOR REAL PATIENT DATA YET: where the Bij AI service runs, and who operates it, is an open DPDP processor / transfer decision.
+ANALYSIS_REQUEST_ROLES = ("Lab technician", "Interpreter")
+ANALYSIS_REQUEST_READ_ROLES = ("Lab technician", "Interpreter", "Approver", "Auditor")
+ANALYSIS_REQUEST_ASSEMBLIES = ("GRCh37", "GRCh38")
+ANALYSIS_REQUEST_VCF_PATH_MAX = 1024
+ANALYSIS_REQUEST_SAMPLE_REF_MAX = 256
+# How many times the sender tries to hand one request to the service before it is recorded as failed, and how long it waits after
+# each attempt (the last value repeats). The wait also bounds how soon a request whose sender crashed mid-attempt is tried again.
+ANALYSIS_REQUEST_MAX_ATTEMPTS = 8
+ANALYSIS_REQUEST_BACKOFF_SECONDS = (30, 120, 600, 1800, 3600)
 # What the staff UI may offer the signed-in person (`GET /auth/me/roles`). Each capability names the SAME role set the gate of its DataAccess
 # method checks (STAFF_CAPABILITY_GATES names that method; tests/test_my_roles.py holds the two equal), so the menu and the server never
 # disagree. A capability is a hint for which screens to show; the gate stays the authority and re-reads the roles on every call.
@@ -829,6 +840,28 @@ class QcCorrectionError(ValueError):
 class QcFailureIsFinalError(QcCorrectionError):
     """QA-BUG-010: `record_qc` was called on a sample whose QC already FAILED. A failed verdict is final; the way back is a correction request
     approved by a second, different person (`request_qc_correction` / `decide_qc_correction`). The text is fixed and echoes nothing."""
+
+
+class AnalysisRequestRefusedError(ValueError):
+    """Staff UI route 4: a sample cannot be sent for analysis now. `code` is one of a closed set (the HTTP layer returns it as a 409's
+    `code`): sample_not_qc_passed, order_not_active, consent_not_active, vcf_path_refused, assembly_refused, sample_ref_refused,
+    analysis_already_active. The text is fixed and echoes nothing the caller sent."""
+
+    CODES = (
+        "sample_not_qc_passed",
+        "order_not_active",
+        "consent_not_active",
+        "vcf_path_refused",
+        "assembly_refused",
+        "sample_ref_refused",
+        "analysis_already_active",
+    )
+
+    def __init__(self, code: str, message: str):
+        assert code in self.CODES, code
+        super().__init__(message)
+        self.code = code
+
 
 
 QC_CORRECTION_REQUESTER_ROLE = "Lab technician"
@@ -2376,6 +2409,8 @@ ORG_SCOPED_TABLES = (
     "breach_affected_persons",
     "breach_notice_deliveries",
     "idempotency_keys",
+    # Migration 0044 (staff UI route 4): every statement against it binds `org_id = %s`.
+    "analysis_requests",
     # DBP-32 / migration 0013. `test_genes` gained `org_id` (backfilled from its parent test, NOT NULL, composite FK
     # (test_id, org_id) -> tests), so it is no longer exempt: the interlock above permits an exemption only where the
     # column does not exist. Every statement against it binds org_id: the INSERT in create_test writes it and the
@@ -14465,6 +14500,282 @@ class DataAccess:
             for r in rows
         ]
 
+    # ─── staff UI route 4: analysis requests (migration 0044) ────────────────────────────────────────────────────────────────────
+    #
+    # A Lab technician or Interpreter asks for a QC-passed sample's VCF to be analysed; geper/api/analysis_request_sender.py (a
+    # background worker, system principal) hands it to the Bij AI service and records what the service says. Recording a request
+    # sends nothing by itself. NOT FOR REAL PATIENT DATA YET: where the Bij AI service runs, and who operates it, is an open DPDP
+    # processor / transfer decision; until it is recorded, synthetic data only.
+
+    _ANALYSIS_REQUEST_COLUMNS = (
+        "a.request_id, a.sample_id, a.order_id, a.vcf_path, a.assembly, a.sample_ref, a.status, a.attempts, a.next_attempt_at, "
+        "a.submission_id, a.interpretation_id, a.last_error_code, a.requested_by, a.requested_at, a.updated_at"
+    )
+
+    @staticmethod
+    def _analysis_request_row(r) -> dict[str, Any]:
+        keys = (
+            "request_id", "sample_id", "order_id", "vcf_path", "assembly", "sample_ref", "status", "attempts", "next_attempt_at",
+            "submission_id", "interpretation_id", "last_error_code", "requested_by", "requested_at", "updated_at",
+        )  # fmt: skip
+        return dict(zip(keys, r))
+
+    @staticmethod
+    def _analysis_request_vcf_path_ok(vcf_path: Any) -> bool:
+        """The SHAPE only (the same rule as the table's CHECK): absolute, bounded, no `..` segment, no control character. Whether the
+        file lies inside the organisation's approved directory is the Bij AI service's check, made when it reads the file."""
+        return (
+            isinstance(vcf_path, str)
+            and vcf_path.startswith("/")
+            and len(vcf_path) <= ANALYSIS_REQUEST_VCF_PATH_MAX
+            and "/../" not in vcf_path + "/"
+            and not any(ord(ch) < 32 or ord(ch) == 127 for ch in vcf_path)
+        )
+
+    @auditable(
+        action="analysis_requested",
+        resource_type="sample",
+        requires_session=True,
+        resource_id_param="sample_id",
+        details_builder=lambda params, result: {"request_id": str(result["request_id"])} if result else {},
+    )
+    @transactional
+    def create_analysis_request(
+        self, session: Session, sample_id: uuid.UUID, vcf_path: Any, assembly: Any, sample_ref: Any
+    ) -> dict[str, Any]:
+        """Ask for this sample's VCF to be analysed. Lab technician or Interpreter. The sample is LOCKED, so two requests for one sample
+        cannot both pass the "none already active" check; the partial unique index `analysis_requests_one_active` holds it too.
+
+        Refusals (AnalysisRequestRefusedError, its `code`): the VCF path, assembly or sample name has the wrong shape; the sample's QC
+        has not passed; the order is cancelled or closed; the order's consent is not active (Policy C: the order's own consent is not
+        withdrawn AND the patient's latest consent for that scope is not withdrawn); a request for the sample is already queued or
+        dispatched. An unknown or another organisation's sample is NotFoundError."""
+        self._require_any_role(session, ANALYSIS_REQUEST_ROLES)
+        if not self._analysis_request_vcf_path_ok(vcf_path):
+            raise AnalysisRequestRefusedError(
+                "vcf_path_refused", "The VCF path must be absolute, at most 1024 characters, and contain no '..' segment."
+            )
+        if assembly not in ANALYSIS_REQUEST_ASSEMBLIES:
+            raise AnalysisRequestRefusedError("assembly_refused", "The assembly must be GRCh37 or GRCh38.")
+        if not isinstance(sample_ref, str) or not sample_ref.strip() or len(sample_ref) > ANALYSIS_REQUEST_SAMPLE_REF_MAX:
+            raise AnalysisRequestRefusedError(
+                "sample_ref_refused", "The sample name in the VCF must be given, in at most 256 characters."
+            )
+        row = self._query_one(
+            "SELECT s.qc_status, s.order_id, o.state, " + self._CALLSET_CONSENT_OK_SQL + " "
+            "FROM samples s JOIN orders o ON o.org_id = s.org_id AND o.order_id = s.order_id "
+            "WHERE s.org_id = %s AND s.sample_id = %s FOR UPDATE OF s",
+            (session.org_id, sample_id),
+        )
+        if row is None:
+            raise NotFoundError(f"Sample {sample_id} not found")
+        qc_status, order_id, order_state, consent_ok = row
+        if qc_status != "passed":
+            raise AnalysisRequestRefusedError("sample_not_qc_passed", "Only a sample whose QC has passed can be sent for analysis.")
+        if order_state in ("cancelled", "closed"):
+            raise AnalysisRequestRefusedError("order_not_active", "The sample's order is cancelled or closed.")
+        if not consent_ok:
+            raise AnalysisRequestRefusedError("consent_not_active", "The patient's consent for this order is not active.")
+        if self._query_one(
+            "SELECT 1 FROM analysis_requests WHERE org_id = %s AND sample_id = %s AND status IN ('queued', 'dispatched')",
+            (session.org_id, sample_id),
+        ):
+            raise AnalysisRequestRefusedError(
+                "analysis_already_active", "An analysis request for this sample is already queued or sent."
+            )
+        now = self._clock.now()
+        created = self._query_one(
+            "INSERT INTO analysis_requests AS a (org_id, sample_id, order_id, vcf_path, assembly, sample_ref, next_attempt_at, "
+            "requested_by, requested_at, updated_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING "
+            + self._ANALYSIS_REQUEST_COLUMNS,
+            (session.org_id, sample_id, order_id, vcf_path, assembly, sample_ref, now, session.user_id, now, now),
+        )
+        return self._analysis_request_row(created)
+
+    @auditable(
+        action="analysis_request_read",
+        resource_type="analysis_request",
+        requires_session=True,
+        resource_id_param="request_id",
+        denied_when_none=True,
+    )
+    @transactional
+    def read_analysis_request(self, session: Session, request_id: uuid.UUID) -> Optional[dict[str, Any]]:
+        """One analysis request of the caller's organisation, or None (unknown and another organisation's are the same answer)."""
+        self._require_any_role(session, ANALYSIS_REQUEST_READ_ROLES)
+        row = self._query_one(
+            "SELECT " + self._ANALYSIS_REQUEST_COLUMNS + " FROM analysis_requests a WHERE a.org_id = %s AND a.request_id = %s",
+            (session.org_id, request_id),
+        )
+        return None if row is None else self._analysis_request_row(row)
+
+    @auditable(
+        action="sample_analysis_requests_read",
+        resource_type="sample",
+        requires_session=True,
+        resource_id_param="sample_id",
+        denied_when_none=True,
+    )
+    @transactional
+    def list_sample_analysis_requests(self, session: Session, sample_id: uuid.UUID) -> Optional[list[dict[str, Any]]]:
+        """Every analysis request for one sample of the caller's organisation, newest first, or None for an unknown sample."""
+        self._require_any_role(session, ANALYSIS_REQUEST_READ_ROLES)
+        if self._query_one("SELECT 1 FROM samples WHERE org_id = %s AND sample_id = %s", (session.org_id, sample_id)) is None:
+            return None
+        rows = self._query(
+            "SELECT " + self._ANALYSIS_REQUEST_COLUMNS + " FROM analysis_requests a WHERE a.org_id = %s AND a.sample_id = %s "
+            "ORDER BY a.requested_at DESC, a.request_id",
+            (session.org_id, sample_id),
+        )
+        return [self._analysis_request_row(r) for r in rows]
+
+    @auditable(
+        action="analysis_requests_claimed",
+        resource_type="analysis_request",
+        requires_session=True,
+        auditable=True,
+        reason="the analysis-request sender takes the requests that are due, re-checking each order and consent before anything is sent",
+    )
+    @transactional
+    def claim_due_analysis_requests(self, session: Session, limit: int = 10) -> list[dict[str, Any]]:
+        """WORKER ONLY (system principal). The queued requests whose next attempt is due, oldest first, at most `limit`, each re-checked
+        here: a request whose order has since been cancelled or closed, or whose consent is no longer active (Policy C), is CANCELLED
+        (`order_cancelled` / `consent_withdrawn`) and not returned; one out of attempts is FAILED (`attempts_exhausted`). Every request
+        returned has its attempt counted and its next attempt pushed back, so a sender that dies mid-send leaves it to be tried again
+        later (the service's `submission_key` makes a resend a replay, not a second run). Rows another sender holds are skipped."""
+        self._require_role(session, "System")
+        lim = max(1, min(int(limit), 100))
+        now = self._clock.now()
+        rows = self._query(
+            "SELECT a.request_id, a.sample_id, a.order_id, a.vcf_path, a.assembly, a.sample_ref, a.attempts, o.state, o.consent_id, "
+            + self._CALLSET_CONSENT_OK_SQL
+            + " FROM analysis_requests a JOIN orders o ON o.org_id = a.org_id AND o.order_id = a.order_id "
+            "WHERE a.org_id = %s AND a.status = 'queued' AND (a.next_attempt_at IS NULL OR a.next_attempt_at <= %s) "
+            "ORDER BY a.requested_at, a.request_id LIMIT %s FOR UPDATE OF a SKIP LOCKED",
+            (session.org_id, now, lim),
+        )
+        due = []
+        for request_id, sample_id, order_id, vcf_path, assembly, sample_ref, attempts, order_state, consent_id, consent_ok in rows:
+            if order_state in ("cancelled", "closed") or not consent_ok:
+                code = "order_cancelled" if order_state in ("cancelled", "closed") else "consent_withdrawn"
+                self._execute(
+                    "UPDATE analysis_requests SET status = 'cancelled', last_error_code = %s, next_attempt_at = NULL, updated_at = %s "
+                    "WHERE org_id = %s AND request_id = %s",
+                    (code, now, session.org_id, request_id),
+                )
+                continue
+            if attempts >= ANALYSIS_REQUEST_MAX_ATTEMPTS:
+                self._execute(
+                    "UPDATE analysis_requests SET status = 'failed', last_error_code = 'attempts_exhausted', next_attempt_at = NULL, "
+                    "updated_at = %s WHERE org_id = %s AND request_id = %s",
+                    (now, session.org_id, request_id),
+                )
+                continue
+            wait = ANALYSIS_REQUEST_BACKOFF_SECONDS[min(attempts, len(ANALYSIS_REQUEST_BACKOFF_SECONDS) - 1)]
+            self._execute(
+                "UPDATE analysis_requests SET attempts = attempts + 1, next_attempt_at = %s, updated_at = %s "
+                "WHERE org_id = %s AND request_id = %s",
+                (now + _datetime.timedelta(seconds=wait), now, session.org_id, request_id),
+            )
+            due.append(
+                {
+                    "request_id": request_id,
+                    "sample_id": sample_id,
+                    "order_id": order_id,
+                    "vcf_path": vcf_path,
+                    "assembly": assembly,
+                    "sample_ref": sample_ref,
+                    "consent_id": consent_id,
+                    "attempt": attempts + 1,
+                }
+            )
+        return due
+
+    @auditable(
+        action="analysis_requests_dispatched_read",
+        resource_type="analysis_request",
+        requires_session=True,
+        auditable=False,
+        reason="the sender's own poll list (ids and the service's submission ids only); each outcome it then records is audited",
+    )
+    @transactional
+    def list_dispatched_analysis_requests(self, session: Session, limit: int = 50) -> list[dict[str, Any]]:
+        """WORKER ONLY (system principal). The requests the service has accepted and not yet finished, oldest first."""
+        self._require_role(session, "System")
+        lim = max(1, min(int(limit), 500))
+        rows = self._query(
+            "SELECT request_id, submission_id, order_id FROM analysis_requests WHERE org_id = %s AND status = 'dispatched' "
+            "ORDER BY updated_at, request_id LIMIT %s",
+            (session.org_id, lim),
+        )
+        return [{"request_id": r[0], "submission_id": r[1], "order_id": r[2]} for r in rows]
+
+    _ANALYSIS_OUTCOMES = {
+        # outcome: (the statuses it may follow, the status it writes)
+        "dispatched": (("queued",), "dispatched"),
+        "completed": (("dispatched",), "completed"),
+        "failed": (("queued", "dispatched"), "failed"),
+        "retry": (("queued",), "queued"),
+    }
+
+    @auditable(
+        action="analysis_request_outcome",
+        resource_type="analysis_request",
+        requires_session=True,
+        resource_id_param="request_id",
+        details_builder=lambda params, result: {"outcome": params.get("outcome"), "error_code": params.get("error_code")},
+    )
+    @transactional
+    def record_analysis_request_outcome(
+        self,
+        session: Session,
+        request_id: uuid.UUID,
+        outcome: str,
+        *,
+        submission_id: Optional[str] = None,
+        interpretation_id: Optional[uuid.UUID] = None,
+        error_code: Optional[str] = None,
+    ) -> bool:
+        """WORKER ONLY (system principal). What the service said about one request:
+        `dispatched` (it accepted it: `submission_id`), `completed` (`interpretation_id`), `failed` (refused or the run failed:
+        `error_code`), `retry` (a transient error; the request stays queued for its next attempt, `error_code` notes why).
+        Returns False, changing nothing, when the request is no longer in a status the outcome may follow (another sender got there
+        first, or the request was cancelled)."""
+        self._require_role(session, "System")
+        if outcome not in self._ANALYSIS_OUTCOMES:
+            raise ValueError("unknown analysis-request outcome")
+        if error_code is not None and not re.fullmatch(r"[a-z0-9_]{1,64}", error_code):
+            raise ValueError("an analysis-request error code is lower-case letters, digits and underscores")
+        if outcome == "dispatched" and not (isinstance(submission_id, str) and 0 < len(submission_id) <= 128):
+            raise ValueError("a dispatched request needs the service's submission id")
+        if outcome == "completed" and interpretation_id is None:
+            raise ValueError("a completed request needs the interpretation id")
+        if outcome in ("failed", "retry") and error_code is None:
+            raise ValueError("a failed or retried request needs an error code")
+        allowed, new_status = self._ANALYSIS_OUTCOMES[outcome]
+        # One fixed statement for every outcome: a dispatch records the submission id, clears the error and the next attempt; a
+        # completion records the interpretation; a failure records its code and clears the next attempt; a retry records its code.
+        changed = self._query_one(
+            "UPDATE analysis_requests SET status = %s, updated_at = %s, "
+            "submission_id = COALESCE(%s, submission_id), interpretation_id = COALESCE(%s, interpretation_id), "
+            "last_error_code = CASE WHEN %s THEN %s ELSE last_error_code END, "
+            "next_attempt_at = CASE WHEN %s THEN NULL ELSE next_attempt_at END "
+            "WHERE org_id = %s AND request_id = %s AND status = ANY(%s) RETURNING request_id",
+            (
+                new_status,
+                self._clock.now(),
+                submission_id if outcome == "dispatched" else None,
+                interpretation_id if outcome == "completed" else None,
+                outcome in ("dispatched", "failed", "retry"),
+                None if outcome == "dispatched" else error_code,
+                outcome in ("dispatched", "failed"),
+                session.org_id,
+                request_id,
+                list(allowed),
+            ),
+        )
+        return changed is not None
+
     @auditable(
         action="report_revision_read",
         resource_type="report",
@@ -15707,9 +16018,10 @@ class DataAccess:
         one location". Both halves were wrong. The test read only data_access.py and
         matched only `self._create_system_session(`, of which there are none, so it
         asserted 0 <= 1 and had never examined a call site. And the real number is not
-        one: there are FOUR, all spelled `self.data_access._create_system_session`,
+        one: there are FIVE, all spelled `self.data_access._create_system_session`,
         all outside this file --
 
+            geper/api/analysis_request_sender.py AnalysisRequestSender._session (staff UI route 4)
             geper/api/exception_retry_worker.py  ExceptionRetryWorker._process_all_orgs
             geper/api/submission_worker.py       InterpretationWorker._create_submission_failure_exception
             geper/api/submission_worker.py       InterpretationWorker._clinical_preflight
@@ -15717,7 +16029,7 @@ class DataAccess:
 
         THE RULE IS ABOUT WHERE, NOT HOW MANY. Every call site must sit inside a
         background worker class in geper/api/ that runs as its own process, has no
-        human actor, and is not reachable from any served route -- counted: neither
+        human actor, and is not reachable from any served route -- counted: no
         worker class is referenced by geper/api/main.py, clinical/app.py or
         clinical/endpoints.py, and each is instantiated only by its own module's
         main(). The four sites are pinned BY NAME in

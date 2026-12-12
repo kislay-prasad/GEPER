@@ -225,11 +225,14 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
 from clinical.admin_endpoints import _forbidden, _not_found, _target
+from clinical import idempotency
 from clinical.data_access import (
+    AnalysisRequestRefusedError,
     AuthorizationError,
     DataAccess,
     NotFoundError,
@@ -658,3 +661,154 @@ def get_sample(
     if row is None:
         raise _not_found()
     return _sample_view(row)
+
+
+# ─── staff UI route 4: analysis requests (migration 0044) ────────────────────
+#
+# A Lab technician or Interpreter asks for a QC-passed sample's VCF to be analysed by the Bij AI service. Recording a request sends
+# nothing: geper/api/analysis_request_sender.py (a background worker) does, and only where it is deployed and configured.
+# NOT FOR REAL PATIENT DATA YET: where the Bij AI service runs, and who operates it, is an open DPDP processor / transfer decision.
+
+
+class AnalysisRequestBody(BaseModel):
+    """The body of `POST /lab/samples/{sample_id}/analysis-requests`. No `org_id`, `sample_id`, `order_id` or `requested_by`: the sample
+    is the path target, its order is read from it, and the requester is `session.user_id`. Every value rule is the domain method's,
+    after the role gate (see the request-model note above)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    vcf_path: str
+    assembly: str
+    sample_ref: str
+
+
+class AnalysisRequestView(BaseModel):
+    request_id: str
+    sample_id: str
+    order_id: str
+    vcf_path: str
+    assembly: str
+    sample_ref: str
+    status: str
+    attempts: int
+    next_attempt_at: Optional[str] = None
+    submission_id: Optional[str] = None
+    interpretation_id: Optional[str] = None
+    last_error_code: Optional[str] = None
+    requested_by: str
+    requested_at: str
+    updated_at: str
+
+
+class CodedErrorResponse(BaseModel):
+    detail: str
+    code: str
+
+
+def _analysis_request_view(row) -> dict:
+    out = {}
+    for key, value in row.items():
+        if value is None or isinstance(value, (str, int)):
+            out[key] = value
+        elif hasattr(value, "isoformat"):
+            out[key] = value.isoformat()
+        else:
+            out[key] = str(value)
+    return AnalysisRequestView(**out).model_dump()
+
+
+def _create_analysis_request(dao: DataAccess, session: Session, sample_id: str, body: AnalysisRequestBody) -> JSONResponse:
+    try:
+        row = dao.create_analysis_request(session, _target(sample_id), body.vcf_path, body.assembly, body.sample_ref)
+    except AuthorizationError:
+        raise _forbidden()
+    except NotFoundError:
+        raise _not_found()
+    except AnalysisRequestRefusedError as exc:
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc), "code": exc.code})
+    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=_analysis_request_view(row))
+
+
+@router.post(
+    "/samples/{sample_id}/analysis-requests",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=AnalysisRequestView,
+    summary="Ask for a QC-passed sample's VCF to be analysed (Lab technician, Interpreter). Synthetic data only until the DPDP decision",
+    responses={
+        202: {"description": "Recorded and queued; the sender hands it to the service. A replayed Idempotency-Key returns the first answer"},
+        401: {"model": ErrorResponse, "description": "Not authenticated"},
+        403: {"model": ErrorResponse, "description": "Not permitted"},
+        404: {"model": ErrorResponse, "description": "Not found (absent, malformed or another organisation's)"},
+        409: {
+            "model": CodedErrorResponse,
+            "description": "Refused; `code` is sample_not_qc_passed, order_not_active, consent_not_active, vcf_path_refused, "
+            "assembly_refused, sample_ref_refused or analysis_already_active",
+        },
+    },
+)
+def create_analysis_request(
+    sample_id: str,
+    body: AnalysisRequestBody,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+):
+    """`DataAccess.create_analysis_request`, under an optional Idempotency-Key (clinical/idempotency.py)."""
+    return idempotency.run(
+        dao,
+        session,
+        f"POST /lab/samples/{sample_id}/analysis-requests",
+        idempotency_key,
+        body,
+        lambda: _create_analysis_request(dao, session, sample_id, body),
+    )
+
+
+@router.get(
+    "/analysis-requests/{request_id}",
+    response_model=AnalysisRequestView,
+    summary="One analysis request of the caller's own organisation (Lab technician, Interpreter, Approver, Auditor)",
+    responses={
+        401: {"model": ErrorResponse, "description": "Not authenticated"},
+        403: {"model": ErrorResponse, "description": "Not permitted"},
+        404: {"model": ErrorResponse, "description": "Not found (absent, malformed or another organisation's)"},
+    },
+)
+def read_analysis_request(
+    request_id: str,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    """`DataAccess.read_analysis_request`, and nothing else."""
+    try:
+        row = dao.read_analysis_request(session, _target(request_id))
+    except AuthorizationError:
+        raise _forbidden()
+    if row is None:
+        raise _not_found()
+    return _analysis_request_view(row)
+
+
+@router.get(
+    "/samples/{sample_id}/analysis-requests",
+    response_model=list[AnalysisRequestView],
+    summary="Every analysis request for one sample, newest first (Lab technician, Interpreter, Approver, Auditor)",
+    responses={
+        401: {"model": ErrorResponse, "description": "Not authenticated"},
+        403: {"model": ErrorResponse, "description": "Not permitted"},
+        404: {"model": ErrorResponse, "description": "Not found (absent, malformed or another organisation's)"},
+    },
+)
+def list_sample_analysis_requests(
+    sample_id: str,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    """`DataAccess.list_sample_analysis_requests`, and nothing else."""
+    try:
+        rows = dao.list_sample_analysis_requests(session, _target(sample_id))
+    except AuthorizationError:
+        raise _forbidden()
+    if rows is None:
+        raise _not_found()
+    return [_analysis_request_view(r) for r in rows]

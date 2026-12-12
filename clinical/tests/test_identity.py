@@ -829,6 +829,8 @@ class TestStructuralIsolation:
     # and a test suite is not a request-handling path.
     _SYSTEM_SESSION_CALL_SITES = frozenset(
         {
+            # staff UI route 4: the analysis-request sender, its own process (main()), no human actor, referenced by no served route
+            ("geper/api/analysis_request_sender.py", "AnalysisRequestSender::_session"),
             ("geper/api/exception_retry_worker.py", "ExceptionRetryWorker::_process_all_orgs"),
             ("geper/api/submission_worker.py", "InterpretationWorker::_create_submission_failure_exception"),
             ("geper/api/submission_worker.py", "InterpretationWorker::_clinical_preflight"),

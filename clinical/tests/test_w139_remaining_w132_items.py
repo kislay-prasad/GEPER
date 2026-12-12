@@ -228,6 +228,9 @@ AUTHENTICATED_STAFF_ROUTES = (
     ("GET", f"/clinic/orders/{_UNKNOWN_UUID}/reports", None),  # the reports reached from one order (read-only)
     ("GET", "/lab/samples", None),
     ("GET", f"/lab/samples/{_UNKNOWN_UUID}", None),
+    ("POST", f"/lab/samples/{_UNKNOWN_UUID}/analysis-requests", {"vcf_path": "/x.vcf", "assembly": "GRCh38", "sample_ref": "S"}),  # staff UI route 4
+    ("GET", f"/lab/samples/{_UNKNOWN_UUID}/analysis-requests", None),  # staff UI route 4 (read-only)
+    ("GET", f"/lab/analysis-requests/{_UNKNOWN_UUID}", None),  # staff UI route 4 (read-only)
     # Genome Analysis, Phase 1: the two read-only staff genome routes.
     ("GET", f"/clinic/patients/{_UNKNOWN_UUID}/genome/chromosomes", None),
     ("GET", f"/clinic/patients/{_UNKNOWN_UUID}/genome/chromosomes/{_UNKNOWN_UUID}", None),
@@ -1836,7 +1839,8 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 118: 97 + 21 STAFF routes of INDIA COMPLIANCE ENGINEERING (the 22nd, GET /portal/me/request-timelines, is a patient route).
         # 125: 120 (118 + the two BE-011 read routes) + 5 for QA-BUG-010 (3 QC-correction routes) and QA-BUG-002 (2 duplicate-decision routes).
         # 131: 128 + the three read-only staff-screen routes (`/auth/me/roles`, `/review/reports`, `/clinic/orders/{id}/reports`).
-        assert len(AUTHENTICATED_STAFF_ROUTES) == 131, "a staff route left the list without being probed"
+        # 134: 131 + the three analysis-request routes (staff UI route 4, migration 0044).
+        assert len(AUTHENTICATED_STAFF_ROUTES) == 134, "a staff route left the list without being probed"
         assert any(path.startswith("/auth/logout") for _, path, _ in AUTHENTICATED_STAFF_ROUTES), (
             "the logout route left the list -- it is the entire reason this class exists"
         )
@@ -1871,7 +1875,7 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 728 with ONB-53 (option C): the two retention-policy probes (91 x 8).
         # 776 (97 x 8): the analysis-layer result routes, the report-render gate probe and the three Data Principal request routes.
         # 944 (118 x 8): the 21 staff routes of INDIA COMPLIANCE ENGINEERING (guardian consent, request periods, breach ledger).
-        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 1048, observed  # 131 x 8 (+3 read-only staff-screen routes); 128 x 8 (128 = 125 + the two option-B1 patient-summary routes, migration 0040, + the staff cancel-request inbox)
+        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 1072, observed  # 134 x 8 (+3 analysis-request routes, staff UI route 4); 131 x 8 (+3 read-only staff-screen routes); 128 x 8 (128 = 125 + the two option-B1 patient-summary routes, migration 0040, + the staff cancel-request inbox)
         assert len(set(observed.values())) == 1, {k: (s, b[:120]) for k, (s, b) in observed.items()}
         assert set(observed.values()) == {THE_REFUSAL}, observed
 
@@ -2084,6 +2088,10 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
                 # (like every cross-tenant read) never distinguishes "absent" from "someone else's".
                 assert response.status_code == 200, (path, response.text)
                 assert response.json() == [], (path, response.text)
+            elif path.endswith("/analysis-requests"):
+                # Staff UI route 4: analysis requests are read by Lab technician, Interpreter, Approver and Auditor; this caller
+                # (Administrator, Orderer) is authenticated with the wrong role -- the role 403, not the anonymous refusal.
+                assert response.status_code == 403, (path, response.text)
             else:
                 assert response.status_code == 404, (path, response.text)
                 assert response.json() == {"detail": ADMIN_NOT_FOUND}, (path, response.text)

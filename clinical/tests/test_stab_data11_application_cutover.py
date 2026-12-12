@@ -1043,6 +1043,10 @@ ORGANISATIONS_OPERATOR_ONLY = frozenset(
 
 
 QC_CORRECTION_TABLES = frozenset({"sample_qc_correction_requests", "sample_qc_correction_decisions", "patient_duplicate_decisions"})  # MIGRATIONS 0035 / 0036
+# MIGRATION 0044 (staff UI route 4): the only columns of `analysis_requests` the background role may change
+ANALYSIS_REQUEST_WORKER_COLUMNS = frozenset(
+    {"status", "attempts", "next_attempt_at", "submission_id", "interpretation_id", "last_error_code", "updated_at"}
+)
 
 
 INDIA_ENGINEERING_TABLES = frozenset(
@@ -1063,7 +1067,7 @@ class TestEveryOrganisationScopedTable:
         # guardian_authorisation_events), request periods (1: data_principal_request_period_versions) and the breach ledger (6: breach_incidents, breach_evidence,
         # breach_reports, breach_report_events, breach_affected_persons, breach_notice_deliveries)
         # MIGRATION 0040 (option B1): 59 -> 60; the new one is `patient_report_summaries`
-        assert len(tables) == 60 and {"staff_invitations", "genomic_result_documents", "data_principal_requests", "data_principal_request_events", *INDIA_ENGINEERING_TABLES} <= set(tables), tables
+        assert len(tables) == 61 and {"staff_invitations", "genomic_result_documents", "data_principal_requests", "data_principal_request_events", *INDIA_ENGINEERING_TABLES} <= set(tables), tables
         with_b = [
             t
             for t in tables
@@ -1104,7 +1108,7 @@ class TestEveryOrganisationScopedTable:
         # (`genomic_result_documents`, MIGRATION 0026, and the two DPDP request tables, MIGRATION 0027, are read by both roles)
         # + the 11 India-engineering tables of MIGRATIONS 0029-0031, read by both roles
         # + MIGRATION 0038 (BE-019): `idempotency_keys`, read by both roles (= 56 / 55)
-        assert readable == (57 if role == "web" else 56)  # MIGRATIONS 0035 and 0036: three more tables read by both roles; 0038 and 0040 one each
+        assert readable == (58 if role == "web" else 57)  # MIGRATION 0044: `analysis_requests`, read by both roles; MIGRATIONS 0035 and 0036: three more tables read by both roles; 0038 and 0040 one each
 
     @pytest.mark.parametrize("role", ["web", "worker"])
     def test_bound_to_a_no_table_accepts_an_update_a_delete_or_an_insert_for_b(
@@ -1868,6 +1872,12 @@ class TestTheNewRolesHoldWhatTheLegacyRoleHeld:
                 continue  # MIGRATION 0040 (option B1): a NEW append-only table: read and insert, never UPDATE or DELETE
             if relname == "idempotency_keys" and attname is None and privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
                 continue  # MIGRATION 0038 (BE-019): a NEW table (not in the snapshot): the bookkeeping for retried writes; row-level security binds it to the organisation
+            if relname == "analysis_requests" and (
+                (attname is None and privilege == "SELECT")
+                or (role == "clinical_web" and attname is None and privilege == "INSERT")
+                or (role == "clinical_worker" and privilege == "UPDATE" and attname in ANALYSIS_REQUEST_WORKER_COLUMNS)
+            ):
+                continue  # MIGRATION 0044 (staff UI route 4): a NEW table: both roles read; the request role inserts; only the worker updates the status columns
             if (relname, attname, privilege) == ("orders", "cancellation_reason", "UPDATE"):
                 continue  # MIGRATION 0041: a NEW column (not in the snapshot): the reason is set by the cancellation, by the request and background roles
             if relname == "patient_logins" and attname is not None and attname not in ("auth_verified_at", "phone", "phone_verified_at") and privilege == "UPDATE":

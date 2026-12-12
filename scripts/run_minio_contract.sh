@@ -23,12 +23,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-MINIO_TAG="RELEASE.2025-04-22T22-12-26Z"
-# MinIO's images are published on quay.io; Docker Hub's minio/minio no longer serves pulls for this tag. MINIO_IMAGE overrides.
+MINIO_TAG="${MINIO_TAG:-RELEASE.2025-04-22T22-12-26Z}"
+# MINIO_IMAGE overrides everything. Otherwise try the pinned release on quay.io and Docker Hub, then the newest RELEASE tag that
+# quay.io lists. Whatever is used is printed with its digest, so the job can be pinned by digest once a run passes.
 if [ -z "${MINIO_IMAGE:-}" ]; then
-  for candidate in "quay.io/minio/minio:$MINIO_TAG" "minio/minio:$MINIO_TAG"; do
-    if docker pull -q "$candidate" >/dev/null 2>&1; then MINIO_IMAGE="$candidate"; break; fi
-    echo "could not pull $candidate"
+  candidates="quay.io/minio/minio:$MINIO_TAG minio/minio:$MINIO_TAG"
+  newest="$(curl -fsS 'https://quay.io/api/v1/repository/minio/minio/tag/?limit=50&onlyActiveTags=true' 2>/dev/null \
+    | python3 -c 'import json,sys; t=[x["name"] for x in json.load(sys.stdin)["tags"] if x["name"].startswith("RELEASE.") and x["name"].count(".") == 1 and "cpuv1" not in x["name"]]; print(sorted(t)[-1] if t else "")' 2>/dev/null || true)"
+  [ -n "$newest" ] && candidates="$candidates quay.io/minio/minio:$newest"
+  for candidate in $candidates; do
+    if out="$(docker pull -q "$candidate" 2>&1)"; then MINIO_IMAGE="$candidate"; break; fi
+    echo "could not pull $candidate: $out"
   done
   [ -n "${MINIO_IMAGE:-}" ] || { echo "no MinIO image could be pulled"; exit 1; }
 fi

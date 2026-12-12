@@ -100,11 +100,13 @@ from clinical.data_access import (
     FinalArtifactNotReadyError,
     FinalReportIntegrityError,
     DataPrincipalRequestError,
+    GenomeConsentWithheldError,
     LegalHoldError,
     IncompleteClinicianIdentityError,
     NotAssignedReviewerError,
     NotFoundError,
     ReportRetractedError,
+    ReviewChangedError,
     Session,
     TwoPersonApprovalError,
 )
@@ -271,6 +273,9 @@ class ApprovalRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     document_sha256: Optional[str] = None
+    # Staff UI route 3 (PENDING SIGN-OFF REVIEW before real use): the `claims_digest` GET /review/reports/{id}/document returned.
+    # Optional: when sent, the approval is refused with 409 `review_changed` if the claims on the report have changed since.
+    claims_digest: Optional[str] = None
 
 
 @router.post(
@@ -286,6 +291,7 @@ class ApprovalRequest(BaseModel):
                 "is not the stored document (RPT-01)"
             ),
         },
+        409: {"model": CodedErrorResponse, "description": "The claims changed since the presented claims_digest was read (code review_changed)"},
     },
 )
 def approve_report(
@@ -304,6 +310,12 @@ def approve_report(
             target,
             document_sha256=body.document_sha256 if body is not None else None,
             require_document_sha256=True,
+            claims_digest=body.claims_digest if body is not None else None,
+        )
+    except ReviewChangedError as exc:
+        # Nothing was written; the signer reads the report again.
+        return JSONResponse(  # type: ignore[return-value]
+            status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc), "code": "review_changed"}
         )
     except TwoPersonApprovalError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
@@ -465,6 +477,68 @@ def resolve_disagreement(
     except ValueError as exc:
         raise _bad_request(exc)
     return RecordedId(id=str(resolution_id))
+
+
+class ReviewClaim(BaseModel):
+    claim_id: str
+    claim_type: str
+    variant_key: Optional[str] = None
+    classification: Optional[str] = None
+    reason: str
+    actor_id: str
+    timestamp: str
+    evidence_json: Optional[Any] = None
+    supersedes: Optional[str] = None
+    tombstoned: bool
+
+
+class ReportDocument(BaseModel):
+    """What a reviewer reads before signing (PENDING SIGN-OFF REVIEW before real use). `document_sha256` is the hash approval
+    verifies (`document_sha256` in the approval body); `claims_digest` is the value to return as `claims_digest`."""
+
+    report_id: str
+    state: str
+    interpretation_id: str
+    document_canonical: str
+    document_sha256: str
+    claims: list[ReviewClaim]
+    claims_canonical: str
+    claims_digest: str
+    prepared_by_me: bool
+
+
+@router.get(
+    "/reports/{report_id}/document",
+    response_model=ReportDocument,
+    summary="The stored report document and its claims, with the hashes a sign-off returns (Interpreter, Approver)",
+    responses={**_COMMON, 403: {"model": ErrorResponse, "description": "Not permitted, or the patient's consent is withdrawn or not active"}},
+)
+def read_report_document(
+    report_id: str,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> ReportDocument:
+    """`DataAccess.read_report_document`, and nothing else. A withdrawn or inactive consent is its own 403 message (Policy C)."""
+    target = _target(report_id)
+    try:
+        doc = dao.read_report_document(session, target)
+    except GenomeConsentWithheldError:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=DataAccess.GENOME_CONSENT_WITHHELD)
+    except AuthorizationError:
+        raise _forbidden()
+    if doc is None:
+        raise _not_found()
+    return ReportDocument(
+        report_id=str(doc["report_id"]),
+        state=doc["state"],
+        interpretation_id=str(doc["interpretation_id"]),
+        document_canonical=doc["document_canonical"],
+        document_sha256=doc["document_sha256"],
+        claims=[ReviewClaim(**c) for c in doc["claims"]],
+        claims_canonical=doc["claims_canonical"],
+        claims_digest=doc["claims_digest"],
+        prepared_by_me=doc["prepared_by_me"],
+    )
 
 
 @router.get(

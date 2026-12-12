@@ -289,6 +289,7 @@ AUTHENTICATED_STAFF_ROUTES = (
     # RPT-04 / RPT-01 follow-up: eight more staff routes on the review surface.
     # INDIA-READINESS (report-render gate): the single database-backed answer for what a report may render.
     ("GET", f"/review/reports/{_UNKNOWN_UUID}/render-gate", None),
+    ("GET", f"/review/reports/{_UNKNOWN_UUID}/document", None),  # staff UI route 3: the document a sign-off reads
     # INDIA-READINESS / DPDP (migration 0027): staff record, list and close Data Principal requests.
     ("GET", "/review/data-principal-requests", None),
     ("GET", "/review/data-principal-requests/inbox", None),
@@ -1832,7 +1833,8 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 97: 93 with MIGRATION 0026 (the two analysis-layer result routes) plus the report render gate and the three DPDP list, record and event routes (MIGRATION 0027).
         # 118: 97 + 21 STAFF routes of INDIA COMPLIANCE ENGINEERING (the 22nd, GET /portal/me/request-timelines, is a patient route).
         # 125: 120 (118 + the two BE-011 read routes) + 5 for QA-BUG-010 (3 QC-correction routes) and QA-BUG-002 (2 duplicate-decision routes).
-        assert len(AUTHENTICATED_STAFF_ROUTES) == 128, "a staff route left the list without being probed"
+        # 129: 128 + the report document a sign-off reads (staff UI route 3).
+        assert len(AUTHENTICATED_STAFF_ROUTES) == 129, "a staff route left the list without being probed"
         assert any(path.startswith("/auth/logout") for _, path, _ in AUTHENTICATED_STAFF_ROUTES), (
             "the logout route left the list -- it is the entire reason this class exists"
         )
@@ -1867,7 +1869,7 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 728 with ONB-53 (option C): the two retention-policy probes (91 x 8).
         # 776 (97 x 8): the analysis-layer result routes, the report-render gate probe and the three Data Principal request routes.
         # 944 (118 x 8): the 21 staff routes of INDIA COMPLIANCE ENGINEERING (guardian consent, request periods, breach ledger).
-        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 1024, observed  # 128 x 8 (128 = 125 + the two option-B1 patient-summary routes, migration 0040, + the staff cancel-request inbox)
+        assert len(observed) == 8 * len(AUTHENTICATED_STAFF_ROUTES) == 1032, observed  # 129 x 8 (+1 report document, staff UI route 3); 128 x 8 (128 = 125 + the two option-B1 patient-summary routes, migration 0040, + the staff cancel-request inbox)
         assert len(set(observed.values())) == 1, {k: (s, b[:120]) for k, (s, b) in observed.items()}
         assert set(observed.values()) == {THE_REFUSAL}, observed
 

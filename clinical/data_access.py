@@ -2413,6 +2413,8 @@ ORG_SCOPED_TABLES = (
     "sample_qc_correction_decisions",
     "patient_duplicate_decisions",
     "patient_report_summaries",  # migration 0040 (option B1)
+    "record_provenance",  # migration 0045: read through data_provenance.HISTORY_SQL, which binds org_id; written only by an operator on the administrative DSN
+    "directory_listings",  # migration 0044: no application role touches it; only the platform_directory_* and directory_* functions
 )
 
 

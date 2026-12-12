@@ -26,6 +26,10 @@ ROLLBACK_0024 = (
     / "migrations_rollback"
     / "0024_platform_operators_and_onboarding.rollback.sql"
 )
+# MIGRATION 0044 (hospital directory) references `platform_operators`, so it is rolled back before 0024.
+ROLLBACK_0044 = ROLLBACK_0023.with_name("0044_hospital_directory.rollback.sql")
+# MIGRATION 0045 (record provenance) is newer still and is rolled back first.
+ROLLBACK_0045 = ROLLBACK_0023.with_name("0045_record_provenance.rollback.sql")
 
 
 # MIGRATIONS 0029-0031 (guardian consent, request periods, breach ledger) are newer than the cutover, so the snapshot the 0023 rollback restores
@@ -58,7 +62,11 @@ $$;
 
 def sql() -> str:
     return (
-        ROLLBACK_0024.read_text(encoding="utf-8")
+        ROLLBACK_0045.read_text(encoding="utf-8")
+        + "\n"
+        + ROLLBACK_0044.read_text(encoding="utf-8")
+        + "\n"
+        + ROLLBACK_0024.read_text(encoding="utf-8")
         + "\n"
         + ROLLBACK_0023.read_text(encoding="utf-8")
         + "\n"

@@ -14638,58 +14638,43 @@ class DataAccess:
     )
     @transactional
     def claim_due_analysis_requests(self, session: Session, limit: int = 10) -> list[dict[str, Any]]:
-        """WORKER ONLY (system principal). The queued requests whose next attempt is due, oldest first, at most `limit`, each re-checked
-        here: a request whose order has since been cancelled or closed, or whose consent is no longer active (Policy C), is CANCELLED
-        (`order_cancelled` / `consent_withdrawn`) and not returned; one out of attempts is FAILED (`attempts_exhausted`). Every request
-        returned has its attempt counted and its next attempt pushed back, so a sender that dies mid-send leaves it to be tried again
-        later (the service's `submission_key` makes a resend a replay, not a second run). Rows another sender holds are skipped."""
+        """WORKER ONLY (system principal). The queued requests whose next attempt is due, at most `limit`, oldest first: a request whose
+        order has since been cancelled or closed, or whose consent is no longer active (Policy C), is CANCELLED (`order_cancelled` /
+        `consent_withdrawn`) and not returned; one out of attempts is FAILED (`attempts_exhausted`). Every request returned has its attempt
+        counted and its next attempt pushed back, so a sender that dies mid-send leaves it to be tried again later (the service's
+        `submission_key` makes a resend a replay, not a second run).
+
+        NO LOCKING CLAUSE. Each step is one conditional UPDATE whose WHERE repeats "queued and due": the UPDATE's own row lock serialises
+        two senders, and the second re-reads the row, finds it no longer due, and leaves it. (A `SELECT ... FOR UPDATE` would name a table
+        the request role may not update, which tests/test_verify_data11_bound_role_functional.py refuses.)"""
         self._require_role(session, "System")
         lim = max(1, min(int(limit), 100))
         now = self._clock.now()
-        rows = self._query(
-            "SELECT a.request_id, a.sample_id, a.order_id, a.vcf_path, a.assembly, a.sample_ref, a.attempts, o.state, o.consent_id, "
-            + self._CALLSET_CONSENT_OK_SQL
-            + " FROM analysis_requests a JOIN orders o ON o.org_id = a.org_id AND o.order_id = a.order_id "
-            "WHERE a.org_id = %s AND a.status = 'queued' AND (a.next_attempt_at IS NULL OR a.next_attempt_at <= %s) "
-            "ORDER BY a.requested_at, a.request_id LIMIT %s FOR UPDATE OF a SKIP LOCKED",
-            (session.org_id, now, lim),
+        due_sql = "a.status = 'queued' AND (a.next_attempt_at IS NULL OR a.next_attempt_at <= %s)"
+        inactive_sql = "(o.state IN ('cancelled', 'closed') OR NOT " + self._CALLSET_CONSENT_OK_SQL + ")"
+        self._execute(
+            "UPDATE analysis_requests a SET status = 'failed', last_error_code = 'attempts_exhausted', next_attempt_at = NULL, "
+            "updated_at = %s WHERE a.org_id = %s AND " + due_sql + " AND a.attempts >= %s",
+            (now, session.org_id, now, ANALYSIS_REQUEST_MAX_ATTEMPTS),
         )
-        due = []
-        for request_id, sample_id, order_id, vcf_path, assembly, sample_ref, attempts, order_state, consent_id, consent_ok in rows:
-            if order_state in ("cancelled", "closed") or not consent_ok:
-                code = "order_cancelled" if order_state in ("cancelled", "closed") else "consent_withdrawn"
-                self._execute(
-                    "UPDATE analysis_requests SET status = 'cancelled', last_error_code = %s, next_attempt_at = NULL, updated_at = %s "
-                    "WHERE org_id = %s AND request_id = %s",
-                    (code, now, session.org_id, request_id),
-                )
-                continue
-            if attempts >= ANALYSIS_REQUEST_MAX_ATTEMPTS:
-                self._execute(
-                    "UPDATE analysis_requests SET status = 'failed', last_error_code = 'attempts_exhausted', next_attempt_at = NULL, "
-                    "updated_at = %s WHERE org_id = %s AND request_id = %s",
-                    (now, session.org_id, request_id),
-                )
-                continue
-            wait = ANALYSIS_REQUEST_BACKOFF_SECONDS[min(attempts, len(ANALYSIS_REQUEST_BACKOFF_SECONDS) - 1)]
-            self._execute(
-                "UPDATE analysis_requests SET attempts = attempts + 1, next_attempt_at = %s, updated_at = %s "
-                "WHERE org_id = %s AND request_id = %s",
-                (now + _datetime.timedelta(seconds=wait), now, session.org_id, request_id),
-            )
-            due.append(
-                {
-                    "request_id": request_id,
-                    "sample_id": sample_id,
-                    "order_id": order_id,
-                    "vcf_path": vcf_path,
-                    "assembly": assembly,
-                    "sample_ref": sample_ref,
-                    "consent_id": consent_id,
-                    "attempt": attempts + 1,
-                }
-            )
-        return due
+        self._execute(
+            "UPDATE analysis_requests a SET status = 'cancelled', next_attempt_at = NULL, updated_at = %s, last_error_code = "
+            "CASE WHEN o.state IN ('cancelled', 'closed') THEN 'order_cancelled' ELSE 'consent_withdrawn' END "
+            "FROM orders o WHERE a.org_id = %s AND o.org_id = a.org_id AND o.order_id = a.order_id AND " + due_sql + " AND " + inactive_sql,
+            (now, session.org_id, now),
+        )
+        backoff = list(ANALYSIS_REQUEST_BACKOFF_SECONDS)
+        rows = self._query(
+            "UPDATE analysis_requests a SET attempts = a.attempts + 1, updated_at = %s, "
+            "next_attempt_at = %s + make_interval(secs => (%s::int[])[LEAST(a.attempts, %s) + 1]) "
+            "FROM orders o WHERE a.org_id = %s AND o.org_id = a.org_id AND o.order_id = a.order_id AND " + due_sql + " AND NOT " + inactive_sql + " "
+            "AND a.attempts < %s AND a.request_id IN (SELECT q.request_id FROM analysis_requests q WHERE q.org_id = %s "
+            "AND q.status = 'queued' AND (q.next_attempt_at IS NULL OR q.next_attempt_at <= %s) ORDER BY q.requested_at, q.request_id LIMIT %s) "
+            "RETURNING a.request_id, a.sample_id, a.order_id, a.vcf_path, a.assembly, a.sample_ref, a.attempts, o.consent_id, a.requested_at",
+            (now, now, backoff, len(backoff) - 1, session.org_id, now, ANALYSIS_REQUEST_MAX_ATTEMPTS, session.org_id, now, lim),
+        )
+        keys = ("request_id", "sample_id", "order_id", "vcf_path", "assembly", "sample_ref", "attempt", "consent_id")
+        return [dict(zip(keys, r[:8])) for r in sorted(rows, key=lambda r: (r[8], str(r[0])))]
 
     @auditable(
         action="analysis_requests_dispatched_read",

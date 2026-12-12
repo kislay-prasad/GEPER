@@ -94,7 +94,7 @@ COPY clinical/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 # it at /app/geper (clinical/final_report.py: the "geper" directory beside "clinical"); GEPER_REPORT_ROOT overrides.
 COPY geper/annotation/__init__.py geper/annotation/thousand_genomes_sas.py /app/geper/annotation/
 COPY geper/component_identity.py geper/config.py /app/geper/
-COPY geper/pipeline/__init__.py geper/pipeline/acmg_rules.py geper/pipeline/case_evidence.py geper/pipeline/hgvs_utils.py geper/pipeline/interpretation_outcome.py geper/pipeline/provenance.py geper/pipeline/stage_schemas.py geper/pipeline/vcf_parser.py /app/geper/pipeline/
+COPY geper/pipeline/__init__.py geper/pipeline/acmg_rules.py geper/pipeline/case_evidence.py geper/pipeline/hgvs_utils.py geper/pipeline/interpretation_outcome.py geper/pipeline/offline_bundle.py geper/pipeline/provenance.py geper/pipeline/stage_schemas.py geper/pipeline/vcf_parser.py /app/geper/pipeline/
 COPY geper/pipeline/ensembl/__init__.py geper/pipeline/ensembl/provider.py /app/geper/pipeline/ensembl/
 COPY geper/pipeline/gnomad/__init__.py geper/pipeline/gnomad/cache.py geper/pipeline/gnomad/lookup.py geper/pipeline/gnomad/models.py geper/pipeline/gnomad/provider.py geper/pipeline/gnomad/utils.py /app/geper/pipeline/gnomad/
 COPY geper/pipeline/models/__init__.py geper/pipeline/models/status.py /app/geper/pipeline/models/

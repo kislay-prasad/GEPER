@@ -649,6 +649,9 @@ class TestTheRouteCensus:
             ("/clinic/orders/{order_id}/reports", ("GET",)),  # the reports reached from one order (read-only)
             ("/lab/samples", ("GET",)),
             ("/lab/samples/{sample_id}", ("GET",)),
+            ("/lab/samples/{sample_id}/analysis-requests", ("POST",)),  # staff UI route 4: ask for a sample to be analysed (migration 0044)
+            ("/lab/samples/{sample_id}/analysis-requests", ("GET",)),  # staff UI route 4: a sample's analysis requests (read-only)
+            ("/lab/analysis-requests/{request_id}", ("GET",)),  # staff UI route 4: one analysis request (read-only)
             # QA-BUG-002. The clinician's two decisions after a possible-duplicate 409 (register anyway / use the existing patient).
             ("/clinic/patients/duplicate-registration", ("POST",)),
             ("/clinic/patients/duplicate-resolution", ("POST",)),
@@ -856,7 +859,8 @@ class TestTheRouteCensus:
         # 151: 148 + 3 for migration 0040 (the sealed patient summary: one portal GET, and a staff GET and POST).
         # 152: 151 + 1 for the read-only staff inbox of waiting Data Principal requests (`GET /review/data-principal-requests/inbox`).
         # 168: 164 + 3 read-only routes for the staff screens (`GET /auth/me/roles`, `GET /review/reports`, `GET /clinic/orders/{order_id}/reports`) + the report document a sign-off reads (`GET /review/reports/{report_id}/document`, staff UI route 3).
-        assert len(census) == 168, census
+        # 171: 168 + 3 for staff UI route 4 (migration 0046: `POST`/`GET /lab/samples/{sample_id}/analysis-requests`, `GET /lab/analysis-requests/{request_id}`).
+        assert len(census) == 171, census
         assert all(path and path.startswith("/") for path, _ in census), census
         assert all(methods for _, methods in census), census
 

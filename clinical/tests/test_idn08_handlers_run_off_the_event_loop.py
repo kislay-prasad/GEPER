@@ -123,7 +123,8 @@ class TestStructure:
         # 137: 134 + 3 for migration 0040 (`get_my_report_summary`, `get_patient_summary`, `seal_patient_summary`).
         # 138: 137 + 1 for `data_principal_request_inbox` (the read-only staff inbox of waiting requests).
         # 144: 140 + 3 read-only staff-screen handlers (`staff_my_roles`, `list_reports`, `list_order_reports`) + `read_report_document` (staff UI route 3).
-        assert count == 144, f"the census of route handlers changed: {count} (was 144)"
+        # 147: 144 + 3 for staff UI route 4 (`create_analysis_request`, `read_analysis_request`, `list_sample_analysis_requests`).
+        assert count == 147, f"the census of route handlers changed: {count} (was 147)"
 
 
 class TestTheHandlerReallyRunsOffTheLoop:

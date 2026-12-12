@@ -209,6 +209,8 @@ _OVERRIDES: dict[str, dict[str, Any]] = {
     # MIGRATION 0036 (QA-BUG-002): a duplicate decision names at least one matched patient (an array column the generic seeding cannot synthesise)
     "patient_duplicate_decisions": {"decision": "registered_anyway", "matched_patient_ids": lambda: "{" + str(uuid.uuid4()) + "}"},
     "report_legal_hold_events": {"event": "released"},
+    # MIGRATION 0046 (staff UI route 4): an analysis request's VCF path is absolute (the generated text is not)
+    "analysis_requests": {"vcf_path": "/srv/synthetic/seed.vcf"},
     "call_sets": {
         "source_vcf": b"x",
         "source_content_hash": hashlib.sha256(b"x").hexdigest(),

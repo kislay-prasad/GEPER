@@ -672,6 +672,7 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
         "/review/reports/{report_id}/retracted-final-report/{kind}": ("GET",),
         # INDIA-READINESS: the report-render gate (database-backed answer for what a report may render).
         "/review/reports/{report_id}/render-gate": ("GET",),
+        "/review/reports/{report_id}/document": ("GET",),  # staff UI route 3: the stored document and claims a sign-off reads
         # INDIA-READINESS / DPDP (migration 0027): a staff member closes or acknowledges a Data Principal request.
         "/review/data-principal-requests/{request_id}/events": ("POST",),
         "/review/data-principal-requests/inbox": ("GET",),  # the staff inbox of waiting requests (read-only)
@@ -735,8 +736,8 @@ class TestTheReviewRoutesAreRegisteredOnceBehindTheStaffSession:
             )
         ]
         assert (
-            len(handlers) == 54
-        )  # 54: 53 + the staff report list (one read); 53: 51 + the staff cancel-request inbox (one read); 52: 50 + the two option-B1 patient-summary routes (migration 0040: preview, seal); 50: 48 + the two BE-011 read routes (due-soon, evidence-bundle); five writes and the three reads, plus the overnight-sprint routes (RPT-06/21/11/01, RPT-04, RPT-01) and RPT-13's audit read, plus the report-render gate and the three DPDP Data Principal request routes (migration 0027)
+            len(handlers) == 55
+        )  # 55: 54 + the report document a sign-off reads (staff UI route 3); 54: 53 + the staff report list (one read); 53: 51 + the staff cancel-request inbox (one read); 52: 50 + the two option-B1 patient-summary routes (migration 0040: preview, seal); 50: 48 + the two BE-011 read routes (due-soon, evidence-bundle); five writes and the three reads, plus the overnight-sprint routes (RPT-06/21/11/01, RPT-04, RPT-01) and RPT-13's audit read, plus the report-render gate and the three DPDP Data Principal request routes (migration 0027)
         for handler in handlers:
             calls = [
                 n

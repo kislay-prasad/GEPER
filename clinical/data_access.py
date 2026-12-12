@@ -89,6 +89,9 @@ STAFF_ORDER_CLINICAL_ROLES = ("Orderer", "Interpreter", "Approver")  # may see o
 STAFF_CONSENT_READ_ROLES = ("Orderer", "Interpreter", "Approver", "Auditor")
 STAFF_SAMPLE_READ_ROLES = ("Lab technician", "Orderer", "Interpreter", "Approver", "Auditor")
 STAFF_SAMPLE_QC_REASON_ROLES = ("Lab technician", "Orderer", "Interpreter", "Approver")  # may see qc_reason
+# Staff UI route 3: who may read a report's full stored document and claims for review (GET /review/reports/{id}/document).
+# The people who prepare and approve a report; not an Auditor or Administrator (genomic content is clinical, as GENOME_READ_ROLES).
+REPORT_DOCUMENT_READ_ROLES = ("Interpreter", "Approver")
 # The staff report list (GET /review/reports). An Auditor sees the list without `patient_id`; an Administrator is not
 # given it (administration is not reading the clinical record). Kept beside the other staff-list role sets so the
 # policy is reviewed in one place.
@@ -884,6 +887,11 @@ class AnalysisIncompleteError(ValueError):
 class ReportBindingMismatchError(ValueError):
     """RPT-01 (founder decision): the document the sign-off was rendered from is not the document the server stores. The
     approval is refused and nothing is written."""
+
+
+class ReviewChangedError(ValueError):
+    """Staff UI route 3: the reviewer claims on the report are not the ones the signer read (`claims_digest` presented with the
+    approval no longer matches). The approval is refused and nothing is written; the signer reads the report again."""
 
 
 class FinalReportIntegrityError(RuntimeError):
@@ -17339,6 +17347,7 @@ class DataAccess:
         document_sha256: Optional[str] = None,
         *,
         require_document_sha256: bool = False,
+        claims_digest: Optional[str] = None,
     ) -> None:
         """
         PUBLIC wrapper over _approve_report, recording the SESSION'S OWN USER
@@ -17367,6 +17376,7 @@ class DataAccess:
             actor_id=session.user_id,
             expected_document_sha256=document_sha256,
             require_document_sha256=require_document_sha256,
+            expected_claims_digest=claims_digest,
         )
 
     @auditable(
@@ -18081,6 +18091,7 @@ class DataAccess:
         actor_id: uuid.UUID,
         expected_document_sha256: Optional[str] = None,
         require_document_sha256: bool = False,
+        expected_claims_digest: Optional[str] = None,
     ) -> None:
         """
         Approve a report: draft -> under_review -> approved is the one path a
@@ -18161,6 +18172,22 @@ class DataAccess:
                 "A sign-off must present the SHA-256 of the document it was prepared from (document_sha256); none was "
                 "supplied, so the server cannot confirm that the document the signer saw is the document it stores."
             )
+
+        # Staff UI route 3 (PENDING SIGN-OFF REVIEW before real use): when the signer's client returns the `claims_digest` it was
+        # shown by `read_report_document`, the claims on the report must still be exactly those. Read under the FOR UPDATE above,
+        # which holds the claim recorders off (they take FOR SHARE on this row), so no claim can arrive between this check and the
+        # seal. Optional: a caller that sends none is approved exactly as before.
+        if expected_claims_digest is not None:
+            import hmac
+
+            from clinical.report_binding import claims_digest as _claims_digest
+
+            current = _claims_digest(self._report_claims_for_review(session, report_id))
+            if not isinstance(expected_claims_digest, str) or not hmac.compare_digest(expected_claims_digest.lower(), current):
+                raise ReviewChangedError(
+                    "The review of this report has changed since it was read (a claim was added or superseded). Nothing was "
+                    "approved; read the report again before signing."
+                )
 
         self._require_report_consent_and_order_active(session, report_id)  # RPT-03
 
@@ -22048,6 +22075,94 @@ class DataAccess:
         """RPT-01: the canonical hash of the document the server stores for this report (what a sign-off must present)."""
         self._require_any_role(session, ("Interpreter", "Approver", "Auditor", "Administrator"))
         return self._stored_document_sha256(session, report_id)
+
+    def _report_claims_for_review(self, session: Session, report_id: uuid.UUID) -> list[dict[str, Any]]:
+        """Every reviewer claim recorded on THIS report, oldest first (the same rows, in the same order, as the approval content
+        hash covers), as plain JSON values, each with its id and whether it has been tombstoned. Timestamps in UTC
+        (`_claim_timestamp_utc`), so the digest does not depend on the connection's zone."""
+        rows = self._query(
+            'SELECT id, claim_type, variant_key, classification, reason, actor_id, "timestamp", evidence_json, supersedes, '
+            "tombstoned_at IS NOT NULL FROM reviewer_claims WHERE org_id = %s AND report_id = %s "
+            'ORDER BY "timestamp", id',
+            (session.org_id, report_id),
+        )
+        claims = []
+        for r in rows:
+            evidence = json.loads(r[7]) if isinstance(r[7], str) else r[7]
+            claims.append(
+                {
+                    "claim_id": str(r[0]),
+                    "claim_type": r[1],
+                    "variant_key": r[2],
+                    "classification": r[3],
+                    "reason": r[4],
+                    "actor_id": str(r[5]),
+                    "timestamp": _claim_timestamp_utc(r[6]),
+                    "evidence_json": evidence,
+                    "supersedes": None if r[8] is None else str(r[8]),
+                    "tombstoned": bool(r[9]),
+                }
+            )
+        return claims
+
+    @auditable(
+        action="report_document_read",
+        resource_type="report",
+        requires_session=True,
+        resource_id_param="report_id",
+        denied_when_none=True,
+    )
+    @transactional
+    def read_report_document(self, session: Session, report_id: uuid.UUID) -> Optional[dict[str, Any]]:
+        """
+        Staff UI route 3: what a reviewer reads before signing, and the two values that bind a sign-off to it.
+
+        PENDING SIGN-OFF REVIEW BEFORE REAL USE. This changes how a sign-off is evidenced (a browser can now hold the document
+        and return its hashes), so it is a prototype surface until the people who own sign-off have reviewed it.
+
+        Returns the report's state, the stored document in its canonical text (`document_canonical`, exactly the bytes
+        `document_sha256` hashes, the hash `approve_report` verifies), every claim on THE REPORT with `claims_canonical` and
+        `claims_digest` (what `approve_report(claims_digest=...)` checks), and `prepared_by_me` (the caller created the report
+        or recorded a claim on it, so the two-person rule will refuse their approval). None for an unknown or another
+        organisation's report.
+
+        Interpreter and Approver only (REPORT_DOCUMENT_READ_ROLES). POLICY C: the order's own consent and the patient's latest
+        consent for its scope must both stand, or the read is refused with GenomeConsentWithheldError (never an empty document).
+        """
+        from clinical.report_binding import binding_canonical, claims_canonical, claims_digest
+
+        self._require_any_role(session, REPORT_DOCUMENT_READ_ROLES)
+        row = self._query_one(
+            "SELECT r.id, r.state, r.interpretation_id, r.created_by, i.run_document, "
+            + self._CALLSET_CONSENT_OK_SQL
+            + " FROM reports r "
+            "JOIN interpretations i ON i.org_id = r.org_id AND i.id = r.interpretation_id "
+            "JOIN vcfs v ON v.org_id = r.org_id AND v.id = i.vcf_id "
+            "JOIN sequencing_runs q ON q.org_id = r.org_id AND q.id = v.sequencing_run_id "
+            "JOIN samples s ON s.org_id = r.org_id AND s.sample_id = q.sample_id "
+            "JOIN orders o ON o.org_id = r.org_id AND o.order_id = s.order_id "
+            "WHERE r.org_id = %s AND r.id = %s",
+            (session.org_id, report_id),
+        )
+        if row is None:
+            return None
+        if not row[5]:
+            raise GenomeConsentWithheldError(self.GENOME_CONSENT_WITHHELD)
+        document = json.loads(row[4]) if isinstance(row[4], (str, bytes)) else row[4]
+        canonical = binding_canonical(document)
+        claims = self._report_claims_for_review(session, report_id)
+        me = str(session.user_id)
+        return {
+            "report_id": row[0],
+            "state": row[1],
+            "interpretation_id": row[2],
+            "document_canonical": canonical,
+            "document_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+            "claims": claims,
+            "claims_canonical": claims_canonical(claims),
+            "claims_digest": claims_digest(claims),
+            "prepared_by_me": row[3] == session.user_id or any(c["actor_id"] == me for c in claims),
+        }
 
     def _require_document_binding(self, session: Session, report_id: uuid.UUID, presented: str) -> None:
         import hmac

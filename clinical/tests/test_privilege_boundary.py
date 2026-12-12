@@ -260,7 +260,9 @@ def conn(request):
             cur.execute(f"ALTER ROLE {role} LOGIN PASSWORD '{_LOCAL_TEST_PASSWORD}'")
         cur.execute(SCHEMA_PATH.read_text(encoding="utf-8"))
         if precutover(request):
-            # newest first: 0042 and 0041 only add columns and a function body that the older rollbacks do not read
+            # newest first: 0044 references `platform_operators`, which 0024 creates; 0042 and 0041 only add columns and a function body that the older rollbacks do not read
+            cur.execute(ROLLBACK_0024.with_name("0045_record_provenance.rollback.sql").read_text(encoding="utf-8"))
+            cur.execute(ROLLBACK_0024.with_name("0044_hospital_directory.rollback.sql").read_text(encoding="utf-8"))
             cur.execute(ROLLBACK_0024.with_name("0042_patient_login_phone.rollback.sql").read_text(encoding="utf-8"))
             cur.execute(ROLLBACK_0024.with_name("0041_order_cancellation_reason.rollback.sql").read_text(encoding="utf-8"))
             cur.execute(ROLLBACK_0024.read_text(encoding="utf-8"))

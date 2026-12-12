@@ -97,7 +97,7 @@ REPORT_DOCUMENT_READ_ROLES = ("Interpreter", "Approver")
 # policy is reviewed in one place.
 STAFF_REPORT_LIST_ROLES = ("Interpreter", "Approver", "Auditor")
 STAFF_REPORT_CLINICAL_ROLES = ("Interpreter", "Approver")
-# Staff UI route 4 (migration 0044): who may ask for a QC-passed sample's VCF to be analysed by the Bij AI service, and who may read those
+# Staff UI route 4 (migration 0046): who may ask for a QC-passed sample's VCF to be analysed by the Bij AI service, and who may read those
 # requests. NOT FOR REAL PATIENT DATA YET: where the Bij AI service runs, and who operates it, is an open DPDP processor / transfer decision.
 ANALYSIS_REQUEST_ROLES = ("Lab technician", "Interpreter")
 ANALYSIS_REQUEST_READ_ROLES = ("Lab technician", "Interpreter", "Approver", "Auditor")
@@ -2417,7 +2417,7 @@ ORG_SCOPED_TABLES = (
     "breach_affected_persons",
     "breach_notice_deliveries",
     "idempotency_keys",
-    # Migration 0044 (staff UI route 4): every statement against it binds `org_id = %s`.
+    # Migration 0046 (staff UI route 4): every statement against it binds `org_id = %s`.
     "analysis_requests",
     # DBP-32 / migration 0013. `test_genes` gained `org_id` (backfilled from its parent test, NOT NULL, composite FK
     # (test_id, org_id) -> tests), so it is no longer exempt: the interlock above permits an exemption only where the
@@ -2448,6 +2448,8 @@ ORG_SCOPED_TABLES = (
     "sample_qc_correction_decisions",
     "patient_duplicate_decisions",
     "patient_report_summaries",  # migration 0040 (option B1)
+    "record_provenance",  # migration 0045: read through data_provenance.HISTORY_SQL, which binds org_id; written only by an operator on the administrative DSN
+    "directory_listings",  # migration 0044: no application role touches it; only the platform_directory_* and directory_* functions
 )
 
 
@@ -14508,7 +14510,7 @@ class DataAccess:
             for r in rows
         ]
 
-    # ─── staff UI route 4: analysis requests (migration 0044) ────────────────────────────────────────────────────────────────────
+    # ─── staff UI route 4: analysis requests (migration 0046) ────────────────────────────────────────────────────────────────────
     #
     # A Lab technician or Interpreter asks for a QC-passed sample's VCF to be analysed; geper/api/analysis_request_sender.py (a
     # background worker, system principal) hands it to the Bij AI service and records what the service says. Recording a request

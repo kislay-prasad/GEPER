@@ -663,7 +663,7 @@ def get_sample(
     return _sample_view(row)
 
 
-# ─── staff UI route 4: analysis requests (migration 0044) ────────────────────
+# ─── staff UI route 4: analysis requests (migration 0046) ────────────────────
 #
 # A Lab technician or Interpreter asks for a QC-passed sample's VCF to be analysed by the Bij AI service. Recording a request sends
 # nothing: geper/api/analysis_request_sender.py (a background worker) does, and only where it is deployed and configured.

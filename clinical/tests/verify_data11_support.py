@@ -34,7 +34,8 @@ IP = "203.0.113.7"
 WEB, WORKER, AUTH, APP, RETENTION = (f"clinical_{n}" for n in ("web", "worker", "auth", "app", "retention"))
 # MIGRATION 0024 (hospital onboarding, design docs/review/ONBOARDING_DESIGN.md 2a/2b): a SIXTH role, the operator plane of the platform. 5 -> 6 roles.
 PLATFORM = "clinical_platform"
-ALL_ROLES = (WEB, WORKER, AUTH, APP, RETENTION, PLATFORM)
+DIRECTORY = "clinical_directory"  # MIGRATION 0044: the public hospital directory's own login
+ALL_ROLES = (WEB, WORKER, AUTH, APP, RETENTION, PLATFORM, DIRECTORY)
 CREDENTIAL_TABLES = ("sessions", "patient_sessions", "totp_backup_codes")  # closed to web and worker by 0022
 
 
@@ -65,7 +66,7 @@ def build_database(sql_files: Optional[Iterable[Any]] = None):
     connection = superuser(autocommit=True)
     connection.execute("DROP SCHEMA IF EXISTS clinical_private CASCADE")
     connection.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
-    for role in _ROLES:
+    for role in dict.fromkeys((*_ROLES, DIRECTORY)):
         connection.execute(f"DO $$ BEGIN CREATE ROLE {role}; EXCEPTION WHEN duplicate_object THEN NULL; END $$;")
         connection.execute(f"ALTER ROLE {role} LOGIN PASSWORD '{_LOCAL_TEST_PASSWORD}'")  # noqa: S608
     for path in sql_files or (SCHEMA_PATH,):
@@ -200,13 +201,15 @@ _OVERRIDES: dict[str, dict[str, Any]] = {
     "breach_affected_persons": {"basis": "confirmed"},
     "breach_notice_deliveries": {"outcome": "delivered"},
     "call_set_events": {"actor_role": "Lab technician"},
+    # MIGRATION 0045: a `verified` record must carry the digest of the facts it covers; a `synthetic` one carries none
+    "record_provenance": {"provenance": "synthetic"},
     # MIGRATION 0035 (QA-BUG-010): a QC correction request is pinned to failed -> passed, and a decision is one of two words
     "sample_qc_correction_requests": {"original_qc_status": "failed", "proposed_qc_status": "passed"},
     "sample_qc_correction_decisions": {"decision": "approved"},
     # MIGRATION 0036 (QA-BUG-002): a duplicate decision names at least one matched patient (an array column the generic seeding cannot synthesise)
     "patient_duplicate_decisions": {"decision": "registered_anyway", "matched_patient_ids": lambda: "{" + str(uuid.uuid4()) + "}"},
     "report_legal_hold_events": {"event": "released"},
-    # MIGRATION 0044 (staff UI route 4): an analysis request's VCF path is absolute (the generated text is not)
+    # MIGRATION 0046 (staff UI route 4): an analysis request's VCF path is absolute (the generated text is not)
     "analysis_requests": {"vcf_path": "/srv/synthetic/seed.vcf"},
     "call_sets": {
         "source_vcf": b"x",

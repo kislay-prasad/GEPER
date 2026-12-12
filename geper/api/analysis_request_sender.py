@@ -2,7 +2,7 @@
 geper/api/analysis_request_sender.py
 ────────────────────────────────────
 
-Staff UI route 4: hand each queued analysis request (clinical table `analysis_requests`, migration 0044) to the Bij AI
+Staff UI route 4: hand each queued analysis request (clinical table `analysis_requests`, migration 0046) to the Bij AI
 interpretation service (`POST /interpretations`, geper/api/main.py), then follow it (`GET /interpretations/{id}`) until the
 service reports the run complete or failed, and record what it said.
 

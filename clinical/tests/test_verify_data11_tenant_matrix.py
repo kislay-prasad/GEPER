@@ -45,8 +45,10 @@ from clinical.tests.verify_data11_support import (  # noqa: F401  (fixtures and 
 # ruff: noqa: F811
 
 BOUND_ROLES = (WEB, WORKER, RETENTION)
+# MIGRATION 0044: no application role holds any privilege on the directory table; it is reached only through functions
+NO_PRIVILEGE = ("directory_listings",)
 EXPECTED_ORG_TABLES = (
-    61  # MIGRATION 0044 (staff UI route 4) added `analysis_requests` (60 -> 61); MIGRATION 0040 (option B1) added `patient_report_summaries` (59 -> 60); MIGRATION 0038 (BE-019) added `idempotency_keys` (58 -> 59); MIGRATION 0035 (QA-BUG-010) added two (55 -> 57) and MIGRATION 0036 (QA-BUG-002) one (-> 58); MIGRATIONS 0029-0031 (INDIA COMPLIANCE ENGINEERING) added eleven more (44 -> 55); the register / cutover documents said 40 until MIGRATION 0024 added `staff_invitations` (41), MIGRATION 0026 `genomic_result_documents` (42) and MIGRATION 0027 the two DPDP request tables (44); the census below DERIVES the list and pins the count
+    63  # 63 since 0046 added `analysis_requests` (staff UI route 4); 62 since 0045 added `record_provenance` (61 -> 62); 61 since 0044 added `directory_listings`; MIGRATION 0040 (option B1) added `patient_report_summaries` (59 -> 60); MIGRATION 0038 (BE-019) added `idempotency_keys` (58 -> 59); MIGRATION 0035 (QA-BUG-010) added two (55 -> 57) and MIGRATION 0036 (QA-BUG-002) one (-> 58); MIGRATIONS 0029-0031 (INDIA COMPLIANCE ENGINEERING) added eleven more (44 -> 55); the register / cutover documents said 40 until MIGRATION 0024 added `staff_invitations` (41), MIGRATION 0026 `genomic_result_documents` (42) and MIGRATION 0027 the two DPDP request tables (44); the census below DERIVES the list and pins the count
 )
 
 
@@ -237,7 +239,7 @@ class TestTheCensus:
             "SELECT rolname, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolreplication, rolinherit FROM pg_roles WHERE rolname = ANY(%s)",
             (list(ALL_ROLES),),
         ).fetchall()
-        assert len(rows) == 6  # MIGRATION 0024: the sixth role, clinical_platform
+        assert len(rows) == 7  # MIGRATION 0024: clinical_platform; MIGRATION 0044: clinical_directory
         for name, sup, bypass, createrole, createdb, repl, _inherit in rows:
             assert not (sup or bypass or createrole or createdb or repl), name
         assert (
@@ -398,7 +400,7 @@ class TestCrossTenantMatrix:
         assert snapshot(world.conn, world.tables) == before  # and nothing was persisted by any of it
         if role == WEB or role == WORKER:
             # MIGRATION 0024: the worker also holds nothing on `staff_invitations`; the request role reads it column by column (no token hash)
-            closed = list(CREDENTIAL_TABLES) + (list(WORKER_EXTRA_CLOSED) if role == WORKER else [])
+            closed = list(CREDENTIAL_TABLES) + list(NO_PRIVILEGE) + (list(WORKER_EXTRA_CLOSED) if role == WORKER else [])
             assert sorted(result["select_denied_by_privilege"]) == sorted(closed)
             assert (
                 result["own_rows_visible"] >= 37
@@ -444,7 +446,7 @@ class TestTheMatrixIsDiscriminating:
             for t in world.tables:
                 conn.execute(f"ALTER POLICY tenant_bound ON public.{t} USING (true) WITH CHECK (true)")  # noqa: S608
             result = attack_matrix(world, role, "a", "b")
-            readable = [t for t in world.tables if t not in CREDENTIAL_TABLES and not (role == WORKER and t in WORKER_EXTRA_CLOSED)]
+            readable = [t for t in world.tables if t not in CREDENTIAL_TABLES + NO_PRIVILEGE and not (role == WORKER and t in WORKER_EXTRA_CLOSED)]
             for t in readable:
                 assert any(v.startswith(f"{t}:") for v in result["violations"]), (
                     f"the matrix did not notice the open policy on {t}"

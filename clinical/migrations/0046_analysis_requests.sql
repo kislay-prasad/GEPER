@@ -1,4 +1,4 @@
--- clinical/migrations/0044_analysis_requests.sql
+-- clinical/migrations/0046_analysis_requests.sql
 --
 -- A LAB ASKS FOR A SAMPLE TO BE ANALYSED (staff UI route 4). One table, `analysis_requests`: a Lab technician or Interpreter records that a
 -- QC-passed sample's VCF is ready, and a background sender (geper/api/analysis_request_sender.py) hands it to the Bij AI interpretation
@@ -15,7 +15,7 @@
 -- separates who may do what): read, insert, and update of the status columns only. A request's own fields (sample, order, VCF path, assembly,
 -- sample name, requester, time) can never be changed, and no row can be deleted. Only the system principal changes a status (DataAccess).
 --
--- ROLLBACK: clinical/migrations_rollback/0044_analysis_requests.rollback.sql (refuses while any request exists).
+-- ROLLBACK: clinical/migrations_rollback/0046_analysis_requests.rollback.sql (refuses while any request exists).
 --
 -- MIGRATION-ASSERT: to_regclass('analysis_requests') IS NOT NULL
 -- MIGRATION-ASSERT: to_regclass('analysis_requests_one_active') IS NOT NULL

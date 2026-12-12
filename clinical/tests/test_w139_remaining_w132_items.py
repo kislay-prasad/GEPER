@@ -1840,7 +1840,7 @@ class TestEveryStaffRefusalIsOnePairOnEveryRouteIncludingLogout:
         # 118: 97 + 21 STAFF routes of INDIA COMPLIANCE ENGINEERING (the 22nd, GET /portal/me/request-timelines, is a patient route).
         # 125: 120 (118 + the two BE-011 read routes) + 5 for QA-BUG-010 (3 QC-correction routes) and QA-BUG-002 (2 duplicate-decision routes).
         # 132: 128 + the three read-only staff-screen routes (`/auth/me/roles`, `/review/reports`, `/clinic/orders/{id}/reports`) + the report document a sign-off reads (staff UI route 3).
-        # 135: 132 + the three analysis-request routes (staff UI route 4, migration 0044).
+        # 135: 132 + the three analysis-request routes (staff UI route 4, migration 0046).
         assert len(AUTHENTICATED_STAFF_ROUTES) == 135, "a staff route left the list without being probed"
         assert any(path.startswith("/auth/logout") for _, path, _ in AUTHENTICATED_STAFF_ROUTES), (
             "the logout route left the list -- it is the entire reason this class exists"

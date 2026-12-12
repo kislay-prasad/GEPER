@@ -1,5 +1,5 @@
 # ruff: noqa: F811  (fixtures are imported from test_w135_patient_report_access and re-used as parameters)
-"""Staff UI route 4 (migration 0044): a lab asks for a QC-passed sample's VCF to be analysed by the Bij AI service.
+"""Staff UI route 4 (migration 0046): a lab asks for a QC-passed sample's VCF to be analysed by the Bij AI service.
 
 The data layer (who may ask, what is refused and with which code, the one-active-request rule), the worker side the sender
 uses (claim with the order and consent re-checked, outcomes, attempts running out), and the three /lab routes over real HTTP.

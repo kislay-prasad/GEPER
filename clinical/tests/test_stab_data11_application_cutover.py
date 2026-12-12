@@ -1024,7 +1024,7 @@ def bound_connections(world, sessions_a, make_dao):
 def _closed_tables(role: str) -> tuple[str, ...]:
     """The tables a request / background role holds no SELECT on: the three credential tables, and (MIGRATION 0024) `staff_invitations` for the WORKER only --
     `clinical_web` reads it (without the token hash), the worker never needs it."""
-    return ("sessions", "patient_sessions", "totp_backup_codes") + (("staff_invitations",) if role == "worker" else ())
+    return ("sessions", "patient_sessions", "totp_backup_codes", "directory_listings") + (("staff_invitations",) if role == "worker" else ())
 
 
 # MIGRATION 0024: the organisation columns an operator alone may read or write; `clinical_web` / `clinical_worker` hold SELECT on every other column
@@ -1063,7 +1063,7 @@ class TestEveryOrganisationScopedTable:
         # guardian_authorisation_events), request periods (1: data_principal_request_period_versions) and the breach ledger (6: breach_incidents, breach_evidence,
         # breach_reports, breach_report_events, breach_affected_persons, breach_notice_deliveries)
         # MIGRATION 0040 (option B1): 59 -> 60; the new one is `patient_report_summaries`
-        assert len(tables) == 60 and {"staff_invitations", "genomic_result_documents", "data_principal_requests", "data_principal_request_events", *INDIA_ENGINEERING_TABLES} <= set(tables), tables
+        assert len(tables) == 61 and "directory_listings" in tables and {"staff_invitations", "genomic_result_documents", "data_principal_requests", "data_principal_request_events", *INDIA_ENGINEERING_TABLES} <= set(tables), tables
         with_b = [
             t
             for t in tables
@@ -1104,6 +1104,7 @@ class TestEveryOrganisationScopedTable:
         # (`genomic_result_documents`, MIGRATION 0026, and the two DPDP request tables, MIGRATION 0027, are read by both roles)
         # + the 11 India-engineering tables of MIGRATIONS 0029-0031, read by both roles
         # + MIGRATION 0038 (BE-019): `idempotency_keys`, read by both roles (= 56 / 55)
+        # MIGRATION 0043: `directory_listings` is closed to both roles, so the readable count does not change
         assert readable == (57 if role == "web" else 56)  # MIGRATIONS 0035 and 0036: three more tables read by both roles; 0038 and 0040 one each
 
     @pytest.mark.parametrize("role", ["web", "worker"])

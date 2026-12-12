@@ -2363,6 +2363,7 @@ ORG_SCOPED_TABLES = (
     "sample_qc_correction_decisions",
     "patient_duplicate_decisions",
     "patient_report_summaries",  # migration 0040 (option B1)
+    "directory_listings",  # migration 0043: no application role touches it; only the platform_directory_* and directory_* functions
 )
 
 

@@ -98,6 +98,21 @@ EXPECTED_EXECUTE = {
     "platform_register_organisation(text,text,jsonb)": {PLATFORM},
     "platform_update_organisation(uuid,jsonb,timestamp with time zone)": {PLATFORM},
     "platform_set_organisation_timezone(uuid,text)": {PLATFORM},  # MIGRATION 0037
+    # 0043 (hospital directory): operator writes, the four public reads, and internal helpers
+    "platform_directory_get(uuid)": {PLATFORM},
+    "platform_directory_save(uuid,jsonb,timestamp with time zone)": {PLATFORM},
+    "platform_directory_set_logo(uuid,bytea,timestamp with time zone)": {PLATFORM},
+    "platform_directory_publish(uuid,text,timestamp with time zone)": {PLATFORM},
+    "platform_directory_withdraw(uuid,text)": {PLATFORM},
+    "directory_search(text,text,text,text,integer,integer,boolean)": {"clinical_directory"},
+    "directory_detail(uuid,boolean)": {"clinical_directory"},
+    "directory_logo(uuid,boolean)": {"clinical_directory"},
+    "directory_locations(boolean)": {"clinical_directory"},
+    "_directory_synthetic(uuid)": set(),
+    "_directory_non_production()": set(),
+    "_directory_visible(boolean)": set(),
+    "_directory_operator_view(uuid)": set(),
+    "_directory_current(uuid,timestamp with time zone)": set(),
     "platform_organisation_request_reactivation(uuid,text)": {PLATFORM},
     "platform_set_organisation_status(uuid,text,text)": {PLATFORM},
     "platform_invite_initial_administrator(uuid,text,bytea,timestamp with time zone)": {PLATFORM},
@@ -207,8 +222,8 @@ class TestTheExecuteMatrixIsExact:
         found = {_signature(k) for k in definer_functions(world.conn)}
         assert found == set(EXPECTED_EXECUTE), found ^ set(EXPECTED_EXECUTE)
         assert (
-            len(found) == 88
-        )  # 0032: rate_limit_hit (BE-008). 12 from 0022, 18 from 0023 (the 16th, provisioning_may_insert, is the R-7 fix; the 17th and 18th, auth_role_assignments and auth_recovery_request_details, are VF-14), 1 earlier trigger function = 31; + 38 from 0024 (22 platform [21 + the WP1b read-policy predicate], 5 tenant, 3 authenticator, 8 internal) = 69; + 11 from 0025 (9 platform, 2 internal) = 80  # +1 for 0037 (platform_set_organisation_timezone): 87 -> 88
+            len(found) == 102
+        )  # 0043: + 14 hospital directory functions (5 operator, 4 public, 5 internal). 0032: rate_limit_hit (BE-008). 12 from 0022, 18 from 0023 (the 16th, provisioning_may_insert, is the R-7 fix; the 17th and 18th, auth_role_assignments and auth_recovery_request_details, are VF-14), 1 earlier trigger function = 31; + 38 from 0024 (22 platform [21 + the WP1b read-policy predicate], 5 tenant, 3 authenticator, 8 internal) = 69; + 11 from 0025 (9 platform, 2 internal) = 80  # +1 for 0037 (platform_set_organisation_timezone): 87 -> 88
 
     def test_the_catalogue_grants_each_role_exactly_the_expected_set_and_public_holds_none(self, world):
         conn = world.conn
@@ -247,7 +262,7 @@ class TestTheExecuteMatrixIsExact:
                 c.close()
         trigger_functions = 2  # call_sets_require_redaction_audit (earlier) and 0024's sessions_require_active_organisation: a trigger function cannot be called directly
         # six roles (0024 added clinical_platform) x 80 functions (WP1b: one more; 0025: eleven more); every (role, function) pair that is not a grant, minus the trigger functions, is called and refused; 0032 (BE-008) adds rate_limit_hit (87); 0037 adds platform_set_organisation_timezone (88)
-        assert refused == called == 6 * 88 - sum(len(v) for v in EXPECTED_EXECUTE.values()) - 6 * trigger_functions
+        assert refused == called == 7 * 102 - sum(len(v) for v in EXPECTED_EXECUTE.values()) - 7 * trigger_functions
 
 
 class TestTheDefinerFunctionsAreHardened:

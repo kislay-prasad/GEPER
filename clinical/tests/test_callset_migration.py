@@ -121,6 +121,24 @@ class TestOrderAndDependencies:
                 assert got["fk_callset_supersedes"] == "call_sets"
 
 
+DIRECTORY_FUNCTIONS = (
+    "platform_directory_get",
+    "platform_directory_save",
+    "platform_directory_set_logo",
+    "platform_directory_publish",
+    "platform_directory_withdraw",
+    "directory_search",
+    "directory_detail",
+    "directory_logo",
+    "directory_locations",
+    "_directory_synthetic",
+    "_directory_non_production",
+    "_directory_visible",
+    "_directory_operator_view",
+    "_directory_current",
+)
+
+
 class TestOwnershipAndPrivileges:
     @pytest.fixture()
     def migrated(self):
@@ -165,7 +183,8 @@ class TestOwnershipAndPrivileges:
                 # read-policy predicate): the platform plane, the tenant
                 # invitation functions and the authenticator's activation functions, plus 8 internal helpers; each is pinned by name, role-by-role, in
                 # clinical/tests/test_onb_db_privileges.py, and a function nobody classified fails there.
-                assert [r[0] for r in cur.fetchall()] == [
+                assert [r[0] for r in cur.fetchall()] == sorted([
+                    *DIRECTORY_FUNCTIONS,  # 0043 (hospital directory); EXECUTE pinned in test_verify_data11_privileges_and_bypass.py
                     "_invitation_expire_stale",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
                     "_operator_bind",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
                     "_organisation_apply_patch",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
@@ -254,7 +273,7 @@ class TestOwnershipAndPrivileges:
                     "worker_active_organisations",
                     "worker_job_bind",
                     "worker_job_end",
-                ]
+                ])
             for role in ("clinical_app", "clinical_retention"):
                 assert (
                     _scalar(

@@ -1,7 +1,7 @@
 """
 clinical/directory_endpoints.py
 ───────────────────────────────
-THE PUBLIC HOSPITAL DIRECTORY (migration 0028): anonymous, read-only, GET only. Served by `clinical/directory_app.py` and by nothing else.
+THE PUBLIC HOSPITAL DIRECTORY (migration 0043): anonymous, read-only, GET only. Served by `clinical/directory_app.py` and by nothing else.
 
 It connects as `clinical_directory`, whose whole reach is the four `directory_*` functions: they alone decide what is public (published, not
 withdrawn, organisation active, synthetic only in a non-production database) and which columns leave. It reads no cookie and sets none. No

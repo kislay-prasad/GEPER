@@ -66,11 +66,10 @@ def main() -> int:
 
     w136.RUN_DOCUMENT = w6.RUN_DOCUMENTS["one_engine_shaped_variant"]
 
-    # SEEDING ONLY: the synthetic staff account has no enrolled second factor, so staff MFA (mandatory in production) is switched off while
-    # this script seeds, exactly as the test suite pins it, and put back BEFORE the service starts serving (no staff login is offered).
+    # PROTOTYPE ONLY: the synthetic staff accounts have no enrolled second factor, so staff MFA (mandatory in production) is switched off in
+    # THIS PROCESS, exactly as the test suite pins it, so the staff page can sign in. Loopback only; the staff page says so.
     from clinical import data_access as da_module
 
-    production_mfa_policy = da_module._STAFF_MFA_MANDATORY
     da_module._STAFF_MFA_MANDATORY = False
     dao = DataAccess(conn, password_hasher=BcryptHasher(rounds=4))
     org_id = dao.create_organisation("Prototype Org (synthetic)")
@@ -102,14 +101,34 @@ def main() -> int:
         dao.finalise_report(approver, rid)
         dao.seal_patient_summary(approver, rid)
         dao.release_report(approver, rid)
-        w134._advance(dao, org, second, "placed")  # patient two: an order that has only been placed
+        # patient two: a report that is APPROVED but not yet finalised, sealed or released: the staff page does those steps
+        org_two = dict(org, first_patient=second)
+        ids_two, approver_two = _prepare(dao, conn, org_two, vcf)
+        # patient three: an order that has only been placed, with an open cancel request (shown in the staff inbox)
+        third = dao.create_patient(staff, "Synthetic Patient Three", w134.dt.date(1978, 3, 3), "F")
+        email_three = "patient.three@prototype.invalid"
+        dao.enrol_patient_login(staff, third, email_three, w134.PASSWORD)
+        order_three = w134._advance(dao, org, third, "placed")
+        dao.submit_my_order_cancellation_request(dao.patient_login(email_three, org_id, w134.PASSWORD), order_three, "Prototype: I changed my mind.")
         conn.commit()
-        da_module._STAFF_MFA_MANDATORY = production_mfa_policy
 
         static = pathlib.Path(tempfile.mkdtemp(prefix="geper-proto-static-"))
-        (static / "index.html").write_text((HERE / "prototype_static" / "index.html").read_text(encoding="utf-8"), encoding="utf-8")
+        for page in ("index.html", "staff.html"):
+            (static / page).write_text((HERE / "prototype_static" / page).read_text(encoding="utf-8"), encoding="utf-8")
         (static / "config.json").write_text(
-            json.dumps({"org_id": str(org_id), "email": email_one, "password": w134.PASSWORD, "second_email": email_two}), encoding="utf-8"
+            json.dumps(
+                {
+                    "org_id": str(org_id),
+                    "email": email_one,
+                    "password": w134.PASSWORD,
+                    "second_email": email_two,
+                    "third_email": email_three,
+                    "approver_email": f"second-approver@{org_id}.example",
+                    "admin_email": "staff@prototype.invalid",
+                    "report_awaiting_action": str(ids_two["report_id"]),
+                }
+            ),
+            encoding="utf-8",
         )
 
         from clinical.app import app as clinical_app
@@ -118,8 +137,9 @@ def main() -> int:
         outer.mount("/prototype", StaticFiles(directory=str(static), html=True))
         outer.mount("/", clinical_app)
         print(f"\nPROTOTYPE ready (synthetic data; wording not clinically approved).\n  Open http://{args.host}:{args.port}/prototype/\n"
-              f"  Patient one: {email_one}   (released report + summary)\n  Patient two: {email_two}   (an order that is only placed)\n"
-              f"  Password for both: {w134.PASSWORD}\n  Ctrl+C to stop.\n", flush=True)
+              f"  Staff page:  http://{args.host}:{args.port}/prototype/staff.html\n"
+              f"  Patient one:   {email_one}   (released report + summary)\n  Patient two:   {email_two}   (report approved; staff release it)\n"
+              f"  Patient three: {email_three}   (placed order with a cancel request)\n  Password for all: {w134.PASSWORD}\n  Ctrl+C to stop.\n", flush=True)
         uvicorn.run(outer, host=args.host, port=args.port, log_level="warning")
     return 0
 

@@ -14698,16 +14698,28 @@ class DataAccess:
         reason="the sender's own poll list (ids and the service's submission ids only); each outcome it then records is audited",
     )
     @transactional
-    def list_dispatched_analysis_requests(self, session: Session, limit: int = 50) -> list[dict[str, Any]]:
-        """WORKER ONLY (system principal). The requests the service has accepted and not yet finished, oldest first."""
+    def list_dispatched_analysis_requests(
+        self, session: Session, limit: int = 50, stale_after_seconds: Optional[int] = None
+    ) -> list[dict[str, Any]]:
+        """WORKER ONLY (system principal). The requests the service has accepted and not yet finished, oldest first.
+
+        `last_error_code` is what the service last said went wrong while the request stays dispatched (`bij_ai_run_failed`: the
+        service's run failed, and the service may still retry it). `stale` is true when nothing about the request has changed for
+        `stale_after_seconds` (never, when that is None): the sender then stops waiting and records it as failed."""
         self._require_role(session, "System")
         lim = max(1, min(int(limit), 500))
+        stale_after = None if stale_after_seconds is None else max(1, int(stale_after_seconds))
         rows = self._query(
-            "SELECT request_id, submission_id, order_id FROM analysis_requests WHERE org_id = %s AND status = 'dispatched' "
+            "SELECT request_id, submission_id, order_id, last_error_code, "
+            "(%s::int IS NOT NULL AND updated_at <= %s - make_interval(secs => %s::int)) "
+            "FROM analysis_requests WHERE org_id = %s AND status = 'dispatched' "
             "ORDER BY updated_at, request_id LIMIT %s",
-            (session.org_id, lim),
+            (stale_after, self._clock.now(), stale_after, session.org_id, lim),
         )
-        return [{"request_id": r[0], "submission_id": r[1], "order_id": r[2]} for r in rows]
+        return [
+            {"request_id": r[0], "submission_id": r[1], "order_id": r[2], "last_error_code": r[3], "stale": bool(r[4])}
+            for r in rows
+        ]
 
     _ANALYSIS_OUTCOMES = {
         # outcome: (the statuses it may follow, the status it writes)
@@ -14715,6 +14727,9 @@ class DataAccess:
         "completed": (("dispatched",), "completed"),
         "failed": (("queued", "dispatched"), "failed"),
         "retry": (("queued",), "queued"),
+        # the service's run failed but the service may retry the same submission: the request STAYS dispatched (and keeps blocking a
+        # second request for the sample) so that a later completion is still linked; `error_code` notes the failure for the screen
+        "service_failed": (("dispatched",), "dispatched"),
     }
 
     @auditable(
@@ -14737,7 +14752,8 @@ class DataAccess:
     ) -> bool:
         """WORKER ONLY (system principal). What the service said about one request:
         `dispatched` (it accepted it: `submission_id`), `completed` (`interpretation_id`), `failed` (refused or the run failed:
-        `error_code`), `retry` (a transient error; the request stays queued for its next attempt, `error_code` notes why).
+        `error_code`), `retry` (a transient error; the request stays queued for its next attempt, `error_code` notes why),
+        `service_failed` (the service's run failed and it may retry it; the request stays dispatched, `error_code` notes why).
         Returns False, changing nothing, when the request is no longer in a status the outcome may follow (another sender got there
         first, or the request was cancelled)."""
         self._require_role(session, "System")
@@ -14749,11 +14765,12 @@ class DataAccess:
             raise ValueError("a dispatched request needs the service's submission id")
         if outcome == "completed" and interpretation_id is None:
             raise ValueError("a completed request needs the interpretation id")
-        if outcome in ("failed", "retry") and error_code is None:
+        if outcome in ("failed", "retry", "service_failed") and error_code is None:
             raise ValueError("a failed or retried request needs an error code")
         allowed, new_status = self._ANALYSIS_OUTCOMES[outcome]
         # One fixed statement for every outcome: a dispatch records the submission id, clears the error and the next attempt; a
-        # completion records the interpretation; a failure records its code and clears the next attempt; a retry records its code.
+        # completion records the interpretation and clears the error (a run the service retried after a failure); a failure records its
+        # code and clears the next attempt; a retry or a service failure records its code.
         changed = self._query_one(
             "UPDATE analysis_requests SET status = %s, updated_at = %s, "
             "submission_id = COALESCE(%s, submission_id), interpretation_id = COALESCE(%s, interpretation_id), "
@@ -14765,8 +14782,8 @@ class DataAccess:
                 self._clock.now(),
                 submission_id if outcome == "dispatched" else None,
                 interpretation_id if outcome == "completed" else None,
-                outcome in ("dispatched", "failed", "retry"),
-                None if outcome == "dispatched" else error_code,
+                True,
+                None if outcome in ("dispatched", "completed") else error_code,
                 outcome in ("dispatched", "failed"),
                 session.org_id,
                 request_id,

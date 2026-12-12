@@ -105,13 +105,50 @@ re-reads and re-verifies. The application has no delete permission on the store 
   tool refuses before approving; the API answers 409 `final_artifact_not_ready` or 503 `final_artifact_store_unavailable`.
   Nothing is released from a draft, an unverified or a missing artefact.
 * **Verified so far:** the service logic, the provider-independent contract (against an in-memory test double) and the request
-  shapes the S3 provider sends (against botocore's service model). **Not verified:** any real S3 bucket, MinIO or other
-  S3-compatible provider, an on-premises deployment, and the Object Lock behaviour of a real store. No Docker image was built.
+  shapes the S3 and on-premises providers send (against botocore's service model). **Not verified:** any real S3 bucket, any real
+  MinIO or other S3-compatible service, an on-premises deployment, and the Object Lock behaviour of a real store. No Docker image
+  was built.
 * **Image size.** boto3, botocore, jmespath, s3transfer, python-dateutil and six are added to both locks (about 61 MB uncompressed
   by estimate on top of the renderer figure above); not measured.
 * **Reconciliation.** `GET /review/final-artifacts/reconciliation` re-reads every stored artefact and reports missing or
   corrupted objects. Legal holds are placed and released through `/review/legal-holds` by the new `Legal and Privacy` role
   (migration 0020); a held report is never tombstoned.
+
+### On-premises store (MinIO)
+
+For a hospital that hosts GEPER itself, the signed reports can live in an S3-compatible store the hospital runs, instead of Amazon
+S3. The provider is `CLINICAL_ARTIFACT_STORE=s3-compatible` (`clinical/artifact_store.py`, `S3CompatibleObjectStore`). It sends
+exactly the same object requests as the Amazon provider, so every guarantee above holds: a lock mode and retain-until date on every
+write, a SHA-256 the store verifies, read-back by version id, retention that can only be extended, legal hold, and no delete.
+
+* **The store must support versioning and Object Lock.** Create the bucket with object locking (MinIO: `mc mb --with-lock
+  ALIAS/BUCKET`, which also enables versioning; it cannot be added to an existing bucket). Before its first write the service
+  reads the bucket's versioning and Object Lock configuration and **stores nothing** unless both are enabled. There is no weaker
+  fallback: a store without Object Lock cannot hold signed reports. A MinIO deployment in the old filesystem (gateway/"fs") mode
+  has no versioning and cannot be used.
+* **Configuration.** In `.env.clinical`: `CLINICAL_ARTIFACT_STORE=s3-compatible`, `CLINICAL_ARTIFACT_S3_ENDPOINT_URL`
+  (`https://HOST:PORT`, no path; plain http is refused), `CLINICAL_ARTIFACT_S3_BUCKET`, optional `CLINICAL_ARTIFACT_S3_PREFIX`,
+  and the same `CLINICAL_ARTIFACT_LOCK_MODE` and `CLINICAL_ARTIFACT_STAGING_RETENTION_DAYS`, which still have no default. Start
+  with the overlay `docker-compose.clinical.onsite-store.yml` on top of `docker-compose.clinical.yml`.
+* **Credentials** are an access key pair for a MinIO user created for GEPER, given only as two file secrets
+  (`CLINICAL_ARTIFACT_S3_ACCESS_KEY_ID_FILE`, `CLINICAL_ARTIFACT_S3_SECRET_ACCESS_KEY_FILE`; the overlay mounts
+  `./secrets/clinical_artifact_s3_access_key_id` and `./secrets/clinical_artifact_s3_secret_access_key`). The ambient AWS
+  credential chain is never used, and `AWS_ENDPOINT_URL` is still refused. These settings are refused with `CLINICAL_ARTIFACT_STORE=s3`.
+* **TLS** is always verified. If a hospital CA signs the store's certificate, mount it into the container and name it with
+  `CLINICAL_ARTIFACT_S3_CA_BUNDLE` (the overlay's `CLINICAL_ARTIFACT_S3_CA_BUNDLE_IN_CONTAINER`).
+* **The GEPER user's policy** (MinIO accepts S3 policy JSON) allows only what the code calls, on the bucket and prefix:
+  `s3:PutObject`, `s3:GetObject`, `s3:GetObjectVersion`, `s3:PutObjectRetention`, `s3:GetObjectRetention`,
+  `s3:PutObjectLegalHold`, `s3:GetObjectLegalHold`, `s3:ListBucketVersions`, `s3:GetBucketVersioning` and
+  `s3:GetBucketObjectLockConfiguration`, and **denies** `s3:DeleteObject`, `s3:DeleteObjectVersion`,
+  `s3:BypassGovernanceRetention`, `s3:PutBucketObjectLockConfiguration`, `s3:PutBucketVersioning` and `s3:PutBucketPolicy`.
+* **Lock mode on premises.** In `GOVERNANCE` mode a MinIO administrator with bypass rights can still delete a locked version; in
+  `COMPLIANCE` mode nobody can until the date passes. Whoever controls the server's disks can always destroy the data, which no
+  object lock prevents, so an on-site store also needs an off-host replica (MinIO bucket replication to a second site, itself
+  locked). The lock-mode choice remains the open founder/Legal decision above.
+* **Supported only after its own contract run.** A given store is supported once
+  `scripts/run_artifact_store_contract.py contract --s3-compatible-endpoint https://HOST:PORT --bucket TEST_BUCKET
+  --confirm-disposable-bucket TEST_BUCKET --lock-mode GOVERNANCE` has passed against a disposable bucket on it, with a throw-away
+  key in `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`. This has **not** yet been run against any real MinIO.
 
 ### Patient and sample identity on the signed report (RPT-02)
 

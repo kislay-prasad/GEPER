@@ -122,8 +122,8 @@ class TestStructure:
         # 139: 137 + 2 for the patient portal port (the handlers added there are plain functions; the two counted here are the ones this census sees).
         # 137: 134 + 3 for migration 0040 (`get_my_report_summary`, `get_patient_summary`, `seal_patient_summary`).
         # 138: 137 + 1 for `data_principal_request_inbox` (the read-only staff inbox of waiting requests).
-        # 141: 140 + 1 for `read_report_document` (staff UI route 3).
-        assert count == 141, f"the census of route handlers changed: {count} (was 141)"
+        # 144: 140 + 3 read-only staff-screen handlers (`staff_my_roles`, `list_reports`, `list_order_reports`) + `read_report_document` (staff UI route 3).
+        assert count == 144, f"the census of route handlers changed: {count} (was 144)"
 
 
 class TestTheHandlerReallyRunsOffTheLoop:

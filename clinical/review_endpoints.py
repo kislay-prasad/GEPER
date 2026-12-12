@@ -539,6 +539,97 @@ def read_report_document(
         claims_digest=doc["claims_digest"],
         prepared_by_me=doc["prepared_by_me"],
     )
+class StaffReportListItem(BaseModel):
+    """One report in the staff list. `patient_id` is None for an Auditor (the key is always present)."""
+
+    report_id: str
+    state: str
+    is_retracted: bool
+    created_at: str
+    approved_at: Optional[str] = None
+    order_id: str
+    sample_id: str
+    test_id: str
+    priority: str
+    patient_id: Optional[str] = None
+    has_open_disagreement: bool
+
+
+class StaffReportPage(BaseModel):
+    items: list[StaffReportListItem]
+    total: int
+    limit: int
+    offset: int
+
+
+def _iso_or_none(value):
+    return None if value is None else value.isoformat()
+
+
+@router.get(
+    "/reports",
+    response_model=StaffReportPage,
+    summary="List and filter the caller's own organisation's reports, newest first (Interpreter, Approver, Auditor)",
+    responses={
+        400: {"model": ErrorResponse, "description": "A list parameter is malformed (checked after the role gate)"},
+        401: {"model": ErrorResponse, "description": "Not authenticated"},
+        403: {"model": ErrorResponse, "description": "Not permitted"},
+    },
+)
+def list_reports(
+    state: Optional[str] = None,
+    order_id: Optional[str] = None,
+    sample_id: Optional[str] = None,
+    patient_id: Optional[str] = None,
+    created_from: Optional[str] = None,
+    created_to: Optional[str] = None,
+    retracted: Optional[str] = None,
+    awaiting_my_approval: Optional[str] = None,
+    limit: Optional[str] = None,
+    offset: Optional[str] = None,
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+) -> StaffReportPage:
+    """
+    `DataAccess.list_reports`, and nothing else. Read-only: no report content, claim text, variant or hash. A
+    retracted report is listed with `is_retracted` true. `awaiting_my_approval=true` narrows to reports under review
+    that the caller (an Approver) neither prepared nor claimed on; approval itself still runs every check.
+    """
+    try:
+        page = dao.list_reports(
+            session,
+            state=state,
+            order_id=order_id,
+            sample_id=sample_id,
+            patient_id=patient_id,
+            created_from=created_from,
+            created_to=created_to,
+            retracted=retracted,
+            awaiting_my_approval=awaiting_my_approval,
+            limit=limit,
+            offset=offset,
+        )
+    except AuthorizationError:
+        raise _forbidden()
+    except ValueError as exc:
+        raise _bad_request(exc)
+    items = [
+        StaffReportListItem(
+            report_id=str(r["report_id"]),
+            state=r["state"],
+            is_retracted=r["is_retracted"],
+            created_at=r["created_at"].isoformat(),
+            approved_at=_iso_or_none(r["approved_at"]),
+            order_id=str(r["order_id"]),
+            sample_id=str(r["sample_id"]),
+            test_id=str(r["test_id"]),
+            priority=r["priority"],
+            patient_id=None if r["patient_id"] is None else str(r["patient_id"]),
+            has_open_disagreement=r["has_open_disagreement"],
+        )
+        for r in page["items"]
+    ]
+    return StaffReportPage(items=items, total=page["total"], limit=page["limit"], offset=page["offset"])
 
 
 @router.get(

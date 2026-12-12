@@ -646,6 +646,7 @@ class TestTheRouteCensus:
             ("/clinic/consents/{consent_id}", ("GET",)),
             ("/clinic/orders", ("GET",)),
             ("/clinic/orders/{order_id}", ("GET",)),
+            ("/clinic/orders/{order_id}/reports", ("GET",)),  # the reports reached from one order (read-only)
             ("/lab/samples", ("GET",)),
             ("/lab/samples/{sample_id}", ("GET",)),
             # QA-BUG-002. The clinician's two decisions after a possible-duplicate 409 (register anyway / use the existing patient).
@@ -659,6 +660,7 @@ class TestTheRouteCensus:
             # Interpreter records a claim (concurrence or disagreement) and
             # submits; the Approver approves and releases. The gates are the
             # domain methods'; see clinical/review_endpoints.py.
+            ("/review/reports", ("GET",)),  # the staff report list (read-only)
             ("/review/reports/{report_id}/concurrence", ("POST",)),
             ("/review/reports/{report_id}/disagreement", ("POST",)),
             ("/review/reports/{report_id}/submission", ("POST",)),
@@ -738,6 +740,7 @@ class TestTheRouteCensus:
             # Interrupted-sign-off recovery, stage 1: the read-only state of a report's sign-off.
             ("/review/reports/{report_id}/signoff-state", ("GET",)),
             ("/auth/me", ("GET",)),
+            ("/auth/me/roles", ("GET",)),  # the caller's own roles and capabilities (read-only; the gates stay the authority)
             ("/auth/me/signing-identity", ("GET",)),
             # w164. THE SECOND FACTOR. `enrol_totp` has been
             # Administrator-gated, audited and tenant-bound since Phase 1 and
@@ -852,8 +855,8 @@ class TestTheRouteCensus:
         # 163: 151 + 3 portal reads (`/portal/me/account`, `test-details`, `consents`) + 9 sign-in routes (code step 2, Google/Microsoft 3, phone 4).
         # 151: 148 + 3 for migration 0040 (the sealed patient summary: one portal GET, and a staff GET and POST).
         # 152: 151 + 1 for the read-only staff inbox of waiting Data Principal requests (`GET /review/data-principal-requests/inbox`).
-        # 165: 164 + 1 for the report document a sign-off reads (`GET /review/reports/{report_id}/document`, staff UI route 3).
-        assert len(census) == 165, census
+        # 168: 164 + 3 read-only routes for the staff screens (`GET /auth/me/roles`, `GET /review/reports`, `GET /clinic/orders/{order_id}/reports`) + the report document a sign-off reads (`GET /review/reports/{report_id}/document`, staff UI route 3).
+        assert len(census) == 168, census
         assert all(path and path.startswith("/") for path, _ in census), census
         assert all(methods for _, methods in census), census
 

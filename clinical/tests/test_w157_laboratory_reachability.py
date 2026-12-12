@@ -1797,8 +1797,8 @@ class TestTheRouteCensusGrewByExactlyTwo:
         # 151: 148 + 3 for migration 0040 (the sealed patient summary: one portal GET, and a staff GET and POST on `review_endpoints.py`).
         # 163: 151 + 12 for the patient portal port (account, test-details, consents; the sign-in code GET and POST; the outside sign-in providers, start and callback; the phone routes).
         # 152: 151 + 1 for the read-only staff inbox of waiting Data Principal requests (`GET /review/data-principal-requests/inbox`).
-        # 165: 164 + 1 for the report document a sign-off reads (`GET /review/reports/{report_id}/document`).
-        assert len(served_routes(app)) == 165, served_routes(app)
+        # 168: 164 + 3 read-only routes for the staff screens (`GET /auth/me/roles`, `GET /review/reports`, `GET /clinic/orders/{order_id}/reports`) + the report document a sign-off reads (`GET /review/reports/{report_id}/document`).
+        assert len(served_routes(app)) == 168, served_routes(app)
         sites = {path for path, _ in _call_sites("_release_report")}
         assert sites & modules == set(), sites
         # The needle's single origin, proved rather than asserted.

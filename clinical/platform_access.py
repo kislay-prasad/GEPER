@@ -220,7 +220,7 @@ _REASONS = frozenset(
         "two_person_rule",
         "reactivation_needs_request",
         "bootstrap_closed",
-        # migration 0043: the hospital directory
+        # migration 0044: the hospital directory
         "stale_listing",
         "invalid_listing",
         "invalid_logo",
@@ -1100,7 +1100,7 @@ class PlatformAccess:
         )
 
 
-    # ── the hospital directory (migration 0043). Every call is a definer function that requires the bound operator and writes the audit row ──
+    # ── the hospital directory (migration 0044). Every call is a definer function that requires the bound operator and writes the audit row ──
 
     def get_listing(self, op: PlatformSession, org_id: uuid.UUID) -> Dict[str, Any]:
         self._bound(op)

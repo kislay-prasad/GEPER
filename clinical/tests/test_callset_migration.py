@@ -184,7 +184,7 @@ class TestOwnershipAndPrivileges:
                 # invitation functions and the authenticator's activation functions, plus 8 internal helpers; each is pinned by name, role-by-role, in
                 # clinical/tests/test_onb_db_privileges.py, and a function nobody classified fails there.
                 assert [r[0] for r in cur.fetchall()] == sorted([
-                    *DIRECTORY_FUNCTIONS,  # 0043 (hospital directory); EXECUTE pinned in test_verify_data11_privileges_and_bypass.py
+                    *DIRECTORY_FUNCTIONS,  # 0044 (hospital directory); EXECUTE pinned in test_verify_data11_privileges_and_bypass.py
                     "_invitation_expire_stale",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
                     "_operator_bind",  # 0024 (hospital onboarding, WP1): an internal helper no role executes
                     "_organisation_apply_patch",  # 0024 (hospital onboarding, WP1): an internal helper no role executes

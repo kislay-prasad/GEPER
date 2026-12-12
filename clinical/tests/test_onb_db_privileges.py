@@ -65,7 +65,7 @@ PLATFORM_FUNCTIONS = {
     "platform_register_organisation(text,text,jsonb)",
     "platform_update_organisation(uuid,jsonb,timestamp with time zone)",
     "platform_set_organisation_timezone(uuid,text)",  # MIGRATION 0037
-    # 0043: the hospital directory listing
+    # 0044: the hospital directory listing
     "platform_directory_get(uuid)",
     "platform_directory_save(uuid,jsonb,timestamp with time zone)",
     "platform_directory_set_logo(uuid,bytea,timestamp with time zone)",
@@ -102,11 +102,11 @@ INTERNAL_FUNCTIONS = {  # nobody holds EXECUTE: helpers, the maintenance purge, 
     "sessions_require_active_organisation()",
     "organisations_maintain()",
     "role_assignments_no_self_approver()",
-    "_directory_synthetic(uuid)",  # 0043
-    "_directory_non_production()",  # 0043
-    "_directory_visible(boolean)",  # 0043
-    "_directory_operator_view(uuid)",  # 0043
-    "_directory_current(uuid,timestamp with time zone)",  # 0043
+    "_directory_synthetic(uuid)",  # 0044
+    "_directory_non_production()",  # 0044
+    "_directory_visible(boolean)",  # 0044
+    "_directory_operator_view(uuid)",  # 0044
+    "_directory_current(uuid,timestamp with time zone)",  # 0044
 }
 NEW_FUNCTIONS = PLATFORM_FUNCTIONS | TENANT_FUNCTIONS | AUTH_FUNCTIONS | INTERNAL_FUNCTIONS
 
@@ -533,7 +533,7 @@ class TestTheNewFunctionsHaveExactlyTheDesignedExecuteGrants:
         new = created_here - existing_before_0024
         assert new == NEW_FUNCTIONS, new ^ NEW_FUNCTIONS
         assert (
-            len(PLATFORM_FUNCTIONS) == 37  # +5 directory listing (0043); +1 for 0037 (platform_set_organisation_timezone); 21 + the WP1b read-policy predicate + the 8 ONB-41 credential functions + the ONB-51 read (0025)
+            len(PLATFORM_FUNCTIONS) == 37  # +5 directory listing (0044); +1 for 0037 (platform_set_organisation_timezone); 21 + the WP1b read-policy predicate + the 8 ONB-41 credential functions + the ONB-51 read (0025)
             and len(TENANT_FUNCTIONS) == 5
             and len(AUTH_FUNCTIONS) == 3
             and len(INTERNAL_FUNCTIONS) == 17

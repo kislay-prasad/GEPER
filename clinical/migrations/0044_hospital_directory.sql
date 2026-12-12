@@ -1,4 +1,4 @@
--- clinical/migrations/0043_hospital_directory.sql
+-- clinical/migrations/0044_hospital_directory.sql
 -- The public hospital directory. ADDITIVE: no existing row, column or privilege changes. No hospital is listed by this migration:
 -- a listing exists only after a platform operator writes one, and is public only after the same plane publishes it.
 --   * `directory_listings`: the listing is its OWN COPY of what may be public. Editing `organisations` changes nothing here.
@@ -6,7 +6,7 @@
 --     the public reads through the directory_* functions as the new role `clinical_directory`, which can do nothing else.
 --   * A listing is public only while it is published, not withdrawn, and its organisation is 'active'. A synthetic organisation is
 --     published or shown only in a database marked clinical.data_environment=non_production.
--- ROLLBACK: clinical/migrations_rollback/0043_hospital_directory.rollback.sql
+-- ROLLBACK: clinical/migrations_rollback/0044_hospital_directory.rollback.sql
 --
 -- MIGRATION-ASSERT: to_regclass('directory_listings') IS NOT NULL
 -- MIGRATION-ASSERT: NOT has_any_column_privilege('clinical_web', 'directory_listings', 'SELECT') AND NOT has_any_column_privilege('clinical_platform', 'directory_listings', 'SELECT')
@@ -75,9 +75,10 @@ CREATE POLICY tenant_bound_retention ON directory_listings FOR ALL TO clinical_r
 
 -- ── internal helpers (no role may execute them) ──────────────────────────────────────────────────────────────────────────────
 
--- Whether an organisation is marked synthetic in `record_provenance` (a separate record, not part of this migration). Until that table
--- exists in a database NO organisation can be marked synthetic, so the answer is false; the day it is added, this function uses it
--- with no further change. A listing is only ever public after an operator writes and publishes it (with a consent reference).
+-- Whether an organisation is marked synthetic in `record_provenance` (migration 0045, written by an operator with
+-- `python -m clinical.data_provenance mark-synthetic`). The table is created by the NEXT migration, so the function checks that it
+-- exists: until then NO organisation can be marked synthetic and the answer is false. A listing is only ever public after an
+-- operator writes and publishes it (with a consent reference).
 CREATE FUNCTION public._directory_synthetic(p_org UUID) RETURNS BOOLEAN
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp
 AS $$

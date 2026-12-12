@@ -39,7 +39,7 @@ _DSN_ENV = {
     "worker": "CLINICAL_WORKER_DSN",
     "auth": "CLINICAL_AUTH_DSN",
     "platform": "CLINICAL_PLATFORM_DSN",
-    "directory": "CLINICAL_DIRECTORY_DSN",  # the public hospital directory (migration 0043)
+    "directory": "CLINICAL_DIRECTORY_DSN",  # the public hospital directory (migration 0044)
 }
 
 #: Connection kinds that are NOT DataAccess modes and never fall back to the legacy shared DSN.

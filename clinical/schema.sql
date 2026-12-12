@@ -7974,9 +7974,20 @@ ALTER TABLE patient_logins ADD COLUMN phone TEXT
 ALTER TABLE patient_logins ADD COLUMN phone_verified_at TIMESTAMPTZ;
 ALTER TABLE patient_logins ADD CONSTRAINT patient_logins_phone_verified_together CHECK ((phone IS NULL) = (phone_verified_at IS NULL));
 GRANT SELECT (phone, phone_verified_at), UPDATE (phone, phone_verified_at) ON patient_logins TO clinical_auth;
+-- ── from 0043_report_list_index.sql ──
+-- clinical/migrations/0043_report_list_index.sql
+-- Supports the staff report list (GET /review/reports): an organisation's reports, newest first, paged. ADDITIVE: one ordinary
+-- B-tree index, no data change and no grant change. Without it the list sorts every report of the organisation on each page.
+-- An operator with a large reports table can build the same index first with CREATE INDEX CONCURRENTLY under this name; the
+-- migration then fails on the duplicate name, so drop that prebuilt copy or record the migration by hand after checking it.
+-- ROLLBACK: clinical/migrations_rollback/0043_report_list_index.rollback.sql
+--
+-- MIGRATION-ASSERT: to_regclass('reports_org_created') IS NOT NULL
 
--- ── from 0043_hospital_directory.sql ──
--- clinical/migrations/0043_hospital_directory.sql
+CREATE INDEX reports_org_created ON reports (org_id, created_at DESC, id DESC);
+
+-- ── from 0044_hospital_directory.sql ──
+-- clinical/migrations/0044_hospital_directory.sql
 -- The public hospital directory. ADDITIVE: no existing row, column or privilege changes. No hospital is listed by this migration:
 -- a listing exists only after a platform operator writes one, and is public only after the same plane publishes it.
 --   * `directory_listings`: the listing is its OWN COPY of what may be public. Editing `organisations` changes nothing here.
@@ -7984,7 +7995,7 @@ GRANT SELECT (phone, phone_verified_at), UPDATE (phone, phone_verified_at) ON pa
 --     the public reads through the directory_* functions as the new role `clinical_directory`, which can do nothing else.
 --   * A listing is public only while it is published, not withdrawn, and its organisation is 'active'. A synthetic organisation is
 --     published or shown only in a database marked clinical.data_environment=non_production.
--- ROLLBACK: clinical/migrations_rollback/0043_hospital_directory.rollback.sql
+-- ROLLBACK: clinical/migrations_rollback/0044_hospital_directory.rollback.sql
 --
 -- MIGRATION-ASSERT: to_regclass('directory_listings') IS NOT NULL
 -- MIGRATION-ASSERT: NOT has_any_column_privilege('clinical_web', 'directory_listings', 'SELECT') AND NOT has_any_column_privilege('clinical_platform', 'directory_listings', 'SELECT')
@@ -8053,9 +8064,10 @@ CREATE POLICY tenant_bound_retention ON directory_listings FOR ALL TO clinical_r
 
 -- ── internal helpers (no role may execute them) ──────────────────────────────────────────────────────────────────────────────
 
--- Whether an organisation is marked synthetic in `record_provenance` (a separate record, not part of this migration). Until that table
--- exists in a database NO organisation can be marked synthetic, so the answer is false; the day it is added, this function uses it
--- with no further change. A listing is only ever public after an operator writes and publishes it (with a consent reference).
+-- Whether an organisation is marked synthetic in `record_provenance` (migration 0045, written by an operator with
+-- `python -m clinical.data_provenance mark-synthetic`). The table is created by the NEXT migration, so the function checks that it
+-- exists: until then NO organisation can be marked synthetic and the answer is false. A listing is only ever public after an
+-- operator writes and publishes it (with a consent reference).
 CREATE FUNCTION public._directory_synthetic(p_org UUID) RETURNS BOOLEAN
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp
 AS $$
@@ -8344,6 +8356,48 @@ BEGIN
 END
 $$;
 
+-- ── from 0045_record_provenance.sql ──
+-- clinical/migrations/0045_record_provenance.sql
+-- Where a record came from: VERIFIED by a person, SYNTHETIC (test data) or REVOKED. ADDITIVE: no row changes, one new table.
+-- NOTHING IS VERIFIED BY DEFAULT. No application role writes here; an operator records on the administrative DSN
+-- (`python -m clinical.data_provenance`). The public hospital directory (0044) reads it through `_directory_synthetic` so that an
+-- organisation marked synthetic is listed only in a database marked clinical.data_environment=non_production.
+-- (The old branch also stamped `patient_reports.data_provenance` here; patient-facing reports are not ported, so that column is not.)
+-- ROLLBACK: clinical/migrations_rollback/0045_record_provenance.rollback.sql
+
+-- MIGRATION-ASSERT: to_regclass('record_provenance') IS NOT NULL
+-- MIGRATION-ASSERT: NOT has_table_privilege('clinical_web', 'record_provenance', 'INSERT')
+
+CREATE TABLE record_provenance (
+    org_id          UUID        NOT NULL,
+    id              UUID        PRIMARY KEY NOT NULL DEFAULT gen_random_uuid(),
+    subject_type    TEXT        NOT NULL CHECK (subject_type IN ('organisation', 'laboratory', 'clinician', 'patient')),
+    subject_id      UUID        NOT NULL,
+    provenance      TEXT        NOT NULL CHECK (provenance IN ('verified', 'synthetic', 'revoked')),
+    facts_sha256    TEXT        CHECK (facts_sha256 ~ '^[0-9a-f]{64}$'),
+    method          TEXT        NOT NULL CHECK (char_length(method) BETWEEN 1 AND 200),
+    reference       TEXT        NOT NULL CHECK (char_length(reference) BETWEEN 1 AND 200),
+    recorded_by     TEXT        NOT NULL CHECK (char_length(recorded_by) BETWEEN 1 AND 120),
+    recorded_at     TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+
+    CONSTRAINT fk_record_provenance_org FOREIGN KEY (org_id) REFERENCES organisations (org_id),
+    CONSTRAINT record_provenance_verified_covers_facts CHECK ((provenance = 'verified') = (facts_sha256 IS NOT NULL)),
+    CONSTRAINT uk_record_provenance_org_id UNIQUE (org_id, id)
+);
+
+CREATE INDEX record_provenance_subject ON record_provenance (org_id, subject_type, subject_id, recorded_at DESC);
+
+-- NO application role writes here: the request and background roles only read. An operator records on the administrative DSN.
+REVOKE ALL ON record_provenance FROM PUBLIC;
+GRANT SELECT ON record_provenance TO clinical_web, clinical_worker;
+
+ALTER TABLE record_provenance ENABLE ROW LEVEL SECURITY;
+CREATE POLICY tenant_bound ON record_provenance FOR ALL TO clinical_web, clinical_worker
+    USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+CREATE POLICY auth_all ON record_provenance FOR ALL TO clinical_auth USING (true) WITH CHECK (true);
+CREATE POLICY tenant_bound_retention ON record_provenance FOR ALL TO clinical_retention
+    USING (org_id = (SELECT public.bound_tenant())) WITH CHECK (org_id = (SELECT public.bound_tenant()));
+
 -- ─── schema_migrations ───────────────────────────────────────────────────────
 --
 -- THE ONE OBJECT THIS FILE GAINS FOR THE MIGRATION MECHANISM (w126m), and the
@@ -8442,4 +8496,6 @@ INSERT INTO schema_migrations (version, name, checksum) VALUES
     (40, 'patient_report_summaries', 'db67acce37999ecd5270b4fc9ba4416205929459d94509b9ab1bd5e3ebe9d855'),
     (41, 'order_cancellation_reason', '6782e75fff5fa7283b51bd3c93713dbbb5f76483c30331d77974aa8d493a20da'),
     (42, 'patient_login_phone', 'b95e504f1a5664f66bec87e9f2e52c3a8f4aa9e510ba28e3a1511b067fc91275'),
-    (43, 'hospital_directory', 'cdefffbad024e6db638e9d9624df85b97caf3211e60208cd46ecb037a175a627');
+    (43, 'report_list_index', '298818463dbfe35a52091f059a0506be2323ca6f3eee0488a6fac7595d38406f'),
+    (44, 'hospital_directory', '31675b670deeeaf690a99b0e8f9b8e5ffee0b1a2f7f5f3cd6690762304bc04ed'),
+    (45, 'record_provenance', 'cf1bd71b727a69a6aec46f3dc761785ed3d73ba0ae3b310f965ee3503c52ebfe');

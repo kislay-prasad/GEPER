@@ -53,7 +53,7 @@ BOUND_REQUIRED = {
     "platform_register_organisation": ("'X Hospital'", "NULL", "'{}'::jsonb"),
     "platform_update_organisation": ("gen_random_uuid()", "'{}'::jsonb", "now()"),
     "platform_set_organisation_timezone": ("gen_random_uuid()", "'UTC'"),  # MIGRATION 0037
-    # 0043: the hospital directory listing
+    # 0044: the hospital directory listing
     "platform_directory_get": ("gen_random_uuid()",),
     "platform_directory_save": ("gen_random_uuid()", "'{}'::jsonb", "NULL::timestamptz"),
     "platform_directory_set_logo": ("gen_random_uuid()", "NULL::bytea", "now()"),

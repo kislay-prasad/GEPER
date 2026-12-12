@@ -1,5 +1,5 @@
 """
-THE HOSPITAL DIRECTORY (migration 0043): the operator routes that write a listing (`clinical.platform_app`) and the public read service
+THE HOSPITAL DIRECTORY (migration 0044): the operator routes that write a listing (`clinical.platform_app`) and the public read service
 (`clinical.directory_app`), against a real scratch PostgreSQL with the real roles `clinical_platform` and `clinical_directory`.
 
 The claims: nothing is public until published; a draft, a withdrawn listing, a suspended hospital and an unknown id are one answer; only the
@@ -260,16 +260,12 @@ class TestSyntheticData:
     def test_it_needs_a_non_production_database_and_the_switch(self, stack, operator, public, monkeypatch):
         org = organisation(stack)
         name = f"Synthetic {uuid.uuid4().hex[:8]}"
-        # `record_provenance` is a separate record that this port does not carry: a minimal stand-in lets the directory's
-        # "marked synthetic" path be exercised, and is removed again afterwards.
-        stack.su.execute(
-            "CREATE TABLE IF NOT EXISTS record_provenance (org_id UUID, subject_type TEXT, subject_id UUID, provenance TEXT, "
-            "method TEXT, reference TEXT, recorded_by TEXT)"
-        )
-        stack.su.execute(
-            "INSERT INTO record_provenance (org_id, subject_type, subject_id, provenance, method, reference, recorded_by) "
-            "VALUES (%s, 'organisation', %s, 'synthetic', 'test', 'test', 'test')",
-            (org, org),
+        # marked synthetic exactly as an operator does it (clinical/data_provenance.py, migration 0045)
+        from clinical import data_provenance
+
+        data_provenance.record(
+            stack.su, org_id=org, subject_type="organisation", subject_id=org, provenance="synthetic",
+            method="test", reference="test", recorded_by="test",
         )
         draft = save(operator, org, display_name=name)
         refused = publish(operator, org, draft)
@@ -288,7 +284,6 @@ class TestSyntheticData:
         finally:
             stack.su.execute(f"ALTER DATABASE {database} RESET clinical.data_environment")  # noqa: S608
         assert names(public, q=name) == []  # the switch alone is not enough
-        stack.su.execute("DROP TABLE IF EXISTS record_provenance")
 
 
 class TestPrivileges:

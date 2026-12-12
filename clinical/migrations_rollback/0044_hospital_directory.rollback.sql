@@ -1,4 +1,4 @@
--- ROLLBACK of 0043_hospital_directory.sql. Discards every directory listing, logo and recorded consent reference (export first:
+-- ROLLBACK of 0044_hospital_directory.sql. Discards every directory listing, logo and recorded consent reference (export first:
 -- pg_dump -t directory_listings). Hospitals, patients and clinical records are untouched; the audit rows stay.
 -- The cluster-level role `clinical_directory` is left in place without privileges here (revoke its LOGIN or DROP ROLE it).
 DROP FUNCTION IF EXISTS public.directory_search(TEXT, TEXT, TEXT, TEXT, INTEGER, INTEGER, BOOLEAN);

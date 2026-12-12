@@ -1057,7 +1057,7 @@ def read_initial_admin_acceptances(
     return InitialAdminAcceptancePage(items=items, next_before_log_id=items[-1].log_id if len(items) == limit else None)
 
 
-# ─── the hospital directory listing (migration 0043; docs: the public service is `clinical/directory_app.py`) ──────────────────────
+# ─── the hospital directory listing (migration 0044; docs: the public service is `clinical/directory_app.py`) ──────────────────────
 
 
 class ListingRequest(_Body):

@@ -48,6 +48,7 @@ EXEMPT = {
     "/readyz": "readiness probe; no data",
     "/auth/me": "the caller's own session identity (role names); no patient data, no other person",
     "/auth/me/signing-identity": "the caller's own signing identity; no patient data",
+    "/auth/me/roles": "the caller's own roles and the capabilities they grant (the same data as /auth/me); no patient data, no other person",
     "/clinic/tests": "the organisation's test CATALOGUE: no patient and no person",
     "/admin/organisation/retention-policy": "the organisation's retention SETTINGS; no patient and no person",
     "/review/final-report/renderer-status": "whether the PDF renderer is installed; a service capability, no data",

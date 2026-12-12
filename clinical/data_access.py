@@ -89,6 +89,48 @@ STAFF_ORDER_CLINICAL_ROLES = ("Orderer", "Interpreter", "Approver")  # may see o
 STAFF_CONSENT_READ_ROLES = ("Orderer", "Interpreter", "Approver", "Auditor")
 STAFF_SAMPLE_READ_ROLES = ("Lab technician", "Orderer", "Interpreter", "Approver", "Auditor")
 STAFF_SAMPLE_QC_REASON_ROLES = ("Lab technician", "Orderer", "Interpreter", "Approver")  # may see qc_reason
+# The staff report list (GET /review/reports). An Auditor sees the list without `patient_id`; an Administrator is not
+# given it (administration is not reading the clinical record). Kept beside the other staff-list role sets so the
+# policy is reviewed in one place.
+STAFF_REPORT_LIST_ROLES = ("Interpreter", "Approver", "Auditor")
+STAFF_REPORT_CLINICAL_ROLES = ("Interpreter", "Approver")
+# What the staff UI may offer the signed-in person (`GET /auth/me/roles`). Each capability names the SAME role set the gate of its DataAccess
+# method checks (STAFF_CAPABILITY_GATES names that method; tests/test_my_roles.py holds the two equal), so the menu and the server never
+# disagree. A capability is a hint for which screens to show; the gate stays the authority and re-reads the roles on every call.
+STAFF_CAPABILITIES = {
+    "patient.read": STAFF_PATIENT_READ_ROLES,
+    "order.read": STAFF_ORDER_READ_ROLES,
+    "order.create": ("Orderer",),
+    "order.cancel": ("Orderer",),
+    "sample.read": STAFF_SAMPLE_READ_ROLES,
+    "sample.receive": ("Lab technician",),
+    "sample.qc": ("Lab technician",),
+    "report.read": REPORT_READ_ROLES,
+    "report.list": STAFF_REPORT_LIST_ROLES,
+    "report.approve": ("Approver",),
+    "report.finalise": ("Approver",),
+    "report.release": ("Approver",),
+    "patient_summary.seal": ("Approver",),
+    "data_request.inbox": ("Legal and Privacy", "Administrator", "Auditor"),
+    "user.roles.manage": ("Administrator",),
+}
+# capability -> the DataAccess method whose gate it mirrors (read by the parity test only)
+STAFF_CAPABILITY_GATES = {
+    "patient.read": "list_patients",
+    "order.read": "list_orders",
+    "order.create": "create_order",
+    "order.cancel": "cancel_order",
+    "sample.read": "list_samples",
+    "sample.receive": "receive_sample",
+    "sample.qc": "record_qc",
+    "report.read": "read_report_status", "report.list": "list_reports",
+    "report.approve": "_approve_report",
+    "report.finalise": "finalise_report",
+    "report.release": "release_report",
+    "patient_summary.seal": "seal_patient_summary",
+    "data_request.inbox": "get_data_principal_request_inbox",
+    "user.roles.manage": "assign_role",
+}
 STAFF_LIST_DEFAULT_LIMIT = 50
 STAFF_LIST_MAX_LIMIT = 200
 STAFF_LIST_MAX_OFFSET = 1_000_000_000  # AUTH-09: well inside bigint; beyond it a list is not being paged
@@ -2363,7 +2405,8 @@ ORG_SCOPED_TABLES = (
     "sample_qc_correction_decisions",
     "patient_duplicate_decisions",
     "patient_report_summaries",  # migration 0040 (option B1)
-    "directory_listings",  # migration 0043: no application role touches it; only the platform_directory_* and directory_* functions
+    "record_provenance",  # migration 0045: read through data_provenance.HISTORY_SQL, which binds org_id; written only by an operator on the administrative DSN
+    "directory_listings",  # migration 0044: no application role touches it; only the platform_directory_* and directory_* functions
 )
 
 
@@ -4397,6 +4440,22 @@ class DataAccess:
         Defaults to the session's own user.
         """
         return self._user_roles_rows(session, target_user_id)
+
+    @auditable(
+        action="own_access_read",
+        resource_type="role",
+        requires_session=True,
+        auditable=False,
+        reason="list operation, not a resource action (the caller's own roles, as get_user_roles)",
+    )
+    @transactional
+    def read_own_access(self, session: Session) -> dict[str, Any]:
+        """The CALLER'S OWN active roles and the capabilities they grant (STAFF_CAPABILITIES). Self only by construction: no user id is
+        taken. No role gate: any staff session may know its own roles. `System` is never listed (a system principal cannot log in)."""
+        roles = sorted({r.role for r in self._user_roles_rows(session) if r.role != "System"})
+        held = set(roles)
+        capabilities = sorted(name for name, allowed in STAFF_CAPABILITIES.items() if held.intersection(allowed))
+        return {"user_id": session.user_id, "org_id": session.org_id, "roles": roles, "capabilities": capabilities}
 
     def _user_roles_rows(self, session: Session, target_user_id: Optional[uuid.UUID] = None) -> List[RoleAssignment]:
         """
@@ -14237,6 +14296,177 @@ class DataAccess:
         self._require_any_role(session, REPORT_READ_ROLES)
         return self.get_report(session, report_id)
 
+    # ── Report lists for the staff screens (GET /review/reports, GET /clinic/orders/{id}/reports) ──────
+    #
+    # READS ONLY. Each is ONE statement over the caller's organisation (every joined table is bound to
+    # `session.org_id`, not only `reports`), audited like the other staff lists, and never carries report
+    # content, claim text, variants or a hash. A report whose report, interpretation or VCF row is tombstoned
+    # (removed under retention) is not listed. A RETRACTED report IS listed, with `is_retracted` true: the
+    # fact is shown, the record is not hidden (human ruling E7, the same as `get_report`).
+    #
+    # NOT A DELIVERY GATE. Nothing here decides whether a report may be released or shown to anyone; the
+    # `state` filter is a caller's choice of what to look at, and every state is returned when it is absent.
+
+    _STAFF_REPORT_FROM = (
+        "FROM reports r "
+        "JOIN interpretations i ON i.org_id = r.org_id AND i.id = r.interpretation_id "
+        "JOIN vcfs v ON v.org_id = r.org_id AND v.id = i.vcf_id "
+        "JOIN sequencing_runs q ON q.org_id = r.org_id AND q.id = v.sequencing_run_id "
+        "JOIN samples s ON s.org_id = r.org_id AND s.sample_id = q.sample_id "
+        "JOIN orders o ON o.org_id = r.org_id AND o.order_id = s.order_id "
+    )
+    _STAFF_REPORT_LIVE = "r.tombstoned_at IS NULL AND i.tombstoned_at IS NULL AND v.tombstoned_at IS NULL"
+
+    @auditable(action="staff_report_list", resource_type="report", requires_session=True)
+    @transactional
+    def list_reports(
+        self,
+        session: Session,
+        state: Any = None,
+        order_id: Any = None,
+        sample_id: Any = None,
+        patient_id: Any = None,
+        created_from: Any = None,
+        created_to: Any = None,
+        retracted: Any = None,
+        awaiting_my_approval: Any = None,
+        limit: Any = None,
+        offset: Any = None,
+    ) -> dict[str, Any]:
+        """A page of the caller's organisation's reports, newest first (`created_at DESC, id DESC`).
+
+        `patient_id` is shown only to the roles that act on the clinical record (Interpreter, Approver); to an
+        Auditor the key is present and None, so the shape does not vary by role. The `patient_id` FILTER is
+        likewise honoured only for those roles: for an Auditor it matches nothing rather than letting a
+        caller who cannot see the column probe it.
+
+        `awaiting_my_approval=true` narrows to reports under review that the caller may approve: the caller
+        holds Approver, did not create the report and recorded no claim on it (the two-person rule's
+        preparer test, `_require_approver_is_not_the_preparer`). It is a convenience for the screen, not the
+        gate: approval itself still runs every check."""
+        self._require_any_role(session, STAFF_REPORT_LIST_ROLES)
+        retracted_sql = (
+            "EXISTS (SELECT 1 FROM report_retractions x WHERE x.org_id = r.org_id AND x.report_id = r.id "
+            "AND x.tombstoned_at IS NULL)"
+        )
+        lim, off = self._staff_page(limit, offset)
+        want_state = self._staff_text_filter(state)
+        want_order = self._staff_id_filter(order_id)
+        want_sample = self._staff_id_filter(sample_id)
+        want_patient = self._staff_id_filter(patient_id)
+        since = self._staff_timestamp(created_from, "created_from", upper=False)
+        until = self._staff_timestamp(created_to, "created_to", upper=True)
+        want_retracted = self._staff_bool_filter(retracted, "retracted")
+        mine = self._staff_bool_filter(awaiting_my_approval, "awaiting_my_approval")
+        held = {a.role for a in self._user_roles_rows(session)}
+        clinical = bool(held.intersection(STAFF_REPORT_CLINICAL_ROLES))
+
+        conditions, params = ["r.org_id = %s", self._STAFF_REPORT_LIVE], [session.org_id]
+        for column, value in (("r.state", want_state), ("o.order_id", want_order), ("s.sample_id", want_sample)):
+            if value is not None:
+                conditions.append(column + " = %s")
+                params.append(value)
+        if want_patient is not None:
+            conditions.append("o.patient_id = %s" if clinical else "FALSE")
+            if clinical:
+                params.append(want_patient)
+        if since is not None:
+            conditions.append("r.created_at >= %s")
+            params.append(since)
+        if until is not None:
+            conditions.append("r.created_at < %s" if len(str(created_to).strip()) == 10 else "r.created_at <= %s")
+            params.append(until)
+        if want_retracted is not None:
+            conditions.append(retracted_sql if want_retracted else "NOT " + retracted_sql)
+        if mine:
+            if "Approver" in held:
+                conditions.append(
+                    "r.state = 'under_review' AND r.created_by <> %s AND NOT EXISTS (SELECT 1 FROM reviewer_claims c "
+                    "WHERE c.org_id = r.org_id AND c.report_id = r.id AND c.actor_id = %s)"
+                )
+                params.extend([session.user_id, session.user_id])
+            else:
+                conditions.append("FALSE")
+        where = "WHERE " + " AND ".join(conditions)
+        total = self._query("SELECT count(*) " + self._STAFF_REPORT_FROM + where, params)[0][0]
+        rows = self._query(
+            "SELECT r.id, r.state, " + retracted_sql + ", r.created_at, r.approved_at, o.order_id, "
+            "s.sample_id, o.test_id, o.priority, o.patient_id, "
+            "EXISTS (" + self._OPEN_DISAGREEMENTS_EXISTS_SQL + ") "
+            + self._STAFF_REPORT_FROM + where + " ORDER BY r.created_at DESC, r.id DESC LIMIT %s OFFSET %s",
+            [*params, lim, off],
+        )
+        items = [
+            {
+                "report_id": r[0],
+                "state": r[1],
+                "is_retracted": bool(r[2]),
+                "created_at": r[3],
+                "approved_at": r[4],
+                "order_id": r[5],
+                "sample_id": r[6],
+                "test_id": r[7],
+                "priority": r[8],
+                "patient_id": r[9] if clinical else None,
+                "has_open_disagreement": bool(r[10]),
+            }
+            for r in rows
+        ]
+        return {"items": items, "total": int(total), "limit": lim, "offset": off}
+
+    @auditable(
+        action="staff_order_reports_read",
+        resource_type="order",
+        requires_session=True,
+        resource_id_param="order_id",
+        denied_when_none=True,
+    )
+    @transactional
+    def list_order_reports(self, session: Session, order_id: uuid.UUID) -> Optional[list[dict[str, Any]]]:
+        """Every live report reached from one order of the caller's organisation, oldest first, or None when the
+        order is unknown or another organisation's (the same answer). An order with no report yet is an empty list.
+
+        `kind`: `amendment` when the report is an amendment's report, `reanalysis` when its interpretation has a
+        parent interpretation, otherwise `original`. `superseded_by`: the report of the LATEST approved or released,
+        live amendment of this report, or None (R3: a draft amendment supersedes nothing). `released_at`: the
+        earliest live release event, or None. Unpaged: one order has a handful of reports."""
+        self._require_any_role(session, STAFF_ORDER_READ_ROLES)
+        if self._query_one("SELECT 1 FROM orders WHERE org_id = %s AND order_id = %s", (session.org_id, order_id)) is None:
+            return None
+        retracted_sql = (
+            "EXISTS (SELECT 1 FROM report_retractions x WHERE x.org_id = r.org_id AND x.report_id = r.id "
+            "AND x.tombstoned_at IS NULL)"
+        )
+        rows = self._query(
+            "SELECT r.id, r.state, " + retracted_sql + ", r.created_at, r.approved_at, "
+            "(SELECT min(e.released_at) FROM release_events e WHERE e.org_id = r.org_id AND e.report_id = r.id "
+            " AND e.tombstoned_at IS NULL), "
+            "EXISTS (SELECT 1 FROM amendments am WHERE am.org_id = r.org_id AND am.amendment_report_id = r.id), "
+            "(i.parent_interpretation_id IS NOT NULL), "
+            "(SELECT am.amendment_report_id FROM amendments am JOIN reports ar ON ar.org_id = am.org_id "
+            " AND ar.id = am.amendment_report_id WHERE am.org_id = r.org_id AND am.original_report_id = r.id "
+            " AND am.tombstoned_at IS NULL AND ar.tombstoned_at IS NULL AND ar.state IN ('approved', 'released') "
+            " ORDER BY am.created_at DESC, am.id DESC LIMIT 1) "
+            + self._STAFF_REPORT_FROM
+            + "WHERE r.org_id = %s AND o.order_id = %s AND "
+            + self._STAFF_REPORT_LIVE
+            + " ORDER BY r.created_at, r.id",
+            (session.org_id, order_id),
+        )
+        return [
+            {
+                "report_id": r[0],
+                "state": r[1],
+                "is_retracted": bool(r[2]),
+                "created_at": r[3],
+                "approved_at": r[4],
+                "released_at": r[5],
+                "kind": "amendment" if r[6] else ("reanalysis" if r[7] else "original"),
+                "superseded_by": r[8],
+            }
+            for r in rows
+        ]
+
     @auditable(
         action="report_revision_read",
         resource_type="report",
@@ -18005,6 +18235,10 @@ class DataAccess:
             read.
           - `list_patient_genome_analyses`, which filters retracted reports out
             of the patient portal with a NOT EXISTS in the same query.
+          - `list_reports` and `list_order_reports`, the staff report lists,
+            which show the retraction as an `is_retracted` flag (and filter
+            on it when asked) from an EXISTS in the same statement. Lists for
+            the staff screens, not delivery gates.
           - clinical/retention.py's _cascade_tombstone_report_dependents, which
             selects the un-tombstoned rows to stamp. Another module, another
             database role, another set of grants.
@@ -18485,6 +18719,15 @@ class DataAccess:
     # All of this is backed by migrations 0014-0016 (claim_resolutions, report_returns, retraction_notification_events,
     # report_presented_artifacts), which a hospital DBA applies after hospital approval. Every table is append-only for
     # `clinical_app`; no existing row, report or claim is ever rewritten.
+
+    # The same OPEN test as _OPEN_DISAGREEMENTS_SQL, as a correlated sub-select on a report aliased `r` (the staff report list).
+    _OPEN_DISAGREEMENTS_EXISTS_SQL = (
+        "SELECT 1 FROM reviewer_claims c WHERE c.org_id = r.org_id AND c.report_id = r.id AND c.claim_type = 'disagree' "
+        "AND c.tombstoned_at IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM reviewer_claims s2 WHERE s2.org_id = c.org_id AND s2.supersedes = c.id) "
+        "AND NOT EXISTS (SELECT 1 FROM claim_resolutions cr WHERE cr.org_id = c.org_id AND cr.claim_id = c.id "
+        "                AND cr.action = 'resolved' AND cr.tombstoned_at IS NULL)"
+    )
 
     _OPEN_DISAGREEMENTS_SQL = (
         'SELECT c.id, c.variant_key, c.classification, c.actor_id, c."timestamp", '

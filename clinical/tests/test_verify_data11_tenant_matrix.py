@@ -45,10 +45,10 @@ from clinical.tests.verify_data11_support import (  # noqa: F401  (fixtures and 
 # ruff: noqa: F811
 
 BOUND_ROLES = (WEB, WORKER, RETENTION)
-# MIGRATION 0043: no application role holds any privilege on the directory table; it is reached only through functions
+# MIGRATION 0044: no application role holds any privilege on the directory table; it is reached only through functions
 NO_PRIVILEGE = ("directory_listings",)
 EXPECTED_ORG_TABLES = (
-    61  # 61 since 0043 added `directory_listings`; MIGRATION 0040 (option B1) added `patient_report_summaries` (59 -> 60); MIGRATION 0038 (BE-019) added `idempotency_keys` (58 -> 59); MIGRATION 0035 (QA-BUG-010) added two (55 -> 57) and MIGRATION 0036 (QA-BUG-002) one (-> 58); MIGRATIONS 0029-0031 (INDIA COMPLIANCE ENGINEERING) added eleven more (44 -> 55); the register / cutover documents said 40 until MIGRATION 0024 added `staff_invitations` (41), MIGRATION 0026 `genomic_result_documents` (42) and MIGRATION 0027 the two DPDP request tables (44); the census below DERIVES the list and pins the count
+    62  # 62 since 0045 added `record_provenance` (61 -> 62); 61 since 0044 added `directory_listings`; MIGRATION 0040 (option B1) added `patient_report_summaries` (59 -> 60); MIGRATION 0038 (BE-019) added `idempotency_keys` (58 -> 59); MIGRATION 0035 (QA-BUG-010) added two (55 -> 57) and MIGRATION 0036 (QA-BUG-002) one (-> 58); MIGRATIONS 0029-0031 (INDIA COMPLIANCE ENGINEERING) added eleven more (44 -> 55); the register / cutover documents said 40 until MIGRATION 0024 added `staff_invitations` (41), MIGRATION 0026 `genomic_result_documents` (42) and MIGRATION 0027 the two DPDP request tables (44); the census below DERIVES the list and pins the count
 )
 
 
@@ -239,7 +239,7 @@ class TestTheCensus:
             "SELECT rolname, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolreplication, rolinherit FROM pg_roles WHERE rolname = ANY(%s)",
             (list(ALL_ROLES),),
         ).fetchall()
-        assert len(rows) == 7  # MIGRATION 0024: clinical_platform; MIGRATION 0043: clinical_directory
+        assert len(rows) == 7  # MIGRATION 0024: clinical_platform; MIGRATION 0044: clinical_directory
         for name, sup, bypass, createrole, createdb, repl, _inherit in rows:
             assert not (sup or bypass or createrole or createdb or repl), name
         assert (

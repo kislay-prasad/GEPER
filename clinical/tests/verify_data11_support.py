@@ -34,7 +34,7 @@ IP = "203.0.113.7"
 WEB, WORKER, AUTH, APP, RETENTION = (f"clinical_{n}" for n in ("web", "worker", "auth", "app", "retention"))
 # MIGRATION 0024 (hospital onboarding, design docs/review/ONBOARDING_DESIGN.md 2a/2b): a SIXTH role, the operator plane of the platform. 5 -> 6 roles.
 PLATFORM = "clinical_platform"
-DIRECTORY = "clinical_directory"  # MIGRATION 0043: the public hospital directory's own login
+DIRECTORY = "clinical_directory"  # MIGRATION 0044: the public hospital directory's own login
 ALL_ROLES = (WEB, WORKER, AUTH, APP, RETENTION, PLATFORM, DIRECTORY)
 CREDENTIAL_TABLES = ("sessions", "patient_sessions", "totp_backup_codes")  # closed to web and worker by 0022
 
@@ -201,6 +201,8 @@ _OVERRIDES: dict[str, dict[str, Any]] = {
     "breach_affected_persons": {"basis": "confirmed"},
     "breach_notice_deliveries": {"outcome": "delivered"},
     "call_set_events": {"actor_role": "Lab technician"},
+    # MIGRATION 0045: a `verified` record must carry the digest of the facts it covers; a `synthetic` one carries none
+    "record_provenance": {"provenance": "synthetic"},
     # MIGRATION 0035 (QA-BUG-010): a QC correction request is pinned to failed -> passed, and a decision is one of two words
     "sample_qc_correction_requests": {"original_qc_status": "failed", "proposed_qc_status": "passed"},
     "sample_qc_correction_decisions": {"decision": "approved"},

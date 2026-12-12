@@ -210,6 +210,14 @@ class HttpClinicalDataAccess:
             pass
         return f"HTTP {response.status_code}"
 
+    def _code(self, response: Any) -> Optional[str]:
+        """The `code` of a coded refusal body, or None."""
+        try:
+            body = response.json()
+        except ValueError:
+            return None
+        return body.get("code") if isinstance(body, dict) and isinstance(body.get("code"), str) else None
+
     def _refuse(self, response: Any, what: str):
         """Raise the right exception for a non-success status. Always raises."""
         da = _clinical_errors()
@@ -409,6 +417,9 @@ class HttpClinicalDataAccess:
             raise da.NotFoundError(self._detail(response))
         if status == 400:
             raise ValueError(self._detail(response))
+        if status == 409 and self._code(response) == "review_changed":
+            # Staff UI route 3: a definitive refusal, nothing was written (the claims changed since the digest was read).
+            raise da.ReviewChangedError(self._detail(response))
         if status == 422:
             # The service rejected the request's shape: a client defect, and the request was not processed.
             raise ClinicalServiceError(
@@ -455,11 +466,25 @@ class HttpClinicalDataAccess:
         self._own(session)
         self._write("submit_for_review", f"/review/reports/{report_id}/submission", None, 204)
 
-    def approve_report(self, session: Any, report_id: uuid.UUID, document_sha256: Optional[str] = None) -> None:
+    def approve_report(
+        self,
+        session: Any,
+        report_id: uuid.UUID,
+        document_sha256: Optional[str] = None,
+        *,
+        claims_digest: Optional[str] = None,
+    ) -> None:
         """RPT-01: the service requires the SHA-256 of the document the sign-off was prepared from and verifies it against its
-        own stored document before it accepts the approval."""
+        own stored document before it accepts the approval. `claims_digest` (optional, staff UI route 3): the digest the
+        service returned with the report document; the approval is refused (ReviewChangedError) if the claims changed since."""
         self._own(session)
-        body = {"document_sha256": document_sha256} if document_sha256 is not None else None
+        body: Optional[Dict[str, Any]] = None
+        if document_sha256 is not None or claims_digest is not None:
+            body = {}
+            if document_sha256 is not None:
+                body["document_sha256"] = document_sha256
+            if claims_digest is not None:
+                body["claims_digest"] = claims_digest
         self._write("approve_report", f"/review/reports/{report_id}/approval", body, 204)
 
     # ── RPT-01: the final signed report is generated and stored by the SERVER ──

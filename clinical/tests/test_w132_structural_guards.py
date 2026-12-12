@@ -672,6 +672,7 @@ class TestTheRouteCensus:
             # acknowledgement and resolution of an open disagreement, the tracked retraction-notification worklist and the
             # record of the artefacts presented at sign-off. Each is one domain call behind the staff session.
             ("/review/reports/{report_id}/return", ("POST",)),
+            ("/review/reports/{report_id}/document", ("GET",)),  # the stored document and claims a sign-off reads (staff UI route 3)
             ("/review/reports/{report_id}/disagreements", ("GET",)),
             ("/review/reports/{report_id}/review-history", ("GET",)),
             ("/review/claims/{claim_id}/acknowledgement", ("POST",)),
@@ -854,8 +855,8 @@ class TestTheRouteCensus:
         # 163: 151 + 3 portal reads (`/portal/me/account`, `test-details`, `consents`) + 9 sign-in routes (code step 2, Google/Microsoft 3, phone 4).
         # 151: 148 + 3 for migration 0040 (the sealed patient summary: one portal GET, and a staff GET and POST).
         # 152: 151 + 1 for the read-only staff inbox of waiting Data Principal requests (`GET /review/data-principal-requests/inbox`).
-        # 167: 164 + 3 read-only routes for the staff screens (`GET /auth/me/roles`, `GET /review/reports`, `GET /clinic/orders/{order_id}/reports`).
-        assert len(census) == 167, census
+        # 168: 164 + 3 read-only routes for the staff screens (`GET /auth/me/roles`, `GET /review/reports`, `GET /clinic/orders/{order_id}/reports`) + the report document a sign-off reads (`GET /review/reports/{report_id}/document`, staff UI route 3).
+        assert len(census) == 168, census
         assert all(path and path.startswith("/") for path, _ in census), census
         assert all(methods for _, methods in census), census
 

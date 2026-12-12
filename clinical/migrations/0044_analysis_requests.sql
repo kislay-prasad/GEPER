@@ -11,14 +11,17 @@
 -- Rows: `queued` (waiting to be sent, `next_attempt_at` says when), `dispatched` (the service accepted it, `submission_id` is its id),
 -- `completed` (the service reported the interpretation, `interpretation_id`), `failed` (refused or out of attempts, `last_error_code`),
 -- `cancelled` (the order was cancelled or the consent withdrawn before it was sent). At most one queued or dispatched request per sample.
--- The request web role may only INSERT and read; only the worker role may change the status columns. No row is ever deleted by the application.
+-- The request and worker roles hold the SAME privileges (this repository's rule: the database separates the credential plane, the application
+-- separates who may do what): read, insert, and update of the status columns only. A request's own fields (sample, order, VCF path, assembly,
+-- sample name, requester, time) can never be changed, and no row can be deleted. Only the system principal changes a status (DataAccess).
 --
 -- ROLLBACK: clinical/migrations_rollback/0044_analysis_requests.rollback.sql (refuses while any request exists).
 --
 -- MIGRATION-ASSERT: to_regclass('analysis_requests') IS NOT NULL
 -- MIGRATION-ASSERT: to_regclass('analysis_requests_one_active') IS NOT NULL
 -- MIGRATION-ASSERT: NOT EXISTS (SELECT 1 FROM information_schema.role_table_grants WHERE table_name = 'analysis_requests' AND grantee IN ('clinical_web', 'clinical_worker', 'clinical_retention', 'clinical_auth') AND privilege_type IN ('DELETE', 'TRUNCATE'))
--- MIGRATION-ASSERT: NOT has_column_privilege('clinical_web', 'analysis_requests', 'status', 'UPDATE')
+-- MIGRATION-ASSERT: NOT has_column_privilege('clinical_web', 'analysis_requests', 'vcf_path', 'UPDATE')
+-- MIGRATION-ASSERT: NOT has_column_privilege('clinical_worker', 'analysis_requests', 'vcf_path', 'UPDATE')
 -- MIGRATION-ASSERT: has_column_privilege('clinical_worker', 'analysis_requests', 'status', 'UPDATE')
 -- MIGRATION-ASSERT: (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND tablename = 'analysis_requests' AND policyname = 'tenant_bound' AND 'clinical_web' = ANY (roles)) = 1
 
@@ -56,9 +59,8 @@ CREATE INDEX analysis_requests_due ON analysis_requests (status, next_attempt_at
 CREATE INDEX analysis_requests_by_sample ON analysis_requests (org_id, sample_id, requested_at DESC);
 
 REVOKE ALL ON analysis_requests FROM PUBLIC;
-GRANT SELECT, INSERT ON analysis_requests TO clinical_web;
-GRANT SELECT ON analysis_requests TO clinical_worker;
-GRANT UPDATE (status, attempts, next_attempt_at, submission_id, interpretation_id, last_error_code, updated_at) ON analysis_requests TO clinical_worker;
+GRANT SELECT, INSERT ON analysis_requests TO clinical_web, clinical_worker;
+GRANT UPDATE (status, attempts, next_attempt_at, submission_id, interpretation_id, last_error_code, updated_at) ON analysis_requests TO clinical_web, clinical_worker;
 GRANT SELECT ON analysis_requests TO clinical_retention;
 
 ALTER TABLE analysis_requests ENABLE ROW LEVEL SECURITY;

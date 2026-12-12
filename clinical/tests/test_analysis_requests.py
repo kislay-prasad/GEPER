@@ -323,12 +323,19 @@ class TestOutcomes:
         with pytest.raises(ValueError):
             dao.record_analysis_request_outcome(_system(dao, org), made["request_id"], outcome, **kwargs)
 
-    def test_the_web_role_cannot_change_a_status(self, conn):
+    def test_neither_role_can_change_what_was_asked_or_delete_a_request(self, conn):
+        """Both roles hold the same privileges (the repository's rule); the request's own fields are fixed for both, and only the
+        status columns may change -- and only the system principal changes them (the DataAccess gate, tested above)."""
+        fixed = ("org_id", "request_id", "sample_id", "order_id", "vcf_path", "assembly", "sample_ref", "requested_by", "requested_at")
         with conn.cursor() as cur:
-            cur.execute("SELECT has_column_privilege('clinical_web', 'analysis_requests', 'status', 'UPDATE')")
-            assert cur.fetchone()[0] is False
-            cur.execute("SELECT has_table_privilege('clinical_web', 'analysis_requests', 'DELETE')")
-            assert cur.fetchone()[0] is False
+            for role in ("clinical_web", "clinical_worker"):
+                cur.execute("SELECT has_table_privilege(%s, 'analysis_requests', 'DELETE')", (role,))
+                assert cur.fetchone()[0] is False, role
+                cur.execute("SELECT has_table_privilege(%s, 'analysis_requests', 'UPDATE')", (role,))
+                assert cur.fetchone()[0] is False, role
+                for column in fixed:
+                    cur.execute("SELECT has_column_privilege(%s, 'analysis_requests', %s, 'UPDATE')", (role, column))
+                    assert cur.fetchone()[0] is False, (role, column)
 
 
 # ─── over HTTP ───────────────────────────────────────────────────────────────

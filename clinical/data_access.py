@@ -14561,14 +14561,18 @@ class DataAccess:
             raise AnalysisRequestRefusedError(
                 "sample_ref_refused", "The sample name in the VCF must be given, in at most 256 characters."
             )
+        # Existence first, unlocked: every refusal of the three kinds `transactional` commits on comes before the row lock below
+        # (tests/test_dbp31_transaction_guard.py reads a locking clause as a write).
+        if self._query_one("SELECT 1 FROM samples WHERE org_id = %s AND sample_id = %s", (session.org_id, sample_id)) is None:
+            raise NotFoundError(f"Sample {sample_id} not found")
         row = self._query_one(
             "SELECT s.qc_status, s.order_id, o.state, " + self._CALLSET_CONSENT_OK_SQL + " "
             "FROM samples s JOIN orders o ON o.org_id = s.org_id AND o.order_id = s.order_id "
             "WHERE s.org_id = %s AND s.sample_id = %s FOR UPDATE OF s",
             (session.org_id, sample_id),
         )
-        if row is None:
-            raise NotFoundError(f"Sample {sample_id} not found")
+        if row is None:  # samples are never deleted; a sample seen a moment ago cannot vanish
+            raise RuntimeError("sample disappeared while it was being locked")
         qc_status, order_id, order_state, consent_ok = row
         if qc_status != "passed":
             raise AnalysisRequestRefusedError("sample_not_qc_passed", "Only a sample whose QC has passed can be sent for analysis.")

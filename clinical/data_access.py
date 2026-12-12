@@ -21290,6 +21290,72 @@ class DataAccess:
             out = [r for r in out if r["overdue"]]
         return out
 
+    #: A request due within this many days is flagged `due_soon` in the staff inbox. An engineering default for a display flag only; it
+    #: changes nothing about the published response period and is not a statutory figure.
+    DPR_INBOX_DUE_SOON_DAYS = 3
+
+    @auditable(
+        action="data_principal_request_inbox_read",
+        resource_type="data_principal_request",
+        requires_session=True,
+        resource_id_from_result=lambda result: None,  # a list: no single resource
+    )
+    def get_data_principal_request_inbox(self, session: Session, kind: str = DATA_PRINCIPAL_ORDER_KIND) -> dict[str, Any]:
+        """The staff worklist that tells the people who handle requests that something is waiting: the open requests of one `kind`
+        (default: patient cancel requests), oldest-due first, each with the reasons it needs attention (`unacknowledged`, `overdue`,
+        `due_soon`, `order_already_cancelled`) and the counts. PULL-based: it sends nothing to anyone, and acts on nothing (the order is
+        cancelled and the request resolved through their own routes). Free-text details are NOT returned; open the request for those."""
+        self._require_any_role(session, (self.DPR_HANDLER_ROLE, "Administrator", "Auditor"))
+        if kind not in DATA_PRINCIPAL_REQUEST_KINDS:
+            raise ValueError(f"kind must be one of {', '.join(DATA_PRINCIPAL_REQUEST_KINDS)}")
+        now = self._clock.now()
+        open_rows = [r for r in self._dpr_rows(session.org_id, None, None) if r["kind"] == kind and r["status"] in ("submitted", "acknowledged")]
+        order_ids = [r["order_id"] for r in open_rows if r["order_id"] is not None]
+        order_cancelled: dict[Any, bool] = {}
+        if order_ids:
+            for oid, state, cancelled_at in self._query(
+                "SELECT order_id, state, cancelled_at FROM orders WHERE org_id = %s AND order_id = ANY(%s)", (session.org_id, order_ids)
+            ):
+                order_cancelled[oid] = state == "cancelled" or cancelled_at is not None
+        soon = _datetime.timedelta(days=self.DPR_INBOX_DUE_SOON_DAYS)
+        items = []
+        for r in sorted(open_rows, key=lambda x: (x["due_by"], str(x["request_id"]))):
+            needs = []
+            if r["status"] == "submitted":
+                needs.append("unacknowledged")
+            if r["overdue"]:
+                needs.append("overdue")
+            elif r["due_by"] - now <= soon:
+                needs.append("due_soon")
+            already = bool(r["order_id"] is not None and order_cancelled.get(r["order_id"]))
+            if already:
+                needs.append("order_already_cancelled")
+            items.append(
+                {
+                    "request_id": r["request_id"],
+                    "patient_id": r["patient_id"],
+                    "kind": r["kind"],
+                    "order_id": r["order_id"],
+                    "status": r["status"],
+                    "submitted_at": r["submitted_at"],
+                    "due_by": r["due_by"],
+                    "overdue": r["overdue"],
+                    "order_already_cancelled": already,
+                    "needs": needs,
+                }
+            )
+        return {
+            "kind": kind,
+            "counts": {
+                "open": len(items),
+                "awaiting_acknowledgement": sum(1 for i in items if "unacknowledged" in i["needs"]),
+                "overdue": sum(1 for i in items if "overdue" in i["needs"]),
+                "due_soon": sum(1 for i in items if "due_soon" in i["needs"]),
+            },
+            "due_soon_days": self.DPR_INBOX_DUE_SOON_DAYS,
+            "items": items,
+        }
+
     @auditable(
         action="data_principal_request_event_recorded",
         resource_type="data_principal_request",

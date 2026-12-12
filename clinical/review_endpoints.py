@@ -1423,6 +1423,25 @@ def list_data_principal_requests(
     return JSONResponse(content=jsonable_encoder(rows))
 
 
+@router.get(
+    "/data-principal-requests/inbox",
+    summary="Staff inbox: open requests of one kind (default patient cancel requests) with what needs attention; sends nothing (Legal and Privacy, Administrator, Auditor)",
+    responses={**_COMMON, 400: {"model": CodedErrorResponse, "description": "Unknown kind"}},
+)
+def data_principal_request_inbox(
+    kind: str = "order_cancellation",
+    session: Session = Depends(_get_session),
+    dao: DataAccess = Depends(_get_data_access),
+):
+    try:
+        out = dao.get_data_principal_request_inbox(session, kind)
+    except AuthorizationError:
+        raise _forbidden()
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return JSONResponse(content=jsonable_encoder(out))
+
+
 class DataPrincipalRequestPeriodBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: str

@@ -106,7 +106,7 @@ Not yet tested end to end: the worker running on a read-only root filesystem wit
 
 4. Start the clinical stack with the on-site store overlay, as `docker-compose.clinical.onsite-store.yml` describes.
 
-`scripts/run_minio_contract.sh` does steps 1 to 3 against a throw-away MinIO container. CI runs it on every change
+`scripts/run_minio_contract.sh` does steps 1 to 3 against a throw-away local MinIO server. CI runs it on every change
 (job "on-site report store contract (real MinIO)"), so the store code and the policy are tested against a real MinIO
 server, not an emulator. It is not a substitute for step 3 at the site: the hospital's MinIO version and settings may
 differ.

@@ -712,15 +712,16 @@ jobs:
       - name: Run the QA clinical API probes
         run: python -m pytest qa/clinical_api -v -rs
 
-  # The on-site report store (CLINICAL_ARTIFACT_STORE=s3-compatible) against a REAL MinIO server, not an emulator. The script starts
-  # MinIO in a throw-away container with a self-signed certificate (the store refuses plain http), creates a bucket with Object Lock and
-  # a GEPER user that has only deployment/minio/geper-user-policy.json, then runs the store contract and the refusal probes (deletes
-  # included) as that user. MinIO is started with `docker run` inside the script, not as a `services:` container, so the job-container
-  # and service pins in test_ops_n07_ci_and_image_pins.py are untouched. The evidence JSON is printed at the end of the log.
+  # The on-site report store (CLINICAL_ARTIFACT_STORE=s3-compatible) against a REAL MinIO server, not an emulator. The script runs
+  # MinIO as a local process (the pinned release from MinIO's download site with its SHA-256 checked, or built from MinIO's source at
+  # that tag; MinIO no longer publishes public container images) with a self-signed certificate (the store refuses plain http),
+  # creates a bucket with Object Lock and a GEPER user that has only deployment/minio/geper-user-policy.json, then runs the store
+  # contract and the refusal probes (deletes included) as that user. No `services:` container is added, so the job-container and
+  # service pins in test_ops_n07_ci_and_image_pins.py are untouched. The evidence JSON is printed at the end of the log.
   onsite-store-minio:
     name: on-site report store contract (real MinIO)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30  # a source build of MinIO, if the download site does not serve the release, takes several minutes
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 

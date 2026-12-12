@@ -15,7 +15,7 @@ import uuid
 
 import pytest
 
-from clinical.data_access import AuthorizationError, GenomeConsentWithheldError, ReviewChangedError
+from clinical.data_access import AuthorizationError, ClaimsDigestRequiredError, GenomeConsentWithheldError, ReviewChangedError
 from clinical.report_binding import binding_canonical, binding_document, claims_canonical, claims_digest
 from clinical.tests.second_approver import second_approver
 from clinical.tests.test_w135_patient_report_access import (  # noqa: F401  (fixtures are used by name)
@@ -179,6 +179,16 @@ class TestTheClaimsDigestOnApproval:
         assert _state(conn, report_id) == "approved"
 
 
+    def test_a_caller_that_requires_the_digest_is_refused_without_one(self, dao, conn, world, tmp_path):
+        org = world["a"]
+        _, report_id, _ = _under_review(dao, org, tmp_path)
+        approver = second_approver(dao, org)
+        sha = dao.get_report_document_sha256(approver, report_id)
+        with pytest.raises(ClaimsDigestRequiredError):
+            dao.approve_report(approver, report_id, document_sha256=sha, require_claims_digest=True)
+        assert _state(conn, report_id) == "under_review"
+
+
 class TestOverHttp:
     def test_read_then_approve_and_the_review_changed_refusal(self, client, dao, conn, world, tmp_path):
         org = world["a"]
@@ -205,6 +215,25 @@ class TestOverHttp:
             cookies={STAFF_COOKIE: cookie},
         )
         assert ok.status_code == 204, ok.text
+
+    def test_an_approval_without_the_digest_is_refused_after_the_role_gate(self, client, dao, conn, world, tmp_path):
+        org = world["a"]
+        _, report_id, _ = _under_review(dao, org, tmp_path)
+        second_approver(dao, org)
+        cookie = _staff_login(client, org["org_id"], f"second-approver@{org['org_id']}.example")
+        doc = client.get(f"/review/reports/{report_id}/document", cookies={STAFF_COOKIE: cookie}).json()
+        missing = client.post(
+            f"/review/reports/{report_id}/approval", json={"document_sha256": doc["document_sha256"]}, cookies={STAFF_COOKIE: cookie}
+        )
+        assert missing.status_code == 400 and "claims_digest" in missing.json()["detail"]
+        assert _state(conn, report_id) == "under_review"
+        # someone without the Approver role is refused by the gate first (403), digest or not
+        interpreter = _staff_login(client, org["org_id"], org["staff_email"])
+        gated = client.post(
+            f"/review/reports/{report_id}/approval", json={"document_sha256": doc["document_sha256"]}, cookies={STAFF_COOKIE: interpreter}
+        )
+        assert gated.status_code == 403
+        assert _state(conn, report_id) == "under_review"
 
     def test_refusals(self, client, dao, world, tmp_path):
         a, b = world["a"], world["b"]

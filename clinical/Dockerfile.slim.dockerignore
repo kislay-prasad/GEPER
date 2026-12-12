@@ -41,6 +41,7 @@
 !geper/pipeline/interpretation_outcome.py
 !geper/pipeline/models/__init__.py
 !geper/pipeline/models/status.py
+!geper/pipeline/offline_bundle.py
 !geper/pipeline/provenance.py
 !geper/pipeline/ps1_pm5/__init__.py
 !geper/pipeline/ps1_pm5/cache.py

@@ -80,6 +80,7 @@ from pipeline.models.pending_plugins import build_default_registry
 from pipeline.models.status import build_ai_model_status, rollup_run_status
 from pipeline.prioritization_engine import rank_batch
 from pipeline.protein_translator import ProteinTranslator
+from pipeline import offline_bundle
 from pipeline.provenance import (
     NOT_READ_MARKER,
     TOOL_SOURCE_ALIGNER,
@@ -582,6 +583,10 @@ class GeperPipeline:
                 )
         except Exception as exc:  # noqa: BLE001 -- provenance capture must never break pipeline startup
             logger.warning(f"Ensembl release provenance capture failed: {exc}")
+
+        if offline_bundle.offline_enabled():
+            # Offline mode: which dated local copy answered each bundle source.
+            offline_bundle.capture_offline_provenance(self.provenance)
 
         try:
             blast = capture_blast_local_tool_versions()

@@ -142,6 +142,10 @@ def _load_yaml_config_overrides() -> None:
         "alphafold.offline_mode": "GEPER_ALPHAFOLD_OFFLINE",
         "alphafold.fetch_structure_file": "GEPER_ALPHAFOLD_FETCH_STRUCTURE",
         "alphafold.local_dataset_file": "GEPER_ALPHAFOLD_LOCAL_FILE",
+        "offline.enabled": "GEPER_OFFLINE_MODE",
+        "offline.bundle_dir": "GEPER_OFFLINE_BUNDLE_DIR",
+        "offline.max_age_days": "GEPER_OFFLINE_MAX_AGE_DAYS",
+        "offline.stale_policy": "GEPER_OFFLINE_STALE_POLICY",
     }
 
     def _flatten(prefix: str, node, out: Dict[str, object]) -> None:
@@ -1888,6 +1892,31 @@ class APIConfig:
 
 
 @dataclass(frozen=True)
+class OfflineConfig:
+    """
+    Offline reference-data mode (see `pipeline/offline_bundle.py` and `OFFLINE_MODE.md`), for a hospital that runs GEPER
+    without internet access. OFF by default: with it off, every lookup below talks to its online service exactly as before.
+
+    When ON, six sources are read from a dated local bundle instead of their online services: the reference sequence
+    (instead of Ensembl's sequence endpoint), ClinVar and dbSNP (instead of NCBI E-utilities), 1000 Genomes SAS frequencies
+    (instead of Ensembl's variation endpoint), and ClinGen ERepo and MaveDB functional evidence. Other stages keep their own
+    settings (each has its own `*_OFFLINE` / local-file switch); this one does not change them.
+
+    A bundle source that is missing, or whose release is older than `MAX_AGE_DAYS`, is REFUSED by default: the lookup fails
+    with a message that reaches the report, never a silent pass. `STALE_POLICY=warn` uses a too-old copy instead and records
+    it as a stale fallback, which is printed in the report. Sources that are never revised (the reference sequence and the
+    1000 Genomes phase 3 frequencies) have no age limit.
+    """
+
+    ENABLED: bool = _env_flag("GEPER_OFFLINE_MODE", False)
+    BUNDLE_DIR: str = os.environ.get("GEPER_OFFLINE_BUNDLE_DIR", "")
+    MAX_AGE_DAYS: int = int(os.environ.get("GEPER_OFFLINE_MAX_AGE_DAYS", "45"))
+    STALE_POLICY: str = os.environ.get("GEPER_OFFLINE_STALE_POLICY", "refuse").strip().lower() or "refuse"
+    # The `tabix` binary that reads the bundle's dbSNP VCF (the image and CI already install htslib's tabix).
+    TABIX_BINARY: str = os.environ.get("GEPER_OFFLINE_TABIX", "tabix")
+
+
+@dataclass(frozen=True)
 class HealthCheckConfig:
     """
     Startup reachability probe for external services (Ensembl, NCBI
@@ -2510,6 +2539,7 @@ class GeperConfig:
     report_branding: ReportBrandingConfig = field(default_factory=ReportBrandingConfig)
     normalization: VariantNormalizationConfig = field(default_factory=VariantNormalizationConfig)
     health_check: HealthCheckConfig = field(default_factory=HealthCheckConfig)
+    offline: OfflineConfig = field(default_factory=OfflineConfig)
 
     OUTPUT_DIR: str = os.environ.get("GEPER_OUTPUT_DIR", "./geper_output")
     CACHE_DIR: str = os.environ.get("GEPER_CACHE_DIR", "./model_cache")

@@ -197,7 +197,21 @@ def approval_body(report_id):
     )[0][0]
     if isinstance(document, (str, bytes)):
         document = json.loads(document)
-    return {"document_sha256": document_binding_sha256(document)}
+    return {"document_sha256": document_binding_sha256(document), "claims_digest": current_claims_digest(report_id)}
+
+
+def current_claims_digest(report_id):
+    """Staff UI route 3: an approval over HTTP returns the `claims_digest` of the reviewer claims it was shown. A test computes
+    it from the stored claims exactly as GET /review/reports/{id}/document does (the same query, the same digest)."""
+    import types
+
+    from clinical.data_access import DataAccess
+    from clinical.report_binding import claims_digest
+
+    org_id = _rows("SELECT org_id FROM reports WHERE id = %s", (str(report_id),))[0][0]
+    reader = types.SimpleNamespace(_query=lambda sql, params: _rows(sql, params))
+    claims = DataAccess._report_claims_for_review(reader, types.SimpleNamespace(org_id=org_id), report_id)
+    return claims_digest(claims)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

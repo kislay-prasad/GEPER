@@ -462,6 +462,33 @@ class HttpClinicalDataAccess:
         )
         return self._claim_id(response, "record_disagreement_claim")
 
+    def read_report_document(self, session: Any, report_id: uuid.UUID) -> Optional[Dict[str, Any]]:
+        """GET /review/reports/{id}/document: the stored document's hash and the reviewer claims with their `claims_digest`, which
+        an approval must return. None when the report is unknown (404)."""
+        self._own(session)
+        response = self._request("GET", f"/review/reports/{report_id}/document")
+        if response.status_code == 404:
+            return None
+        if response.status_code != 200:
+            self._refuse(response, f"the read of report {report_id}'s document")
+        body = self._json(response)
+        try:
+            digest = body["claims_digest"]
+            if not isinstance(digest, str) or len(digest) != 64:
+                raise ValueError("claims_digest is not a SHA-256 hex digest")
+            if not isinstance(body["claims"], list) or not isinstance(body["prepared_by_me"], bool):
+                raise ValueError("claims or prepared_by_me has the wrong type")
+            return {
+                "report_id": uuid.UUID(str(body["report_id"])),
+                "state": str(body["state"]),
+                "document_sha256": str(body["document_sha256"]),
+                "claims": body["claims"],
+                "claims_digest": digest,
+                "prepared_by_me": body["prepared_by_me"],
+            }
+        except (KeyError, ValueError, TypeError) as exc:
+            raise ClinicalServiceError(f"The clinical service's document answer for {report_id} is malformed.") from exc
+
     def submit_for_review(self, session: Any, report_id: uuid.UUID) -> None:
         self._own(session)
         self._write("submit_for_review", f"/review/reports/{report_id}/submission", None, 204)
@@ -475,8 +502,8 @@ class HttpClinicalDataAccess:
         claims_digest: Optional[str] = None,
     ) -> None:
         """RPT-01: the service requires the SHA-256 of the document the sign-off was prepared from and verifies it against its
-        own stored document before it accepts the approval. `claims_digest` (optional, staff UI route 3): the digest the
-        service returned with the report document; the approval is refused (ReviewChangedError) if the claims changed since."""
+        own stored document before it accepts the approval. `claims_digest` (staff UI route 3, required by the service): the
+        digest `read_report_document` returned; the approval is refused (ReviewChangedError) if the claims changed since."""
         self._own(session)
         body: Optional[Dict[str, Any]] = None
         if document_sha256 is not None or claims_digest is not None:

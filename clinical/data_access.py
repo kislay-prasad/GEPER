@@ -121,10 +121,13 @@ STAFF_CAPABILITIES = {
     "sample.qc": ("Lab technician",),
     "report.read": REPORT_READ_ROLES,
     "report.list": STAFF_REPORT_LIST_ROLES,
+    "report.document.read": REPORT_DOCUMENT_READ_ROLES,
     "report.approve": ("Approver",),
     "report.finalise": ("Approver",),
     "report.release": ("Approver",),
     "patient_summary.seal": ("Approver",),
+    "analysis.request": ANALYSIS_REQUEST_ROLES,
+    "analysis.read": ANALYSIS_REQUEST_READ_ROLES,
     "data_request.inbox": ("Legal and Privacy", "Administrator", "Auditor"),
     "user.roles.manage": ("Administrator",),
 }
@@ -138,10 +141,13 @@ STAFF_CAPABILITY_GATES = {
     "sample.receive": "receive_sample",
     "sample.qc": "record_qc",
     "report.read": "read_report_status", "report.list": "list_reports",
+    "report.document.read": "read_report_document",
     "report.approve": "_approve_report",
     "report.finalise": "finalise_report",
     "report.release": "release_report",
     "patient_summary.seal": "seal_patient_summary",
+    "analysis.request": "create_analysis_request",
+    "analysis.read": "read_analysis_request",
     "data_request.inbox": "get_data_principal_request_inbox",
     "user.roles.manage": "assign_role",
 }
@@ -892,6 +898,11 @@ class ReportBindingMismatchError(ValueError):
 class ReviewChangedError(ValueError):
     """Staff UI route 3: the reviewer claims on the report are not the ones the signer read (`claims_digest` presented with the
     approval no longer matches). The approval is refused and nothing is written; the signer reads the report again."""
+
+
+class ClaimsDigestRequiredError(ValueError):
+    """Staff UI route 3: a sign-off over the API must present the `claims_digest` it was shown with the report document, so the
+    server can confirm the claims are still the ones the signer read. None was presented; nothing is written."""
 
 
 class FinalReportIntegrityError(RuntimeError):
@@ -17367,6 +17378,7 @@ class DataAccess:
         *,
         require_document_sha256: bool = False,
         claims_digest: Optional[str] = None,
+        require_claims_digest: bool = False,
     ) -> None:
         """
         PUBLIC wrapper over _approve_report, recording the SESSION'S OWN USER
@@ -17396,6 +17408,7 @@ class DataAccess:
             expected_document_sha256=document_sha256,
             require_document_sha256=require_document_sha256,
             expected_claims_digest=claims_digest,
+            require_claims_digest=require_claims_digest,
         )
 
     @auditable(
@@ -18111,6 +18124,7 @@ class DataAccess:
         expected_document_sha256: Optional[str] = None,
         require_document_sha256: bool = False,
         expected_claims_digest: Optional[str] = None,
+        require_claims_digest: bool = False,
     ) -> None:
         """
         Approve a report: draft -> under_review -> approved is the one path a
@@ -18195,7 +18209,12 @@ class DataAccess:
         # Staff UI route 3 (PENDING SIGN-OFF REVIEW before real use): when the signer's client returns the `claims_digest` it was
         # shown by `read_report_document`, the claims on the report must still be exactly those. Read under the FOR UPDATE above,
         # which holds the claim recorders off (they take FOR SHARE on this row), so no claim can arrive between this check and the
-        # seal. Optional: a caller that sends none is approved exactly as before.
+        # seal. REQUIRED on the HTTP route (`require_claims_digest`); a direct in-process caller that sends none is approved as before.
+        if expected_claims_digest is None and require_claims_digest:
+            raise ClaimsDigestRequiredError(
+                "A sign-off must present the claims_digest returned with the report document (GET /review/reports/{id}/document); "
+                "none was supplied, so the server cannot confirm that the claims the signer read are still the claims on the report."
+            )
         if expected_claims_digest is not None:
             import hmac
 

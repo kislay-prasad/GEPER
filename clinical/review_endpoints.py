@@ -274,7 +274,8 @@ class ApprovalRequest(BaseModel):
 
     document_sha256: Optional[str] = None
     # Staff UI route 3 (PENDING SIGN-OFF REVIEW before real use): the `claims_digest` GET /review/reports/{id}/document returned.
-    # Optional: when sent, the approval is refused with 409 `review_changed` if the claims on the report have changed since.
+    # Required by the domain (400 after the role gate when missing, like `document_sha256`); the approval is refused with 409
+    # `review_changed` if the claims on the report have changed since it was read.
     claims_digest: Optional[str] = None
 
 
@@ -288,7 +289,7 @@ class ApprovalRequest(BaseModel):
             "model": ErrorResponse,
             "description": (
                 "Not under review; an open disagreement blocks approval (RPT-06); the presented document hash is missing or "
-                "is not the stored document (RPT-01)"
+                "is not the stored document (RPT-01); no claims_digest was presented"
             ),
         },
         409: {"model": CodedErrorResponse, "description": "The claims changed since the presented claims_digest was read (code review_changed)"},
@@ -302,7 +303,7 @@ def approve_report(
 ) -> Response:
     """`DataAccess.approve_report`, and nothing else. The approver recorded on
     the report, and the content hash sealed with it, are the domain's. The route REQUIRES the presented document hash
-    (RPT-01); the domain verifies it against the stored document before anything is written."""
+    (RPT-01) and the claims digest read with the report document; the domain verifies both before anything is written."""
     target = _target(report_id)
     try:
         dao.approve_report(
@@ -311,6 +312,7 @@ def approve_report(
             document_sha256=body.document_sha256 if body is not None else None,
             require_document_sha256=True,
             claims_digest=body.claims_digest if body is not None else None,
+            require_claims_digest=True,
         )
     except ReviewChangedError as exc:
         # Nothing was written; the signer reads the report again.

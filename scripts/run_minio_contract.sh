@@ -23,7 +23,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-MINIO_IMAGE="${MINIO_IMAGE:-minio/minio:RELEASE.2025-04-22T22-12-26Z}"
+MINIO_TAG="RELEASE.2025-04-22T22-12-26Z"
+# MinIO's images are published on quay.io; Docker Hub's minio/minio no longer serves pulls for this tag. MINIO_IMAGE overrides.
+if [ -z "${MINIO_IMAGE:-}" ]; then
+  for candidate in "quay.io/minio/minio:$MINIO_TAG" "minio/minio:$MINIO_TAG"; do
+    if docker pull -q "$candidate" >/dev/null 2>&1; then MINIO_IMAGE="$candidate"; break; fi
+    echo "could not pull $candidate"
+  done
+  [ -n "${MINIO_IMAGE:-}" ] || { echo "no MinIO image could be pulled"; exit 1; }
+fi
 PORT="${MINIO_PORT:-9000}"
 PY="${PYTHON:-python}"
 EVIDENCE="${EVIDENCE_FILE:-minio-contract-evidence.json}"
@@ -65,9 +73,16 @@ docker run -d --name "$NAME" -p "127.0.0.1:$PORT:9000" \
 echo "MinIO image: $MINIO_IMAGE"
 docker image inspect --format 'MinIO image digest: {{join .RepoDigests ", "}}' "$MINIO_IMAGE" || true
 
-mc() { docker exec -e MC_CONFIG_DIR=/mc "$NAME" mc "$@"; }
+if docker exec "$NAME" sh -c 'command -v mc' >/dev/null 2>&1; then
+  mc() { docker exec -e MC_CONFIG_DIR=/mc "$NAME" mc "$@"; }
+else
+  # this server image ships without the client: run the client image on the host network with the same config and policy files
+  MC_IMAGE="${MC_IMAGE:-quay.io/minio/mc:RELEASE.2025-04-16T18-13-26Z}"
+  mc() { docker run --rm --network host -e MC_CONFIG_DIR=/mc -v "$WORK/mc:/mc" -v "$WORK/policies:/policies:ro" "$MC_IMAGE" "$@"; }
+  MC_ALIAS_URL="https://localhost:$PORT"
+fi
 for _ in $(seq 1 60); do
-  if mc alias set local "https://localhost:9000" "$ROOT_USER" "$ROOT_PASS" >/dev/null 2>&1 && mc admin info local >/dev/null 2>&1; then
+  if mc alias set local "${MC_ALIAS_URL:-https://localhost:9000}" "$ROOT_USER" "$ROOT_PASS" >/dev/null 2>&1 && mc admin info local >/dev/null 2>&1; then
     break
   fi
   sleep 1
